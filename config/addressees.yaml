@@ -1,0 +1,72 @@
+# Addressee Resolution Directory (M17: NTC-3)
+# Used to resolve IT Act Section 79(3)(b) notices to Registrars, Hosts, and Intermediaries.
+
+registrars:
+  default:
+    name: "Grievance & Abuse Compliance Desk (Domain Registrar)"
+    role: "Domain Registrar"
+    email: "abuse-registrar@example.invalid"
+  godaddy:
+    name: "GoDaddy Abuse Compliance"
+    role: "Domain Registrar"
+    email: "abuse@godaddy.com"
+  namecheap:
+    name: "Namecheap Legal & Abuse Department"
+    role: "Domain Registrar"
+    email: "abuse@namecheap.com"
+  nixi_in:
+    name: "NIXI .IN Registry Abuse Desk"
+    role: "ccTLD Registry / Registrar"
+    email: "abuse@nixi.in"
+
+hosting_asn:
+  default:
+    name: "Grievance Officer — Hosting Provider"
+    role: "Hosting / Infrastructure Intermediary"
+    email: "abuse-hosting@example.invalid"
+  "13335":
+    name: "Cloudflare Trust & Safety"
+    role: "CDN / Reverse Proxy Intermediary"
+    email: "abuse@cloudflare.com"
+  "16509":
+    name: "Amazon Web Services Trust & Safety"
+    role: "Cloud Hosting Intermediary"
+    email: "abuse@amazonaws.com"
+  "63949":
+    name: "Akamai / Linode Abuse Compliance"
+    role: "Cloud Hosting Intermediary"
+    email: "abuse@akamai.com"
+  "55836":
+    name: "Reliance Jio Infocomm Grievance Desk"
+    role: "Telecom / ISP Intermediary"
+    email: "grievance.officer@jio.com"
+
+intermediaries:
+  telegram:
+    name: "Telegram Grievance Officer (India)"
+    role: "Messaging Intermediary"
+    email: "abuse@telegram.org"
+  whatsapp:
+    name: "WhatsApp LLC Grievance Officer (India)"
+    role: "Messaging Intermediary"
+    email: "grievance_officer_wa@support.whatsapp.com"
+  instagram:
+    name: "Meta Platforms Grievance Officer (India)"
+    role: "Social Media Intermediary"
+    email: "grievance_officer_ig@support.instagram.com"
+  facebook:
+    name: "Meta Platforms Grievance Officer (India)"
+    role: "Social Media Intermediary"
+    email: "grievance_officer_fb@support.facebook.com"
+  youtube:
+    name: "Google LLC Grievance Officer (India)"
+    role: "Video Intermediary"
+    email: "support-in@google.com"
+  razorpay:
+    name: "Razorpay Nodal & Grievance Officer"
+    role: "Payment Aggregator Intermediary"
+    email: "grievance@razorpay.com"
+  paytm:
+    name: "Paytm Payments Grievance Desk"
+    role: "Payment Intermediary"
+    email: "grievance@paytm.com"

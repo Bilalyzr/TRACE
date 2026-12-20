@@ -109,6 +109,16 @@ module = [
     "paddleocr",
     "networkx",
     "networkx.*",
+    "docxtpl",
+    "docx.*",
+    "stix2",
+    "stix2.*",
+    "pymisp",
+    "pymisp.*",
+    "pyhanko.*",
+    "openpyxl",
+    "openpyxl.*",
+    "pypdf",
 ]
 ignore_missing_imports = true
 

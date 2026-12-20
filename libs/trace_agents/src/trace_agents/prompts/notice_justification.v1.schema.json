@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NoticeJustificationOutput",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["justification_facts", "cited_evidence_hashes"],
+  "properties": {
+    "justification_facts": { "type": "string", "minLength": 20 },
+    "cited_evidence_hashes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 8 }
+    }
+  }
+}

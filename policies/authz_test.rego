@@ -294,6 +294,29 @@ test_classification_agent_tools_readonly_enforced if {
 	}
 }
 
+test_phase7_document_export_kpi_rbac if {
+	authz.allow with input as {
+		"action": "document:read",
+		"user": {"id": "usr-aud-1", "roles": ["auditor"], "unit": "hq", "district": "statewide"},
+		"resource": {"unit": "ccw-chennai", "district": "chennai"},
+	}
+	authz.allow with input as {
+		"action": "export:read",
+		"user": {"id": "usr-anl-1", "roles": ["analyst"], "unit": "ccw-chennai", "district": "chennai"},
+		"resource": {},
+	}
+	not authz.allow with input as {
+		"action": "export:read",
+		"user": {"id": "usr-cfg-1", "roles": ["config_admin"], "unit": "hq", "district": "statewide"},
+		"resource": {},
+	}
+	not authz.allow with input as {
+		"action": "document:read",
+		"user": {"id": "usr-sys-1", "roles": ["system_admin"], "unit": "hq", "district": "statewide"},
+		"resource": {"unit": "hq", "district": "statewide"},
+	}
+}
+
 test_correlation_agent_cannot_create_exact_edges if {
 	agents.allow_tool with input as {
 		"zone": "core",

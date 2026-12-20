@@ -7,6 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tesseract-ocr-eng \
         tesseract-ocr-tam \
         libzbar0 \
+        libreoffice-writer \
+        fonts-noto-core \
+        fonts-lohit-taml \
     && rm -rf /var/lib/apt/lists/*
 
 COPY libs /workspace/libs

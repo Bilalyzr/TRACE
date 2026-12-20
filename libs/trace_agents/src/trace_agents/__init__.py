@@ -40,6 +40,12 @@ from trace_agents.kill_switch import (
 )
 from trace_agents.llm_client import ConstrainedLLMClient, LLMClientProtocol, LLMResponse
 from trace_agents.ner import DEFAULT_NER_LABELS, GLiNERAdapter, NEREntity
+from trace_agents.notice_agent import (
+    NoticeJustificationAgent,
+    NoticeJustificationInput,
+    NoticeJustificationOutput,
+    NoticeJustificationResult,
+)
 from trace_agents.prompt_registry import (
     ModelManifestEntry,
     PromptRegistry,
@@ -88,6 +94,10 @@ __all__ = [
     "MergedMention",
     "ModelManifestEntry",
     "NEREntity",
+    "NoticeJustificationAgent",
+    "NoticeJustificationInput",
+    "NoticeJustificationOutput",
+    "NoticeJustificationResult",
     "OPAToolGuard",
     "PromptRegistry",
     "PromptTemplateVersion",

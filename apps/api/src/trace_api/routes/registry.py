@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -10,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trace_api.auth import require_policy
-from trace_api.db.models import Indicator, WhitelistEntry
+from trace_api.db.models import Assessment, Indicator, WhitelistEntry
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_api.services import (
     find_pg_trgm_lookalikes,
@@ -41,33 +43,116 @@ class LookalikeCheckRequest(BaseModel):
 
 @router.get("/indicators")
 async def list_indicators(
-    _user: Annotated[UserPrincipal, Depends(require_policy("indicator:read"))],
+    user: Annotated[UserPrincipal, Depends(require_policy("indicator:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     indicator_type: str | None = None,
     registry_status: str | None = None,
+    risk_level: str | None = None,
+    verification_status: str | None = None,
+    cluster_id: UUID | None = None,
+    district: str | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    sort_by: Annotated[str, Query(pattern="^(risk|confidence|age)$")] = "risk",
     q: str | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[dict[str, object]]:
-    stmt = select(Indicator).order_by(Indicator.last_seen_at.desc()).limit(limit)
+    """List indicators filtered and sorted for the Review Queue (HV-5)."""
+    stmt = select(Indicator)
+    if not (user.unit == "hq" and user.district == "statewide"):
+        stmt = stmt.where(Indicator.unit == user.unit, Indicator.district == user.district)
     if indicator_type:
         stmt = stmt.where(Indicator.indicator_type == indicator_type)
     if registry_status:
         stmt = stmt.where(Indicator.registry_status == registry_status)
+    if cluster_id:
+        stmt = stmt.where(Indicator.cluster_id == cluster_id)
+    if district:
+        stmt = stmt.where(Indicator.district == district)
+    if date_from:
+        stmt = stmt.where(Indicator.first_seen_at >= date_from)
+    if date_to:
+        stmt = stmt.where(Indicator.first_seen_at <= date_to)
     if q:
         stmt = stmt.where(Indicator.canonical_value.ilike(f"%{q}%"))
-    rows = (await session.execute(stmt)).scalars().all()
-    return [
-        {
-            "id": str(r.id),
-            "indicator_type": r.indicator_type,
-            "canonical_value": r.canonical_value,
-            "registry_status": r.registry_status,
-            "is_whitelisted": r.is_whitelisted,
-            "complaint_count": r.complaint_count,
-            "admiralty_grade": r.admiralty_grade,
-        }
-        for r in rows
-    ]
+
+    inds = (
+        (await session.execute(stmt.order_by(Indicator.first_seen_at.asc()).limit(1000)))
+        .scalars()
+        .all()
+    )
+    if not inds:
+        return []
+
+    ind_ids = [r.id for r in inds]
+    ass_rows = (
+        (
+            await session.execute(
+                select(Assessment)
+                .where(Assessment.indicator_id.in_(ind_ids))
+                .order_by(Assessment.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest_ass: dict[UUID, Assessment] = {}
+    for a in ass_rows:
+        if a.indicator_id not in latest_ass:
+            latest_ass[a.indicator_id] = a
+
+    items: list[dict[str, object]] = []
+    for r in inds:
+        ass = latest_ass.get(r.id)
+        rat = dict(ass.rationale or {}) if ass else {}
+        lvl = str(rat.get("final_level") or "low")
+        vstatus = ass.verification_status if ass else "pending"
+        score = float(ass.risk_score) if ass else 0.0
+        cls_payload = dict(rat.get("classification") or {})
+        ai_conf = float(cls_payload.get("confidence", 0.0) or 0.0)
+
+        if risk_level and lvl.lower() != risk_level.lower():
+            continue
+        if verification_status and vstatus.lower() != verification_status.lower():
+            continue
+
+        items.append(
+            {
+                "id": str(r.id),
+                "indicator_type": r.indicator_type,
+                "canonical_value": r.canonical_value,
+                "registry_status": r.registry_status,
+                "is_whitelisted": r.is_whitelisted,
+                "complaint_count": r.complaint_count,
+                "admiralty_grade": r.admiralty_grade,
+                "cluster_id": str(r.cluster_id) if r.cluster_id else None,
+                "unit": r.unit,
+                "district": r.district,
+                "risk_score": score,
+                "risk_level": lvl,
+                "ai_confidence": ai_conf,
+                "verification_status": vstatus,
+                "first_seen_at": r.first_seen_at.isoformat(),
+                "last_seen_at": r.last_seen_at.isoformat(),
+            }
+        )
+
+    def _num(val: object) -> float:
+        return float(val) if isinstance(val, (int, float)) else 0.0
+
+    if sort_by == "confidence":
+        items.sort(key=lambda x: _num(x["ai_confidence"]), reverse=True)
+    elif sort_by == "age":
+        items.sort(key=lambda x: str(x["first_seen_at"]))
+    else:
+        items.sort(
+            key=lambda x: (
+                -_num(x["risk_score"]),
+                -_num(x["ai_confidence"]),
+                str(x["first_seen_at"]),
+            )
+        )
+    return items[:limit]
 
 
 @router.post("/registry/seed")
