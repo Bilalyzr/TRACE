@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from trace_api.routes import (
     audit_router,
     cases_router,
+    evidence_router,
     health_router,
     ingest_router,
     mentions_router,
@@ -24,6 +25,7 @@ def create_app() -> FastAPI:
     application.include_router(health_router)
     application.include_router(audit_router)
     application.include_router(cases_router)
+    application.include_router(evidence_router)
     application.include_router(ingest_router)
     application.include_router(registry_router)
     application.include_router(models_router)

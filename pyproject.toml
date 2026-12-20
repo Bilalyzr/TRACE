@@ -94,6 +94,12 @@ module = [
     "dnstwist",
     "confusable_homoglyphs.*",
     "xlsxwriter",
+    "warcio.*",
+    "whoisit",
+    "asyncwhois",
+    "yara",
+    "pyasn",
+    "mitmproxy.*",
 ]
 ignore_missing_imports = true
 

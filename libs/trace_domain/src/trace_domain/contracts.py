@@ -1,8 +1,9 @@
-"""Inter-zone NATS JetStream contracts and trust-zone invariants."""
+"""Inter-zone NATS JetStream contracts and trust-zone invariants (COL-12)."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
@@ -13,16 +14,16 @@ from trace_domain.enums import FailureCode
 class CollectRequest(BaseModel):
     """Core -> Enclave collection job.
 
-    Guardrail: carries ONLY target URL/domain metadata; NEVER victim PII.
+    COL-12 guardrail: accepts ONLY job_id, url, egress_profile, and nav_budget.
+    Rejects any extra field (such as victim PII) via extra='forbid'.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     job_id: UUID = Field(default_factory=uuid4)
-    target_url: AnyHttpUrl
-    locale: str = Field(default="en-IN", max_length=16)
-    device_profile: str = Field(default="mobile-android", max_length=32)
-    requested_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    url: AnyHttpUrl
+    egress_profile: str = Field(default="in-mobile", min_length=1, max_length=32)
+    nav_budget: int = Field(default=8, ge=1, le=8)
 
 
 class CollectResult(BaseModel):
@@ -31,25 +32,32 @@ class CollectResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     job_id: UUID
-    target_url: AnyHttpUrl
+    url: AnyHttpUrl
     success: bool
     http_status: int | None = None
     failure_code: FailureCode | None = None
-    evidence_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    final_url: str | None = None
+    manifest_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    artefacts: list[dict[str, Any]] = Field(default_factory=list)
+    page_flags: dict[str, Any] = Field(default_factory=dict)
+    guardrail_blocks: list[dict[str, Any]] = Field(default_factory=list)
+    quarantine_findings: list[dict[str, Any]] = Field(default_factory=list)
+    nav_steps: list[dict[str, Any]] = Field(default_factory=list)
     completed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class EnrichRequest(BaseModel):
     """Core -> Enclave enrichment job.
 
-    Guardrail: carries ONLY domain/hostname/IP observable; NEVER victim PII.
+    COL-12 guardrail: accepts ONLY job_id, domain, egress_profile, and nav_budget.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     job_id: UUID = Field(default_factory=uuid4)
     domain: str = Field(min_length=1, max_length=253)
-    requested_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    egress_profile: str = Field(default="enclave-default", min_length=1, max_length=32)
+    nav_budget: int = Field(default=1, ge=1, le=8)
 
 
 class EnrichResult(BaseModel):
@@ -61,4 +69,5 @@ class EnrichResult(BaseModel):
     domain: str = Field(min_length=1, max_length=253)
     success: bool
     failure_code: FailureCode | None = None
+    observations: list[dict[str, Any]] = Field(default_factory=list)
     completed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

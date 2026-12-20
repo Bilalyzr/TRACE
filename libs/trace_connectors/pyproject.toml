@@ -7,7 +7,20 @@ name = "trace-connectors"
 version = "0.1.0"
 description = "Plug-in SDK and threat-intelligence/enrichment connectors for TRACE"
 requires-python = ">=3.12"
-dependencies = ["trace-domain", "httpx>=0.27.0"]
+dependencies = [
+    "trace-domain",
+    "httpx>=0.27.0",
+]
+
+[project.entry-points."trace.connectors"]
+internal_ccw = "trace_connectors.builtin:InternalCCWConnector"
+abusech_urlhaus = "trace_connectors.builtin:URLhausConnector"
+abusech_threatfox = "trace_connectors.builtin:ThreatFoxConnector"
+openphish_community = "trace_connectors.builtin:OpenPhishConnector"
+phishtank = "trace_connectors.builtin:PhishTankStubConnector"
+spamhaus_dbl = "trace_connectors.builtin:SpamhausStubConnector"
+google_webrisk = "trace_connectors.builtin:WebRiskStubConnector"
+passive_dns = "trace_connectors.builtin:PassiveDNSStubConnector"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/trace_connectors"]

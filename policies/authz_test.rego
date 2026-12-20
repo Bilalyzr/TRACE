@@ -208,6 +208,16 @@ test_agent_tools_allowlist_and_forbidden if {
 		"agent_name": "triage_agent",
 		"tool_name": "run_deterministic_rules",
 	}
+	agents.allow_tool with input as {
+		"zone": "enclave",
+		"agent_name": "navigation_agent",
+		"tool_name": "click_nonsubmit",
+	}
+	not agents.allow_tool with input as {
+		"zone": "enclave",
+		"agent_name": "navigation_agent",
+		"tool_name": "submit_form",
+	}
 }
 
 test_whitelist_mutation_requires_supervisor_role if {

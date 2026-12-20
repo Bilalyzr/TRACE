@@ -26,11 +26,13 @@ dependencies = [
     "charset-normalizer>=3.3.0",
     "PyYAML>=6.0.2",
     "redis>=5.2.0",
+    "nats-py>=2.9.0",
     "trace-domain",
     "trace-extract",
     "trace-agents",
     "trace-scoring",
     "trace-evidence",
+    "trace-connectors",
     "trace-worker-core",
 ]
 

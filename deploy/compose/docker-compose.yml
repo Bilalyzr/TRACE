@@ -12,6 +12,8 @@ volumes:
   nats-data:
   valkey-data:
   clamav-db:
+  evidence-data:
+  enclave-guard:
   prometheus-data:
   loki-data:
   grafana-data:
@@ -211,7 +213,10 @@ services:
       TRACE_OPA_URL: http://opa:8181/v1/data/trace/authz
       TRACE_OPA_AGENT_TOOLS_URL: http://opa:8181/v1/data/trace/agents/allow_tool
       TRACE_VALKEY_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
+      TRACE_EVIDENCE_DIR: /var/lib/trace/evidence
       TRACE_RUN_INTEGRATION_TESTS: "1"
+    volumes:
+      - evidence-data:/var/lib/trace/evidence
     depends_on:
       postgres:
         condition: service_healthy
@@ -380,12 +385,18 @@ services:
 
   # ============================================================================
   # COLLECTION ENCLAVE (enclave-net ONLY — controlled egress DMZ)
+  # Set ENCLAVE_RUNTIME=runsc in production on Linux hosts with gVisor installed.
   # ============================================================================
   mitmproxy-guard:
     image: mitmproxy/mitmproxy:11.0.0
+    runtime: ${ENCLAVE_RUNTIME:-runc}
     command: ["mitmdump", "--mode", "regular", "--listen-host", "0.0.0.0", "--listen-port", "8888", "-s", "/scripts/egress_guard.py"]
+    environment:
+      TRACE_GUARDRAIL_LOG: /var/lib/trace/enclave/guardrail.jsonl
+      TRACE_QUARANTINE_DIR: /var/lib/trace/enclave/quarantine
     volumes:
       - ./mitmproxy/egress_guard.py:/scripts/egress_guard.py:ro
+      - enclave-guard:/var/lib/trace/enclave
     networks:
       - enclave-net
     restart: unless-stopped
@@ -409,4 +420,34 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
+
+  worker-enclave:
+    build:
+      context: ../..
+      dockerfile: apps/worker-enclave/Dockerfile
+    runtime: ${ENCLAVE_RUNTIME:-runc}
+    command: ["python", "-m", "trace_worker_enclave.worker"]
+    environment:
+      TRACE_NATS_URL: nats://enclave_worker:${NATS_ENCLAVE_PASSWORD}@nats:4222
+      TRACE_MITMPROXY_URL: http://mitmproxy-guard:8888
+      TRACE_CLAMAV_HOST: clamav
+      TRACE_CLAMAV_PORT: "3310"
+      TRACE_EVIDENCE_DIR: /var/lib/trace/evidence
+      TRACE_GUARDRAIL_LOG: /var/lib/trace/enclave/guardrail.jsonl
+      TRACE_QUARANTINE_DIR: /var/lib/trace/enclave/quarantine
+      TRACE_SCAM_RANGE_URL: http://scam-range:8099
+      TRACE_RUN_ENCLAVE_INTEGRATION_TESTS: "1"
+    volumes:
+      - evidence-data:/var/lib/trace/evidence
+      - enclave-guard:/var/lib/trace/enclave
+    depends_on:
+      nats:
+        condition: service_healthy
+      mitmproxy-guard:
+        condition: service_started
+      scam-range:
+        condition: service_healthy
+    networks:
+      - enclave-net
     restart: unless-stopped

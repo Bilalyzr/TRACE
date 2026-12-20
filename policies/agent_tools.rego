@@ -34,6 +34,16 @@ agent_tool_allowlist := {
 	},
 }
 
+# Bounded Navigation Agent tools allowed in Enclave Zone (NAV-1..NAV-5)
+navigation_agent_tools := {
+	"click_nonsubmit",
+	"goto_same_site",
+	"scroll",
+	"read_dom",
+	"screenshot",
+	"open_modal",
+}
+
 # Tools strictly forbidden to autonomous agents (human-only or prohibited)
 forbidden_tools := {
 	"submit_form",
@@ -49,5 +59,12 @@ allow_tool if {
 	input.zone == "core"
 	allowed := agent_tool_allowlist[input.agent_name]
 	input.tool_name in allowed
+	not input.tool_name in forbidden_tools
+}
+
+allow_tool if {
+	input.zone == "enclave"
+	input.agent_name == "navigation_agent"
+	input.tool_name in navigation_agent_tools
 	not input.tool_name in forbidden_tools
 }
