@@ -1,0 +1,44 @@
+# 21 FRD Fraud Categories (PRD Section 6.3)
+categories:
+  - id: investment_trading_scam
+    label: "Fake Investment / Trading Scam"
+  - id: job_recruitment_scam
+    label: "Fake Job / Recruitment Fee Scam"
+  - id: instant_loan_app_scam
+    label: "Predatory / Fake Instant Loan App"
+  - id: customer_care_impersonation
+    label: "Bank / Brand Customer Care Impersonation"
+  - id: digital_arrest_extortion
+    label: "Digital Arrest / Law Enforcement Impersonation"
+  - id: govt_scheme_impersonation
+    label: "Fake Government Scheme / Subsidy Portal"
+  - id: kyc_banking_phishing
+    label: "KYC / Bank Account Suspension Phishing"
+  - id: upi_qr_payment_scam
+    label: "UPI Collect / QR Payment Mule Scam"
+  - id: ecommerce_marketplace_fraud
+    label: "Fake E-Commerce / Marketplace Fraud"
+  - id: crypto_ponzi_fraud
+    label: "Crypto-Only Fraud / Ponzi Scheme"
+  - id: apk_malware_dropper
+    label: "Hostile APK / Malware Dropper"
+  - id: parcel_customs_scam
+    label: "Fake Parcel / Customs Courier Extortion"
+  - id: sextortion_blackmail
+    label: "Sextortion / Video Blackmail"
+  - id: romance_matrimonial_scam
+    label: "Romance / Matrimonial Fraud"
+  - id: otp_card_vishing
+    label: "OTP / Credit Card / CVV Vishing"
+  - id: utility_bill_scam
+    label: "Electricity / Utility Disconnection Scam"
+  - id: lottery_prize_scam
+    label: "Lottery / Prize / Lucky Draw Scam"
+  - id: remote_access_tech_support
+    label: "Remote Access / Tech Support Scam"
+  - id: illegal_betting_gaming
+    label: "Illegal Betting / Gaming / Fantasy App"
+  - id: mule_payment_infrastructure
+    label: "Mule Account / Payment Gateway Infrastructure"
+  - id: other_cyber_fraud
+    label: "Other Cyber Fraud"

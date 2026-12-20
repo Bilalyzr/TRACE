@@ -1,0 +1,14 @@
+models:
+  - id: qwen3-8b-instruct-gguf
+    name: Qwen3-8B-Instruct
+    quantization: Q4_K_M
+    runtime: llama-server
+    license: Apache-2.0
+    sha256: "TBD_DOWNLOAD_AND_PIN_SHA256"
+    purpose: "Core Zone structured JSON-grammar fraud triage and summary synthesis"
+  - id: bge-m3
+    name: BAAI/bge-m3
+    runtime: tei
+    license: MIT
+    sha256: "TBD_DOWNLOAD_AND_PIN_SHA256"
+    purpose: "Multilingual (English/Tamil/Hindi) semantic embeddings for pgvector"

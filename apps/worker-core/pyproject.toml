@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trace-worker-core"
+version = "0.1.0"
+description = "TRACE Core Zone Temporal workers"
+requires-python = ">=3.12"
+dependencies = [
+    "trace-domain",
+    "trace-extract",
+    "trace-scoring",
+    "trace-agents",
+    "trace-evidence",
+    "trace-graph",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trace_worker_core"]

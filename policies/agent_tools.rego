@@ -1,0 +1,53 @@
+package trace.agents
+
+import rego.v1
+
+# Default deny for all autonomous agent tool invocations
+default allow_tool := false
+
+# Per-agent tool allowlists (Core Zone read/triage/draft only)
+agent_tool_allowlist := {
+	"extraction_agent": {
+		"normalize_text",
+		"extract_regex_indicators",
+		"validate_checksum",
+	},
+	"triage_agent": {
+		"lookup_domain_graph",
+		"run_deterministic_rules",
+		"fetch_evidence_manifest",
+		"search_similar_cases",
+		"emit_draft_assessment",
+	},
+	"enrichment_agent": {
+		"dispatch_collect_request",
+		"dispatch_enrich_request",
+		"fetch_evidence_manifest",
+	},
+	"graph_agent": {
+		"lookup_domain_graph",
+		"compute_cluster_edges",
+	},
+	"notice_draft_agent": {
+		"fetch_evidence_manifest",
+		"render_draft_notice",
+	},
+}
+
+# Tools strictly forbidden to autonomous agents (human-only or prohibited)
+forbidden_tools := {
+	"submit_form",
+	"send_notice",
+	"initiate_payment",
+	"bypass_captcha",
+	"export_victim_pii_to_enclave",
+	"train_model",
+	"approve_notice",
+}
+
+allow_tool if {
+	input.zone == "core"
+	allowed := agent_tool_allowlist[input.agent_name]
+	input.tool_name in allowed
+	not input.tool_name in forbidden_tools
+}

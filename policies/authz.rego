@@ -1,0 +1,126 @@
+package trace.authz
+
+import rego.v1
+
+# Default deny on every protected endpoint (REQ-RBAC-1)
+default allow := false
+
+# Role-based endpoint/action matrix for all 6 TRACE roles
+role_permissions := {
+	"analyst": {
+		"case:read",
+		"case:ingest",
+		"indicator:read",
+		"assessment:read",
+		"evidence:read",
+		"action:draft",
+		"audit:read_own",
+	},
+	"supervisor": {
+		"case:read",
+		"case:ingest",
+		"indicator:read",
+		"indicator:verify",
+		"assessment:read",
+		"assessment:verify",
+		"evidence:read",
+		"action:draft",
+		"notice:approve",
+		"monitor:manage",
+		"audit:read",
+	},
+	"legal_reviewer": {
+		"case:read",
+		"indicator:read",
+		"assessment:read",
+		"evidence:read",
+		"action:draft",
+		"notice:approve",
+	},
+	"config_admin": {
+		"config:read",
+		"config:write",
+	},
+	"system_admin": {
+		"system:health",
+		"system:metrics",
+		"system:admin",
+		"config:read",
+	},
+	"auditor": {
+		"audit:read",
+		"audit:verify_chain",
+		"case:read",
+		"indicator:read",
+		"assessment:read",
+		"evidence:read",
+		"config:read",
+	},
+}
+
+# Actions that do not operate on unit/district-scoped case rows
+global_actions := {
+	"audit:read",
+	"audit:read_own",
+	"audit:verify_chain",
+	"config:read",
+	"config:write",
+	"system:health",
+	"system:metrics",
+	"system:admin",
+}
+
+# Unit / District ABAC row-scoping (REQ-RBAC-2)
+same_scope if {
+	input.action in global_actions
+}
+
+same_scope if {
+	input.user.unit == "hq"
+	input.user.district == "statewide"
+}
+
+same_scope if {
+	input.user.unit != ""
+	input.user.district != ""
+	input.user.unit == input.resource.unit
+	input.user.district == input.resource.district
+}
+
+has_role_permission if {
+	some role in input.user.roles
+	input.action in role_permissions[role]
+}
+
+# Standard non-approval actions
+allow if {
+	input.action != "notice:approve"
+	has_role_permission
+	same_scope
+}
+
+# Notice approval requires:
+# 1. Role permission (supervisor or legal_reviewer)
+# 2. ABAC scope match
+# 3. Recent authentication / re-auth (AUTH-3)
+# 4. Four-eyes rule: approver != verifier (REQ-RBAC-3)
+# 5. Whitelist conflict guard
+allow if {
+	input.action == "notice:approve"
+	has_role_permission
+	same_scope
+	input.user.recent_auth == true
+	input.user.id != ""
+	input.resource.verified_by != ""
+	input.user.id != input.resource.verified_by
+	whitelist_cleared
+}
+
+whitelist_cleared if {
+	not input.resource.whitelisted_conflict
+}
+
+whitelist_cleared if {
+	input.resource.whitelisted_conflict == true
+	input.resource.whitelist_override_approved == true
+}

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trace-worker-enclave"
+version = "0.1.0"
+description = "TRACE Collection Enclave NATS/Temporal collector & enricher workers"
+requires-python = ">=3.12"
+dependencies = [
+    "trace-domain",
+    "trace-evidence",
+    "trace-connectors",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trace_worker_enclave"]

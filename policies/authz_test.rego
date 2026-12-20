@@ -1,0 +1,211 @@
+package trace.authz_test
+
+import data.trace.agents
+import data.trace.authz
+import rego.v1
+
+test_four_eyes_rejection_when_approver_equals_verifier if {
+	not authz.allow with input as {
+		"action": "notice:approve",
+		"user": {
+			"id": "usr-sup-1",
+			"roles": ["supervisor"],
+			"unit": "cyber-chennai",
+			"district": "chennai",
+			"recent_auth": true,
+		},
+		"resource": {
+			"unit": "cyber-chennai",
+			"district": "chennai",
+			"verified_by": "usr-sup-1",
+			"whitelisted_conflict": false,
+		},
+	}
+}
+
+test_four_eyes_allowed_for_distinct_legal_reviewer_with_recent_auth if {
+	authz.allow with input as {
+		"action": "notice:approve",
+		"user": {
+			"id": "usr-legal-2",
+			"roles": ["legal_reviewer"],
+			"unit": "cyber-chennai",
+			"district": "chennai",
+			"recent_auth": true,
+		},
+		"resource": {
+			"unit": "cyber-chennai",
+			"district": "chennai",
+			"verified_by": "usr-sup-1",
+			"whitelisted_conflict": false,
+		},
+	}
+}
+
+test_notice_approve_denied_without_recent_auth if {
+	not authz.allow with input as {
+		"action": "notice:approve",
+		"user": {
+			"id": "usr-legal-2",
+			"roles": ["legal_reviewer"],
+			"unit": "cyber-chennai",
+			"district": "chennai",
+			"recent_auth": false,
+		},
+		"resource": {
+			"unit": "cyber-chennai",
+			"district": "chennai",
+			"verified_by": "usr-sup-1",
+			"whitelisted_conflict": false,
+		},
+	}
+}
+
+test_config_admin_denied_evidence_and_verification if {
+	not authz.allow with input as {
+		"action": "evidence:read",
+		"user": {
+			"id": "usr-cfg-1",
+			"roles": ["config_admin"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "hq", "district": "statewide"},
+	}
+	not authz.allow with input as {
+		"action": "indicator:verify",
+		"user": {
+			"id": "usr-cfg-1",
+			"roles": ["config_admin"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "hq", "district": "statewide"},
+	}
+	authz.allow with input as {
+		"action": "config:write",
+		"user": {
+			"id": "usr-cfg-1",
+			"roles": ["config_admin"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+}
+
+test_system_admin_denied_case_content if {
+	not authz.allow with input as {
+		"action": "case:read",
+		"user": {
+			"id": "usr-sys-1",
+			"roles": ["system_admin"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "hq", "district": "statewide"},
+	}
+	authz.allow with input as {
+		"action": "system:metrics",
+		"user": {
+			"id": "usr-sys-1",
+			"roles": ["system_admin"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+}
+
+test_auditor_is_strictly_read_only if {
+	authz.allow with input as {
+		"action": "audit:verify_chain",
+		"user": {
+			"id": "usr-aud-1",
+			"roles": ["auditor"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+	not authz.allow with input as {
+		"action": "case:ingest",
+		"user": {
+			"id": "usr-aud-1",
+			"roles": ["auditor"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "hq", "district": "statewide"},
+	}
+}
+
+test_abac_unit_district_scoping_blocks_cross_district if {
+	not authz.allow with input as {
+		"action": "case:read",
+		"user": {
+			"id": "usr-ana-1",
+			"roles": ["analyst"],
+			"unit": "cyber-madurai",
+			"district": "madurai",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "cyber-chennai", "district": "chennai"},
+	}
+	authz.allow with input as {
+		"action": "case:read",
+		"user": {
+			"id": "usr-ana-1",
+			"roles": ["analyst"],
+			"unit": "cyber-madurai",
+			"district": "madurai",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "cyber-madurai", "district": "madurai"},
+	}
+}
+
+test_whitelist_conflict_blocks_approval_without_override if {
+	not authz.allow with input as {
+		"action": "notice:approve",
+		"user": {
+			"id": "usr-legal-2",
+			"roles": ["legal_reviewer"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {
+			"unit": "hq",
+			"district": "statewide",
+			"verified_by": "usr-sup-1",
+			"whitelisted_conflict": true,
+			"whitelist_override_approved": false,
+		},
+	}
+}
+
+test_agent_tools_allowlist_and_forbidden if {
+	agents.allow_tool with input as {
+		"zone": "core",
+		"agent_name": "triage_agent",
+		"tool_name": "run_deterministic_rules",
+	}
+	not agents.allow_tool with input as {
+		"zone": "core",
+		"agent_name": "triage_agent",
+		"tool_name": "send_notice",
+	}
+	not agents.allow_tool with input as {
+		"zone": "enclave",
+		"agent_name": "triage_agent",
+		"tool_name": "run_deterministic_rules",
+	}
+}

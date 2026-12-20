@@ -1,0 +1,15 @@
+entryPoints:
+  web:
+    address: ":80"
+
+ping:
+  entryPoint: web
+
+api:
+  dashboard: true
+  insecure: true
+
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+    watch: true

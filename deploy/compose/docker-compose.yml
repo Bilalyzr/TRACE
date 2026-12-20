@@ -1,0 +1,410 @@
+name: trace
+
+networks:
+  core-net:
+    driver: bridge
+    internal: true
+  enclave-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  nats-data:
+  valkey-data:
+  clamav-db:
+  prometheus-data:
+  loki-data:
+  grafana-data:
+
+services:
+  # ============================================================================
+  # INTER-ZONE BRIDGE (ONLY service attached to both core-net and enclave-net)
+  # ============================================================================
+  nats:
+    image: nats:2.10-alpine
+    command: ["-c", "/etc/nats/nats-server.conf"]
+    environment:
+      NATS_ADMIN_PASSWORD: ${NATS_ADMIN_PASSWORD}
+      NATS_CORE_PASSWORD: ${NATS_CORE_PASSWORD}
+      NATS_ENCLAVE_PASSWORD: ${NATS_ENCLAVE_PASSWORD}
+    volumes:
+      - ./nats/nats-server.conf:/etc/nats/nats-server.conf:ro
+      - nats-data:/data
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    networks:
+      - core-net
+      - enclave-net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  nats-init:
+    image: natsio/nats-box:latest
+    entrypoint: ["/bin/sh", "/init-streams.sh"]
+    environment:
+      NATS_ADMIN_PASSWORD: ${NATS_ADMIN_PASSWORD}
+    volumes:
+      - ./nats/init-streams.sh:/init-streams.sh:ro
+    depends_on:
+      nats:
+        condition: service_healthy
+    networks:
+      - core-net
+    restart: "no"
+
+  # ============================================================================
+  # CORE ZONE (core-net ONLY — internal: true, zero internet egress)
+  # ============================================================================
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/01-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    networks:
+      - core-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD}
+      POSTGRES_SEEDS: postgres
+    ports:
+      - "127.0.0.1:7233:7233"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  temporal-ui:
+    image: temporalio/ui:2.32.0
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: http://localhost:3000,http://localhost:8080
+    ports:
+      - "127.0.0.1:8088:8080"
+    depends_on:
+      temporal:
+        condition: service_started
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD}"]
+    volumes:
+      - valkey-data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - core-net
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: ["start-dev", "--import-realm", "--health-enabled=true"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: ${POSTGRES_USER}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      KC_HTTP_PORT: 8080
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./keycloak/trace-realm.json:/opt/keycloak/data/import/trace-realm.json:ro
+    ports:
+      - "127.0.0.1:8180:8080"
+      - "127.0.0.1:9000:9000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  opa:
+    image: openpolicyagent/opa:1.0.0
+    command: ["run", "--server", "--addr=:8181", "/policies"]
+    volumes:
+      - ../../policies:/policies:ro
+    ports:
+      - "127.0.0.1:8181:8181"
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  openbao:
+    image: quay.io/openbao/openbao:2.1.0
+    command: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: ${OPENBAO_DEV_ROOT_TOKEN}
+      BAO_ADDR: http://127.0.0.1:8200
+    ports:
+      - "127.0.0.1:8200:8200"
+    networks:
+      - core-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8200/v1/sys/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  traefik:
+    image: traefik:v3.2
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+    ports:
+      - "127.0.0.1:${TRAEFIK_HTTP_PORT:-8080}:80"
+    networks:
+      - core-net
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+    environment:
+      TRACE_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      TRACE_AUDIT_DATABASE_URL: postgresql+asyncpg://trace_audit_writer:${TRACE_AUDIT_WRITER_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      TRACE_AUDIT_WRITER_PASSWORD: ${TRACE_AUDIT_WRITER_PASSWORD}
+      TRACE_PII_ENCRYPTION_KEY: ${TRACE_PII_ENCRYPTION_KEY}
+      TRACE_OPENBAO_ADDR: http://openbao:8200
+      TRACE_OPENBAO_TOKEN: ${OPENBAO_DEV_ROOT_TOKEN}
+      TRACE_OIDC_ISSUER: http://keycloak:8080/realms/trace
+      TRACE_OIDC_JWKS_URL: http://keycloak:8080/realms/trace/protocol/openid-connect/certs
+      TRACE_OPA_URL: http://opa:8181/v1/data/trace/authz
+      TRACE_RUN_INTEGRATION_TESTS: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opa:
+        condition: service_started
+    networks:
+      - core-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # --- Local Inference: GPU Profile ---
+  llama-server:
+    profiles: ["gpu"]
+    image: ghcr.io/ggerganov/llama.cpp:server-cuda
+    command:
+      - "-m"
+      - "/models/${QWEN3_GGUF_FILE}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8081"
+      - "--ctx-size"
+      - "8192"
+    volumes:
+      - ../../models:/models:ro
+    ports:
+      - "127.0.0.1:8081:8081"
+    networks:
+      - core-net
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  tei:
+    profiles: ["gpu"]
+    image: ghcr.io/huggingface/text-embeddings-inference:1.6
+    command: ["--model-id", "BAAI/bge-m3", "--port", "8082"]
+    ports:
+      - "127.0.0.1:8082:8082"
+    networks:
+      - core-net
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  # --- Local Inference: CPU Mock Profile ---
+  llama-server-mock:
+    profiles: ["cpu-mock"]
+    image: python:3.12-alpine
+    command: ["python", "/app/mock_inference.py"]
+    environment:
+      MOCK_MODE: llama
+      PORT: "8081"
+    volumes:
+      - ./mocks/mock_inference.py:/app/mock_inference.py:ro
+    ports:
+      - "127.0.0.1:8081:8081"
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  tei-mock:
+    profiles: ["cpu-mock"]
+    image: python:3.12-alpine
+    command: ["python", "/app/mock_inference.py"]
+    environment:
+      MOCK_MODE: tei
+      PORT: "8082"
+    volumes:
+      - ./mocks/mock_inference.py:/app/mock_inference.py:ro
+    ports:
+      - "127.0.0.1:8082:8082"
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  # --- Observability Profile (--profile obs) ---
+  otel-collector:
+    profiles: ["obs"]
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./obs/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  prometheus:
+    profiles: ["obs"]
+    image: prom/prometheus:v3.0.1
+    volumes:
+      - ./obs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  loki:
+    profiles: ["obs"]
+    image: grafana/loki:3.3.0
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./obs/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/tmp/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  grafana:
+    profiles: ["obs"]
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD}
+    volumes:
+      - ./obs/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      - prometheus
+      - loki
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  langfuse:
+    profiles: ["obs"]
+    image: langfuse/langfuse:2
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/langfuse
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET}
+      SALT: ${LANGFUSE_SALT}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY}
+      NEXTAUTH_URL: http://localhost:3002
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "127.0.0.1:3002:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - core-net
+    restart: unless-stopped
+
+  # ============================================================================
+  # COLLECTION ENCLAVE (enclave-net ONLY — controlled egress DMZ)
+  # ============================================================================
+  mitmproxy-guard:
+    image: mitmproxy/mitmproxy:11.0.0
+    command: ["mitmdump", "--mode", "regular", "--listen-host", "0.0.0.0", "--listen-port", "8888", "-s", "/scripts/egress_guard.py"]
+    volumes:
+      - ./mitmproxy/egress_guard.py:/scripts/egress_guard.py:ro
+    networks:
+      - enclave-net
+    restart: unless-stopped
+
+  clamav:
+    image: clamav/clamav:stable
+    volumes:
+      - clamav-db:/var/lib/clamav
+    networks:
+      - enclave-net
+    restart: unless-stopped
+
+  scam-range:
+    build:
+      context: ../../scam-range
+      dockerfile: Dockerfile
+    networks:
+      - enclave-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped

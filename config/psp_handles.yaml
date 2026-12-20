@@ -1,0 +1,14 @@
+# Known UPI PSP handles for extraction & classification
+psp_handles:
+  - okicici
+  - okaxis
+  - okhdfcbank
+  - oksbi
+  - ybl
+  - ibl
+  - axl
+  - paytm
+  - icici
+  - sbi
+  - apl
+  - fbl

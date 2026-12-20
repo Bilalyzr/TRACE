@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trace-scam-range"
+version = "0.1.0"
+description = "Self-contained 14-site synthetic fraud lab for TRACE Collection Enclave testing"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pillow>=11.0.0",
+    "segno>=1.6.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/scam_range"]

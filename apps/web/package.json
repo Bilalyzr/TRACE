@@ -1,0 +1,12 @@
+{
+  "name": "trace-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "TRACE Investigator Console (React + TS + Vite + TanStack + shadcn/ui + Cytoscape.js)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  }
+}

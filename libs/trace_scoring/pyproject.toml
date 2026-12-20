@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trace-scoring"
+version = "0.1.0"
+description = "YAML rule DSL, deterministic risk scoring engine, and calibration for TRACE"
+requires-python = ">=3.12"
+dependencies = ["trace-domain", "PyYAML>=6.0.2"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trace_scoring"]

@@ -1,0 +1,23 @@
+http:
+  routers:
+    api-router:
+      rule: "PathPrefix(`/api`)"
+      entryPoints: ["web"]
+      service: api-service
+      priority: 100
+
+    web-router:
+      rule: "PathPrefix(`/`)"
+      entryPoints: ["web"]
+      service: web-service
+      priority: 1
+
+  services:
+    api-service:
+      loadBalancer:
+        servers:
+          - url: "http://host.docker.internal:8000"
+    web-service:
+      loadBalancer:
+        servers:
+          - url: "http://host.docker.internal:5173"

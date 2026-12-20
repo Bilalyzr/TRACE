@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Web
+node_modules/
+apps/web/dist/
+.vite/
+
+# Local env & secrets (never commit real secrets)
+.env
+deploy/compose/.env
+*.pem
+*.key
+*.p12
+
+# Local models / evidence / volumes
+models/*.gguf
+models/*.bin
+*.warc.gz
+.DS_Store
+Thumbs.db

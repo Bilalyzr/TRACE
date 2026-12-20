@@ -1,0 +1,19 @@
+title = "TRACE Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic lab fixtures, example env templates, and EICAR/test tokens"
+paths = [
+  '''^\.env\.example$''',
+  '''^deploy/compose/\.env\.example$''',
+  '''^scam-range/''',
+  '''^docs/''',
+  '''^eval/''',
+]
+regexes = [
+  '''CHANGE_ME_[A-Z0-9_]+''',
+  '''example\.invalid''',
+  '''MERCH_TRACE_LAB_[0-9]+''',
+]
