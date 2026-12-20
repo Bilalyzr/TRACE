@@ -64,7 +64,7 @@ jobs:
           format: cyclonedx-json
           output-file: sbom-cyclonedx.json
       - name: Trivy Filesystem Scan (High/Critical)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           scan-type: fs
           severity: HIGH,CRITICAL
