@@ -234,3 +234,39 @@ test_whitelist_mutation_requires_supervisor_role if {
 		"resource": {},
 	}
 }
+
+test_eval_export_denied_for_analyst_and_system_admin if {
+	not authz.allow with input as {
+		"action": "eval:export",
+		"user": {
+			"id": "usr-ana-1",
+			"roles": ["analyst"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+	not authz.allow with input as {
+		"action": "eval:export",
+		"user": {
+			"id": "usr-sys-1",
+			"roles": ["system_admin"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+	authz.allow with input as {
+		"action": "eval:export",
+		"user": {
+			"id": "usr-aud-1",
+			"roles": ["auditor"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+}

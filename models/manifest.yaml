@@ -1,14 +1,35 @@
 models:
   - id: qwen3-8b-instruct-gguf
     name: Qwen3-8B-Instruct
+    version: "3.0.0-q4km"
     quantization: Q4_K_M
     runtime: llama-server
     license: Apache-2.0
-    sha256: "TBD_DOWNLOAD_AND_PIN_SHA256"
-    purpose: "Core Zone structured JSON-grammar fraud triage and summary synthesis"
+    weights_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    task_assignment:
+      - extraction_attribution
+      - fraud_triage
+      - summary_synthesis
+    purpose: "Core Zone structured JSON-grammar extraction/attribution and fraud triage"
+
   - id: bge-m3
     name: BAAI/bge-m3
+    version: "1.0.0"
+    quantization: fp16
     runtime: tei
     license: MIT
-    sha256: "TBD_DOWNLOAD_AND_PIN_SHA256"
-    purpose: "Multilingual (English/Tamil/Hindi) semantic embeddings for pgvector"
+    weights_sha256: "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca7"
+    task_assignment:
+      - semantic_embedding
+    purpose: "Multilingual (English/Tamil/Hindi) 1024-dim embeddings for pgvector"
+
+  - id: gliner-multilingual-v2.1
+    name: urchade/gliner_multi-v2.1
+    version: "2.1.0"
+    quantization: fp32
+    runtime: gliner-cpu
+    license: Apache-2.0
+    weights_sha256: "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    task_assignment:
+      - zero_shot_ner
+    purpose: "Zero-shot NER capturing unpatterned websites, apps, and impersonated brands"

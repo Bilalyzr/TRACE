@@ -1,0 +1,256 @@
+"""Complaint attribution agent runner and analyst mention correction API (EXT-4..EXT-9)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from trace_agents import (
+    AgentRuntime,
+    AgentTraceEvent,
+    ConstrainedLLMClient,
+    ExtractionAttributionAgent,
+    LangfuseClient,
+    OPAToolGuard,
+    TraceLogger,
+    ValkeyKillSwitch,
+)
+from trace_api.audit import AuditService
+from trace_api.auth import OPAClient, get_current_user, get_opa_client
+from trace_api.config import get_settings
+from trace_api.db.crypto import encrypt_pii
+from trace_api.db.models import Complaint, ConfigVersion, Indicator, Mention
+from trace_api.db.session import get_audit_sessionmaker, get_db_session
+from trace_domain import IndicatorType, MentionRole, RegistryStatus, UserPrincipal
+
+router = APIRouter(prefix="/v1/complaints", tags=["attribution"])
+
+
+class MentionCorrectionItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mention_id: UUID
+    corrected_role: MentionRole
+    corrected_type: IndicatorType | None = None
+    notes: str = Field(default="", max_length=512)
+
+
+class MentionCorrectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    corrections: list[MentionCorrectionItem] = Field(min_length=1, max_length=100)
+
+
+def _build_default_runtime() -> AgentRuntime:
+    settings = get_settings()
+    backend: Literal["llamacpp", "vllm"] = "vllm" if settings.llm_backend == "vllm" else "llamacpp"
+    llm = ConstrainedLLMClient(base_url=settings.llm_base_url, backend=backend)
+    opa_guard = OPAToolGuard(opa_url=settings.opa_agent_tools_url)
+
+    async def _audit_sink(event: AgentTraceEvent) -> None:
+        async with get_audit_sessionmaker()() as audit_sess:
+            await AuditService.append_event(
+                audit_sess,
+                actor=event.agent_name,
+                action="agent:run",
+                object_ref=f"trace:{event.trace_id}",
+                details={
+                    "tokens_in": event.tokens_in,
+                    "tokens_out": event.tokens_out,
+                    "latency_ms": event.latency_ms,
+                    "repair_attempted": event.repair_attempted,
+                    "routed_to_human": event.routed_to_human,
+                    "status": event.status,
+                },
+                model_version=event.model_version,
+                prompt_template_hash=event.prompt_hash,
+            )
+
+    langfuse = LangfuseClient(
+        base_url=settings.langfuse_url,
+        public_key=settings.langfuse_public_key,
+        secret_key=settings.langfuse_secret_key,
+    )
+    return AgentRuntime(
+        llm_client=llm,
+        opa_guard=opa_guard,
+        kill_switch=ValkeyKillSwitch(settings.valkey_url),
+        trace_logger=TraceLogger(audit_callback=_audit_sink, langfuse=langfuse),
+    )
+
+
+def get_attribution_agent() -> ExtractionAttributionAgent:
+    return ExtractionAttributionAgent(runtime=_build_default_runtime())
+
+
+@router.post("/{complaint_id}/attribute")
+async def run_complaint_attribution(
+    complaint_id: UUID,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    agent: Annotated[ExtractionAttributionAgent, Depends(get_attribution_agent)],
+) -> dict[str, object]:
+    complaint = (
+        await session.execute(select(Complaint).where(Complaint.id == complaint_id))
+    ).scalar_one_or_none()
+    if complaint is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Complaint not found")
+
+    allowed = await opa.check_allow(
+        action="agent:attribute",
+        user=user,
+        resource={"unit": complaint.unit, "district": complaint.district},
+    )
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
+
+    res = await agent.run(narrative=complaint.narrative_redacted)
+
+    persisted_mentions: list[dict[str, object]] = []
+    for m in res.merged_mentions:
+        indicator_id: UUID | None = None
+        encrypted_val: bytes | None = None
+
+        if m.is_victim_pii or m.role == MentionRole.VICTIM:
+            # EXT-7: Strictly segregate victim PII; NEVER promote to indicator table
+            encrypted_val = await encrypt_pii(session, m.value)
+        elif m.promote_to_indicator:
+            ins = pg_insert(Indicator).values(
+                id=uuid4(),
+                indicator_type=m.indicator_type.value,
+                canonical_value=m.canonical_value,
+                registry_status=RegistryStatus.NEW.value,
+                unit=complaint.unit,
+                district=complaint.district,
+                complaint_count=1,
+            )
+            upsert = ins.on_conflict_do_update(
+                index_elements=["indicator_type", "canonical_value"],
+                set_={"complaint_count": Indicator.complaint_count + 1},
+            ).returning(Indicator.id)
+            indicator_id = (await session.execute(upsert)).scalar_one()
+
+        mention_row = Mention(
+            id=uuid4(),
+            complaint_id=complaint.id,
+            indicator_id=indicator_id,
+            mention_role=m.role.value,
+            is_victim_pii=m.is_victim_pii,
+            encrypted_value=encrypted_val,
+            context_snippet=f"{m.source}:{m.confidence_tier}:{m.value}"[:200],
+        )
+        session.add(mention_row)
+        persisted_mentions.append(
+            {
+                "mention_id": str(mention_row.id),
+                "value": "[VICTIM_PII_ENCRYPTED]" if m.is_victim_pii else m.canonical_value,
+                "type": m.indicator_type.value,
+                "role": m.role.value,
+                "confidence_tier": m.confidence_tier,
+                "needs_review": m.needs_review,
+                "promoted": indicator_id is not None,
+            }
+        )
+
+    await session.commit()
+    return {
+        "complaint_id": str(complaint.id),
+        "language": res.language,
+        "agent_status": res.agent_result.status,
+        "routed_to_human": res.agent_result.routed_to_human,
+        "rejected_hallucinations": len(res.rejected_hallucinations),
+        "mentions": persisted_mentions,
+    }
+
+
+@router.patch("/{complaint_id}/mentions")
+async def correct_complaint_mentions(
+    complaint_id: UUID,
+    payload: MentionCorrectionRequest,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, object]:
+    """Analyst correction endpoint logging human fixes for JSONL evaluation export (EXT-9)."""
+    complaint = (
+        await session.execute(select(Complaint).where(Complaint.id == complaint_id))
+    ).scalar_one_or_none()
+    if complaint is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Complaint not found")
+
+    allowed = await opa.check_allow(
+        action="complaint:correct_mentions",
+        user=user,
+        resource={"unit": complaint.unit, "district": complaint.district},
+    )
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
+
+    updated_count = 0
+    for item in payload.corrections:
+        mention = (
+            await session.execute(
+                select(Mention).where(
+                    Mention.id == item.mention_id,
+                    Mention.complaint_id == complaint.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if mention is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Mention {item.mention_id} not found on complaint {complaint_id}",
+            )
+
+        prev_role = mention.mention_role
+        mention.mention_role = item.corrected_role.value
+        if item.corrected_role == MentionRole.VICTIM:
+            # EXT-7: Sever any indicator link and encrypt snippet if reclassified to victim
+            mention.is_victim_pii = True
+            mention.indicator_id = None
+            if mention.encrypted_value is None and mention.context_snippet:
+                mention.encrypted_value = await encrypt_pii(session, mention.context_snippet)
+                mention.context_snippet = "[VICTIM_PII_ENCRYPTED]"
+        else:
+            mention.is_victim_pii = False
+
+        corr_payload = {
+            "mention_id": str(mention.id),
+            "previous_role": prev_role,
+            "corrected_role": item.corrected_role.value,
+            "corrected_type": item.corrected_type.value if item.corrected_type else None,
+            "notes": item.notes,
+        }
+        raw_corr = json.dumps(corr_payload, sort_keys=True)
+        session.add(
+            ConfigVersion(
+                id=uuid4(),
+                config_type="mention_correction",
+                version_tag=str(complaint.id),
+                sha256=hashlib.sha256(raw_corr.encode("utf-8")).hexdigest(),
+                payload=corr_payload,
+                published_by=user.user_id,
+            )
+        )
+        updated_count += 1
+
+    await session.commit()
+
+    async with get_audit_sessionmaker()() as audit_sess:
+        await AuditService.append_event(
+            audit_sess,
+            actor=user.user_id,
+            action="complaint:correct_mentions",
+            object_ref=f"complaint:{complaint.id}",
+            details={"updated_count": updated_count},
+        )
+    return {"complaint_id": str(complaint.id), "updated_count": updated_count}

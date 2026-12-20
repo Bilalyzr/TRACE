@@ -1,0 +1,10 @@
+description: "TRACE Phase 3 Extraction & Attribution Promptfoo Gate"
+
+prompts:
+  - file://../libs/trace_agents/src/trace_agents/prompts/extraction_attribution.v1.md
+
+providers:
+  - id: python:promptfoo_provider.py
+    label: trace-extraction-attribution-v1
+
+tests: file://datasets/golden_attribution.jsonl

@@ -1,3 +1,65 @@
-"""TRACE Pydantic agent runtime, OPA checks, and prompts."""
+"""TRACE thin in-house Pydantic v2 agent runtime, registries, and attribution agents."""
+
+from trace_agents.extraction_agent import (
+    AttributedMention,
+    AttributionOutput,
+    ExtractionAttributionAgent,
+    ExtractionAttributionResult,
+    MergedMention,
+    merge_attributions,
+    validate_span_grounding,
+)
+from trace_agents.kill_switch import (
+    AgentKilledError,
+    InMemoryKillSwitch,
+    KillSwitchProtocol,
+    ValkeyKillSwitch,
+)
+from trace_agents.llm_client import ConstrainedLLMClient, LLMClientProtocol, LLMResponse
+from trace_agents.ner import DEFAULT_NER_LABELS, GLiNERAdapter, NEREntity
+from trace_agents.prompt_registry import (
+    ModelManifestEntry,
+    PromptRegistry,
+    PromptTemplateVersion,
+    load_model_manifest,
+)
+from trace_agents.runtime import AgentResult, AgentRunConfig, AgentRuntime
+from trace_agents.telemetry import AgentTraceEvent, LangfuseClient, ToolCallTrace, TraceLogger
+from trace_agents.tools import AgentTool, OPAToolGuard, ToolDeniedError
 
 __version__ = "0.1.0"
+
+__all__ = [
+    "DEFAULT_NER_LABELS",
+    "AgentKilledError",
+    "AgentResult",
+    "AgentRunConfig",
+    "AgentRuntime",
+    "AgentTool",
+    "AgentTraceEvent",
+    "AttributedMention",
+    "AttributionOutput",
+    "ConstrainedLLMClient",
+    "ExtractionAttributionAgent",
+    "ExtractionAttributionResult",
+    "GLiNERAdapter",
+    "InMemoryKillSwitch",
+    "KillSwitchProtocol",
+    "LLMClientProtocol",
+    "LLMResponse",
+    "LangfuseClient",
+    "MergedMention",
+    "ModelManifestEntry",
+    "NEREntity",
+    "OPAToolGuard",
+    "PromptRegistry",
+    "PromptTemplateVersion",
+    "ToolCallTrace",
+    "ToolDeniedError",
+    "TraceLogger",
+    "ValkeyKillSwitch",
+    "__version__",
+    "load_model_manifest",
+    "merge_attributions",
+    "validate_span_grounding",
+]

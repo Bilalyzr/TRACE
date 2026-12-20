@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     recent_auth_max_age_seconds: int = Field(default=900)
 
     opa_url: str = Field(default="http://opa:8181/v1/data/trace/authz")
+    opa_agent_tools_url: str = Field(default="http://opa:8181/v1/data/trace/agents/allow_tool")
+    valkey_url: str = Field(default="redis://valkey:6379/0")
+    llm_base_url: str = Field(default="http://llama-server-mock:8081")
+    llm_backend: str = Field(default="llamacpp")
+    langfuse_url: str = Field(default="http://langfuse:3000")
+    langfuse_public_key: str = Field(default="")
+    langfuse_secret_key: str = Field(default="")
     audit_anchor_ed25519_seed_hex: str = Field(default="")
 
 

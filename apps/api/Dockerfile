@@ -6,6 +6,7 @@ COPY libs /workspace/libs
 COPY apps/worker-core /workspace/apps/worker-core
 COPY apps/api /workspace/apps/api
 COPY config /workspace/config
+COPY models /workspace/models
 COPY eval /workspace/eval
 
 ENV PYTHONPATH=/workspace
