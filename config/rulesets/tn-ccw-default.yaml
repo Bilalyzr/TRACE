@@ -1,0 +1,389 @@
+ruleset: tn-ccw-default
+version: "2026.12.1"
+description: "Default TN Cyber Crime Wing FRD red-flag catalog (PRD Appendix A)"
+
+params:
+  new_domain_days: 90
+  high_risk_age_days: 90
+  sim_threshold: 0.78
+  min_complaints_flag: 1
+
+levels:
+  low: 0
+  medium: 25
+  high: 50
+  critical: 75
+
+rules:
+  # ==========================================================================
+  # Payment Red Flags (P01-P16, PRD Appendix A.1)
+  # ==========================================================================
+  - id: P01
+    group: payment
+    title: "Anonymous fund transfer mechanism"
+    applicable: "payment.info_found == true"
+    condition: "payment.anonymous_transfer == true"
+    weight: 8
+    explain: "Site uses an anonymous or non-attributable fund transfer mechanism."
+
+  - id: P02
+    group: payment
+    title: "Payment directed to a personal/individual bank account"
+    applicable: "payment.bank_details_found == true"
+    condition: "payment.personal_bank_account == true"
+    weight: 7
+    explain: "Bank transfer directs funds to a personal/individual account ({payment.beneficiary_name})."
+
+  - id: P03
+    group: payment
+    title: "Payment to an unrelated third-party account"
+    applicable: "payment.payee_known == true and content.claimed_entity_known == true"
+    condition: "payment.unrelated_third_party == true"
+    weight: 7
+    explain: "Payee ({payment.beneficiary_name}) does not match claimed entity ({content.claimed_entity})."
+
+  - id: P04
+    group: payment
+    title: "UPI ID inconsistent with the claimed business"
+    applicable: "payment.vpa_found == true and content.claimed_entity_known == true"
+    condition: "payment.vpa_inconsistent == true"
+    weight: 6
+    explain: "Extracted UPI VPA handle/prefix mismatches claimed business ({content.claimed_entity})."
+
+  - id: P05
+    group: payment
+    title: "Multiple unrelated UPI IDs or accounts"
+    applicable: "payment.payment_id_count >= 1"
+    condition: "payment.multiple_unrelated_ids == true"
+    weight: 6
+    explain: "Multiple distinct/unrelated payment identifiers exposed ({payment.payment_id_count})."
+
+  - id: P06
+    group: payment
+    title: "Payment link redirects to an unknown or suspicious domain"
+    applicable: "payment.payment_link_found == true"
+    condition: "payment.payment_link_suspicious == true"
+    weight: 6
+    explain: "Payment link directs users to an unverified or off-origin domain."
+
+  - id: P07
+    group: payment
+    title: "Suspicious or unidentified payment gateway"
+    applicable: "payment.gateway_activity_seen == true"
+    condition: "payment.gateway_unidentified == true"
+    weight: 6
+    explain: "Checkout uses an unidentified or suspicious third-party payment gateway."
+
+  - id: P08
+    group: payment
+    title: "Illegal or unauthorised gateway integration (requires verification)"
+    applicable: "payment.gateway_identified == true"
+    condition: "payment.gateway_unauthorised == true"
+    weight: 9
+    explain: "Gateway integration appears irregular or unverified against merchant identity."
+
+  - id: P09
+    group: payment
+    title: "Payment gateway / domain mismatch"
+    applicable: "payment.gateway_identified == true"
+    condition: "payment.gateway_domain_mismatch == true"
+    weight: 5
+    explain: "Payment gateway merchant domain mismatches captured site domain."
+
+  - id: P10
+    group: payment
+    title: "Payment page hosted on a different suspicious domain"
+    applicable: "payment.payment_page_found == true"
+    condition: "payment.payment_page_off_domain == true"
+    weight: 6
+    explain: "Payment flow is hosted on a separate suspicious external domain."
+
+  - id: P11
+    group: payment
+    title: "Cryptocurrency-only or hard-to-trace payment"
+    applicable: "payment.info_found == true"
+    condition: "'crypto' in payment.modes"
+    weight: 8
+    explain: "Site demands cryptocurrency-only settlement ({payment.crypto_addresses})."
+
+  - id: P12
+    group: payment
+    title: "Gift card / voucher payment request"
+    applicable: "payment.info_found == true"
+    condition: "'gift_cards' in payment.modes"
+    weight: 9
+    explain: "Site requests payment via gift cards/vouchers."
+
+  - id: P13
+    group: payment
+    title: "QR code with unidentified beneficiary"
+    applicable: "payment.qr_decoded == true"
+    condition: "payment.qr_unidentified_beneficiary == true"
+    weight: 6
+    explain: "Decoded UPI QR specifies an unverified or personal beneficiary ({payment.beneficiary_name})."
+
+  - id: P14
+    group: payment
+    title: "Payment method inconsistent with the claimed business"
+    applicable: "content.category_known == true and payment.info_found == true"
+    condition: "payment.method_inconsistent_with_business == true"
+    weight: 5
+    explain: "Payment collection mode is inconsistent with the claimed institutional/business role."
+
+  - id: P15
+    group: payment
+    title: "Repeated changes in payment identifiers"
+    applicable: "payment.observation_count >= 2"
+    condition: "payment.repeated_identifier_changes == true"
+    weight: 7
+    explain: "Historical observations show repeated rotation of VPAs/accounts/crypto addresses."
+
+  - id: P16
+    group: payment
+    title: "Payment details embedded in images or text instead of a recognised interface"
+    applicable: "payment.info_found == true"
+    condition: "payment.embedded_in_image_or_raw_text == true"
+    weight: 6
+    explain: "Bank/UPI payment instructions are embedded inside images or plain text rather than checkout."
+
+  # ==========================================================================
+  # Domain & Infrastructure Red Flags (D01-D09, PRD Appendix A.2)
+  # ==========================================================================
+  - id: D01
+    group: domain
+    title: "Domain registered < 90 days ago"
+    applicable: "domain.created_at != None"
+    condition: "days_since(domain.created_at) < params.new_domain_days"
+    weight: 6
+    explain: "Domain age is under {params.new_domain_days} days."
+
+  - id: D02
+    group: domain
+    title: "Registration info privacy-protected or unavailable"
+    applicable: "domain.rdap_checked == true"
+    condition: "domain.whois_privacy_or_unavailable == true"
+    weight: 2
+    explain: "RDAP/WHOIS registrant metadata is redacted or unavailable."
+
+  - id: D03
+    group: domain
+    title: "Suspicious or frequently changing infrastructure"
+    applicable: "domain.dns_checked == true"
+    condition: "domain.suspicious_infra == true"
+    weight: 5
+    explain: "Hosting/DNS infrastructure exhibits rapid rotation or anomalies."
+
+  - id: D04
+    group: domain
+    title: "Hosting/IP linked to known malicious infrastructure"
+    applicable: "domain.ip_known == true"
+    condition: "domain.ip_linked_malicious == true"
+    weight: 6
+    explain: "Resolved hosting IP is linked to known malicious infrastructure."
+
+  - id: D05
+    group: domain
+    title: "Multiple suspicious domains on common infrastructure"
+    applicable: "domain.infra_graph_checked == true"
+    condition: "domain.cohosted_suspicious_count >= 2"
+    weight: 6
+    explain: "Shared non-CDN infrastructure hosts multiple suspicious domains."
+
+  - id: D06
+    group: domain
+    title: "Lookalike / typosquat of a watchlist brand"
+    applicable: "domain.lookalike_checked == true"
+    condition: "domain.is_lookalike == true"
+    weight: 8
+    explain: "Domain matches lookalike/homoglyph permutation of watchlist brand ({domain.matched_brand})."
+
+  - id: D07
+    group: domain
+    title: "Blacklist or threat-intel match"
+    applicable: "domain.ti_checked == true"
+    condition: "domain.ti_matched == true"
+    weight: 8
+    explain: "Domain or URL matched threat-intelligence or internal CCW blacklist."
+
+  - id: D08
+    group: domain
+    title: "Suspicious TLS certificate"
+    applicable: "domain.tls_checked == true"
+    condition: "domain.tls_suspicious == true"
+    weight: 3
+    explain: "TLS certificate is newly issued DV, self-signed, or mismatched."
+
+  - id: D09
+    group: domain
+    title: "Frequent DNS/IP changes"
+    applicable: "domain.dns_history_count >= 2"
+    condition: "domain.frequent_dns_changes == true"
+    weight: 4
+    explain: "Historical DNS observations show frequent A/NS record changes."
+
+  # ==========================================================================
+  # Content Red Flags (C01-C11, PRD Appendix A.2)
+  # ==========================================================================
+  - id: C01
+    group: content
+    title: "False or misleading claims"
+    applicable: "content.analyzed == true"
+    condition: "content.misleading_claims == true"
+    weight: 5
+    explain: "Page makes false or unsubstantiated claims."
+
+  - id: C02
+    group: content
+    title: "Fake government / financial / institutional identity"
+    applicable: "content.analyzed == true"
+    condition: "content.fake_govt_or_institutional_identity == true"
+    weight: 10
+    explain: "Site falsely claims government, regulatory, or bank identity ({content.claimed_entity})."
+
+  - id: C03
+    group: content
+    title: "Unrealistic offers or returns"
+    applicable: "content.analyzed == true"
+    condition: "content.unrealistic_offers == true"
+    weight: 8
+    explain: "Page promises unrealistic returns, guaranteed income, or zero-risk gains."
+
+  - id: C04
+    group: content
+    title: "Urgent payment demands"
+    applicable: "content.analyzed == true"
+    condition: "content.urgent_demands == true"
+    weight: 5
+    explain: "Page uses countdown timers or urgent threat/cutoff language."
+
+  - id: C05
+    group: content
+    title: "Requests for sensitive information (OTP, Aadhaar, PAN, card)"
+    applicable: "content.analyzed == true"
+    condition: "content.sensitive_data_requested == true"
+    weight: 8
+    explain: "Form requests sensitive KYC/banking inputs (Aadhaar, PAN, OTP, CVV, or PIN)."
+
+  - id: C06
+    group: content
+    title: "Fake customer-support contact"
+    applicable: "content.analyzed == true"
+    condition: "content.fake_support_contact == true"
+    weight: 6
+    explain: "Site promotes unverified helpline, WhatsApp, Telegram, or remote-access support."
+
+  - id: C07
+    group: content
+    title: "Credential-collection / fake login page"
+    applicable: "content.analyzed == true"
+    condition: "content.credential_harvesting == true"
+    weight: 9
+    explain: "Site collects username/password credentials mimicking an external service."
+
+  - id: C08
+    group: content
+    title: "Inconsistent branding vs domain"
+    applicable: "content.analyzed == true"
+    condition: "content.branding_domain_inconsistent == true"
+    weight: 6
+    explain: "Visual/textual brand identity is inconsistent with the hosting domain."
+
+  - id: C09
+    group: content
+    title: "Suspicious redirects"
+    applicable: "content.analyzed == true"
+    condition: "content.suspicious_redirects == true"
+    weight: 4
+    explain: "Capture recorded suspicious cross-domain or cloaked redirects."
+
+  - id: C10
+    group: content
+    title: "New website with high-risk content"
+    applicable: "content.analyzed == true and domain.created_at != None"
+    condition: "days_since(domain.created_at) < params.high_risk_age_days and content.high_risk_keywords == true"
+    weight: 5
+    explain: "Newly registered site displays high-risk fraud lures."
+
+  - id: C11
+    group: content
+    title: "Content matches a known fraudulent site"
+    applicable: "content.analyzed == true"
+    condition: "content.matches_known_fraud_site == true"
+    weight: 8
+    explain: "Kit/perceptual/embedding similarity exceeds threshold against verified fraud sites."
+
+  # ==========================================================================
+  # Intelligence & History Red Flags (I01-I07, PRD Appendix A.2)
+  # ==========================================================================
+  - id: I01
+    group: intelligence
+    title: "Previous NCRP complaints"
+    applicable: "intelligence.checked == true"
+    condition: "intelligence.prior_ncrp_complaints >= params.min_complaints_flag"
+    weight: 6
+    explain: "Indicator linked to {intelligence.prior_ncrp_complaints} prior NCRP complaints."
+
+  - id: I02
+    group: intelligence
+    title: "Previous internal reports"
+    applicable: "intelligence.checked == true"
+    condition: "intelligence.prior_internal_reports >= 1"
+    weight: 5
+    explain: "Indicator appears in internal CCW intelligence records."
+
+  - id: I03
+    group: intelligence
+    title: "Previous blocking / takedown"
+    applicable: "intelligence.checked == true"
+    condition: "intelligence.prior_takedown == true"
+    weight: 7
+    explain: "Indicator was previously actioned or taken down."
+
+  - id: I04
+    group: intelligence
+    title: "Associated with blacklisted domains"
+    applicable: "intelligence.checked == true"
+    condition: "intelligence.linked_blacklisted_domains >= 1"
+    weight: 6
+    explain: "Indicator connects via infrastructure/payment edges to blacklisted domains."
+
+  - id: I05
+    group: intelligence
+    title: "Associated with known malicious infrastructure"
+    applicable: "intelligence.checked == true"
+    condition: "intelligence.linked_malicious_infra == true"
+    weight: 6
+    explain: "Indicator belongs to a cluster with known malicious infrastructure."
+
+  - id: I06
+    group: intelligence
+    title: "Similar to known fraudulent websites"
+    applicable: "intelligence.checked == true"
+    condition: "intelligence.similar_fraud_sites >= 1"
+    weight: 7
+    explain: "Content/kit fingerprints match previously verified fraudulent sites."
+
+  - id: I07
+    group: intelligence
+    title: "Repeated use of the same payment identifiers"
+    applicable: "intelligence.checked == true"
+    condition: "intelligence.reused_payment_ids >= 1"
+    weight: 8
+    explain: "Same VPA, bank account, or merchant ID reused across multiple fraud sites."
+
+overrides:
+  - id: OVR_GOVT_FINANCIAL_PAYMENT
+    when: "flag('C02') and any_flag(group='payment')"
+    min_level: high
+    description: "Fake institutional/govt identity (C02) with any payment flag -> minimum High."
+
+  - id: OVR_BANK_CREDENTIAL_LOOKALIKE
+    when: "flag('C07') and flag('D06') and domain.brand_category in ['bank', 'payments']"
+    min_level: critical
+    description: "Credential harvesting + lookalike against bank/payment brand -> Critical."
+
+  - id: OVR_WHITELIST_CONFLICT
+    when: "indicator.is_whitelisted == true and any_flag()"
+    status_override: "Whitelist conflict, mandatory review"
+    block_notice: true
+    description: "Whitelisted indicator with triggered flags suppresses notice generation."

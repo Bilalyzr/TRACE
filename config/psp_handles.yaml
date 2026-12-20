@@ -12,3 +12,38 @@ psp_handles:
   - sbi
   - apl
   - fbl
+  - pthdfc
+  - ptsbi
+  - ptaxis
+  - ptyes
+  - kotak
+  - airtel
+  - jio
+  - freecharge
+  - slice
+  - naviaxis
+
+# PAY-4 VPA handle -> PSP App & Sponsor Bank mapping (curated from NPCI lists)
+psp_directory:
+  okicici: { app: "Google Pay", bank: "ICICI Bank" }
+  okaxis: { app: "Google Pay", bank: "Axis Bank" }
+  okhdfcbank: { app: "Google Pay", bank: "HDFC Bank" }
+  oksbi: { app: "Google Pay", bank: "State Bank of India" }
+  ybl: { app: "PhonePe", bank: "Yes Bank" }
+  ibl: { app: "PhonePe", bank: "ICICI Bank" }
+  axl: { app: "PhonePe", bank: "Axis Bank" }
+  paytm: { app: "Paytm", bank: "Paytm Payments Bank / Partner Banks" }
+  pthdfc: { app: "Paytm", bank: "HDFC Bank" }
+  ptsbi: { app: "Paytm", bank: "State Bank of India" }
+  ptaxis: { app: "Paytm", bank: "Axis Bank" }
+  ptyes: { app: "Paytm", bank: "Yes Bank" }
+  icici: { app: "iMobile Pay", bank: "ICICI Bank" }
+  sbi: { app: "BHIM SBI Pay", bank: "State Bank of India" }
+  apl: { app: "Amazon Pay", bank: "Axis Bank" }
+  fbl: { app: "WhatsApp / Fi", bank: "Federal Bank" }
+  kotak: { app: "Kotak811 / Mobile", bank: "Kotak Mahindra Bank" }
+  airtel: { app: "Airtel Payments Bank", bank: "Airtel Payments Bank" }
+  jio: { app: "JioPay", bank: "Jio Payments Bank" }
+  freecharge: { app: "Freecharge", bank: "Axis Bank" }
+  slice: { app: "slice", bank: "Slice / North East SFB" }
+  naviaxis: { app: "Navi UPI", bank: "Axis Bank" }

@@ -13,6 +13,7 @@ from trace_api.routes import (
     mentions_router,
     models_router,
     registry_router,
+    scoring_router,
 )
 
 
@@ -30,6 +31,7 @@ def create_app() -> FastAPI:
     application.include_router(registry_router)
     application.include_router(models_router)
     application.include_router(mentions_router)
+    application.include_router(scoring_router)
     return application
 
 

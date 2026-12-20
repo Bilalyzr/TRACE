@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ClassificationOutput",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "primary_category",
+    "secondary_categories",
+    "confidence",
+    "claims",
+    "rationale",
+    "evidence_ids"
+  ],
+  "properties": {
+    "primary_category": { "type": "string", "minLength": 1 },
+    "secondary_categories": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["statement", "evidence_ids"],
+        "properties": {
+          "statement": { "type": "string", "minLength": 1 },
+          "evidence_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "rationale": { "type": "string", "minLength": 1 },
+    "evidence_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

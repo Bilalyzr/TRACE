@@ -1,0 +1,209 @@
+"""Integration tests for Phase 5 Scoring APIs, Dry-Run Preview, Calibration, and PAY-9 Promotion."""
+
+from __future__ import annotations
+
+import os
+import time
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from sqlalchemy import select
+from trace_api.auth.jwt import JWKSCache, get_jwks_cache
+from trace_api.db import Edge, Indicator, Verification, get_app_sessionmaker
+from trace_api.main import app
+from trace_api.services import persist_scored_assessment, promote_payment_indicators
+from trace_worker_core.payment import analyze_payment
+
+from trace_scoring import RiskScoringEngine
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("TRACE_RUN_INTEGRATION_TESTS") != "1",
+    reason="Requires live Core Zone Postgres + OPA (TRACE_RUN_INTEGRATION_TESTS=1)",
+)
+
+
+class _StaticJWKSCache(JWKSCache):
+    def __init__(self, public_key: Any) -> None:
+        super().__init__("http://unused")
+        self._key = public_key
+
+    async def get_signing_key(self, kid: str | None) -> Any:
+        return self._key
+
+
+def _token(priv: Any, *, user_id: str, role: str, unit: str = "cyber-chennai") -> str:
+    now = int(time.time())
+    return jwt.encode(
+        {
+            "sub": user_id,
+            "preferred_username": user_id,
+            "iss": "http://keycloak:8080/realms/trace",
+            "aud": "trace-api",
+            "exp": now + 600,
+            "iat": now,
+            "auth_time": now - 10,
+            "realm_access": {"roles": [role]},
+            "unit": unit,
+            "district": "chennai",
+        },
+        priv,
+        algorithm="RS256",
+        headers={"kid": "test-kid-p5"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_phase5_payment_promotion_explain_dry_run_and_calibration() -> None:
+    rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(rsa_priv.public_key())
+
+    analyst_tok = _token(rsa_priv, user_id="usr-anl-p5", role="analyst")
+    other_unit_tok = _token(rsa_priv, user_id="usr-anl-mdu", role="analyst", unit="cyber-madurai")
+    cfg_tok = _token(rsa_priv, user_id="usr-cfg-p5", role="config_admin")
+
+    crypto_html = """
+    <html><body>
+      <h1>Crypto-Only Membership Deposit</h1>
+      <p>Send BTC 195rBRDQpKXp4nxRXSbDe1fGTTHRhRqJNo or
+      ETH 0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed
+      or TRON TGEJrm7CGCH1qNWpZJiPDi8RcbLFytoGa2</p>
+    </body></html>
+    """
+    gift_html = """
+    <html><body>
+      <h1>Fast-Track Verification via Gift Card</h1>
+      <p>Submit two Amazon Pay or Google Play gift card codes.</p>
+    </body></html>
+    """
+    pay_09 = analyze_payment(
+        site_url="http://scam-range:8099/sites/09-crypto-only",
+        dom_html=crypto_html,
+    )
+    pay_08 = analyze_payment(
+        site_url="http://scam-range:8099/sites/08-gift-cards",
+        dom_html=gift_html,
+    )
+    assert "P11" in pay_09.red_flags_triggered
+    assert "P12" in pay_08.red_flags_triggered
+
+    engine = RiskScoringEngine()
+    score_res = engine.score(
+        {"payment": pay_09.scoring_context},
+        reference_time=datetime(2026, 12, 20, tzinfo=UTC),
+    )
+
+    site_ind_id = uuid4()
+    app_sm = get_app_sessionmaker()
+    async with app_sm() as sess:
+        site_ind = Indicator(
+            id=site_ind_id,
+            indicator_type="url",
+            canonical_value=f"http://scam-range:8099/sites/09-crypto-only?t={site_ind_id}",
+            unit="cyber-chennai",
+            district="chennai",
+        )
+        sess.add(site_ind)
+        await sess.commit()
+
+        promoted = await promote_payment_indicators(
+            sess,
+            site_indicator_id=site_ind_id,
+            payment_result=pay_09,
+            unit="cyber-chennai",
+            district="chennai",
+        )
+        assert len(promoted) >= 3
+
+        edge_count = len(
+            (await sess.execute(select(Edge).where(Edge.src_indicator_id == site_ind_id)))
+            .scalars()
+            .all()
+        )
+        assert edge_count >= 3
+
+        assessment = await persist_scored_assessment(
+            sess,
+            indicator_id=site_ind_id,
+            score_result=score_res,
+            fraud_category="crypto_ponzi_fraud",
+            classification_payload={"primary_category": "crypto_ponzi_fraud", "confidence": 0.91},
+            unit="cyber-chennai",
+            district="chennai",
+            model_version="qwen3-8b-instruct",
+            prompt_template_hash="b" * 64,
+        )
+        sess.add(
+            Verification(
+                id=uuid4(),
+                assessment_id=assessment.id,
+                verifier_id="usr-sup-p5",
+                decision="confirmed",
+                notes="Verified crypto deposit trap",
+            )
+        )
+        await sess.commit()
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            # 1. Cross-unit ABAC blocks /explain
+            r_xunit = await client.get(
+                f"/v1/assessments/{assessment.id}/explain",
+                headers={"Authorization": f"Bearer {other_unit_tok}"},
+            )
+            assert r_xunit.status_code == 403
+
+            # 2. Same-unit analyst gets reproducible explanation & snapshot SHA-256
+            r_exp = await client.get(
+                f"/v1/assessments/{assessment.id}/explain",
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert r_exp.status_code == 200
+            exp_body = r_exp.json()
+            assert exp_body["ruleset_version"] == engine.ruleset.version
+            assert exp_body["snapshot_sha256"] == score_res.snapshot_sha256
+
+            # 3. Analyst cannot dry-run config; config_admin can
+            cand_yaml = """
+ruleset: tn-ccw-default
+version: "2026.12.99-rc1"
+rules:
+  - id: P11
+    group: payment
+    title: Crypto-only
+    applicable: "payment.info_found == true"
+    condition: "'crypto' in payment.modes"
+    weight: 20
+    explain: "Crypto payment"
+"""
+            r_dry_den = await client.post(
+                "/v1/config/rulesets/dry-run",
+                json={"yaml_content": cand_yaml, "limit": 10},
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert r_dry_den.status_code == 403
+
+            r_dry_ok = await client.post(
+                "/v1/config/rulesets/dry-run",
+                json={"yaml_content": cand_yaml, "limit": 10},
+                headers={"Authorization": f"Bearer {cfg_tok}"},
+            )
+            assert r_dry_ok.status_code == 200
+            dry_json = r_dry_ok.json()
+            assert dry_json["candidate_ruleset_version"] == "2026.12.99-rc1"
+            assert dry_json["total_replayed"] >= 1
+
+            # 4. Calibration report aggregates against human Verification rows
+            r_cal = await client.get(
+                "/v1/assessments/calibration",
+                headers={"Authorization": f"Bearer {cfg_tok}"},
+            )
+            assert r_cal.status_code == 200
+            assert engine.ruleset.version in r_cal.json()["versions"]
+    finally:
+        app.dependency_overrides.clear()

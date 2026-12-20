@@ -8,6 +8,7 @@ from trace_api.routes.ingest import router as ingest_router
 from trace_api.routes.mentions import router as mentions_router
 from trace_api.routes.models import router as models_router
 from trace_api.routes.registry import router as registry_router
+from trace_api.routes.scoring import router as scoring_router
 
 __all__ = [
     "audit_router",
@@ -18,4 +19,5 @@ __all__ = [
     "mentions_router",
     "models_router",
     "registry_router",
+    "scoring_router",
 ]

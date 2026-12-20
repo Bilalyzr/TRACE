@@ -280,3 +280,16 @@ test_eval_export_denied_for_analyst_and_system_admin if {
 		"resource": {},
 	}
 }
+
+test_classification_agent_tools_readonly_enforced if {
+	agents.allow_tool with input as {
+		"zone": "core",
+		"agent_name": "classification_agent",
+		"tool_name": "fetch_evidence_manifest",
+	}
+	not agents.allow_tool with input as {
+		"zone": "core",
+		"agent_name": "classification_agent",
+		"tool_name": "approve_notice",
+	}
+}

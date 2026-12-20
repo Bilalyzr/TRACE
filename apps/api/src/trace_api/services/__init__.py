@@ -12,6 +12,10 @@ from trace_api.services.registry_service import (
     seed_curated_whitelists,
     seed_registry_from_bytes,
 )
+from trace_api.services.scoring_service import (
+    persist_scored_assessment,
+    promote_payment_indicators,
+)
 
 __all__ = [
     "BatchIngestOutcome",
@@ -19,6 +23,8 @@ __all__ = [
     "ingest_batch_file",
     "is_domain_whitelisted",
     "mutate_whitelist",
+    "persist_scored_assessment",
+    "promote_payment_indicators",
     "scan_watchlist_against_registry",
     "seed_curated_whitelists",
     "seed_registry_from_bytes",

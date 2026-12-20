@@ -1,5 +1,6 @@
 """TRACE Core Zone Temporal worker & batch ingestion package."""
 
+from trace_worker_core.content import analyze_content_and_kit
 from trace_worker_core.ingest import (
     MAX_INGEST_BYTES,
     ParsedComplaintRow,
@@ -8,6 +9,7 @@ from trace_worker_core.ingest import (
     format_rejection_report_csv,
     prepare_ingest_batch,
 )
+from trace_worker_core.payment import analyze_payment
 from trace_worker_core.profiles import (
     MappingProfile,
     ProfileMatch,
@@ -28,6 +30,8 @@ __all__ = [
     "ProfileMatch",
     "RowRejection",
     "__version__",
+    "analyze_content_and_kit",
+    "analyze_payment",
     "compute_schema_fingerprint",
     "format_rejection_report_csv",
     "is_watch_folder_enabled",

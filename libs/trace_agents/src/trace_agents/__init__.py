@@ -1,5 +1,15 @@
 """TRACE thin in-house Pydantic v2 agent runtime, registries, and attribution agents."""
 
+from trace_agents.classification_agent import (
+    ClassificationAgent,
+    ClassificationClaim,
+    ClassificationInput,
+    ClassificationOutput,
+    ClassificationResult,
+    FraudCategoryDef,
+    load_fraud_categories,
+    validate_classification_citations,
+)
 from trace_agents.extraction_agent import (
     AttributedMention,
     AttributionOutput,
@@ -39,9 +49,15 @@ __all__ = [
     "AgentTraceEvent",
     "AttributedMention",
     "AttributionOutput",
+    "ClassificationAgent",
+    "ClassificationClaim",
+    "ClassificationInput",
+    "ClassificationOutput",
+    "ClassificationResult",
     "ConstrainedLLMClient",
     "ExtractionAttributionAgent",
     "ExtractionAttributionResult",
+    "FraudCategoryDef",
     "GLiNERAdapter",
     "InMemoryKillSwitch",
     "KillSwitchProtocol",
@@ -59,7 +75,9 @@ __all__ = [
     "TraceLogger",
     "ValkeyKillSwitch",
     "__version__",
+    "load_fraud_categories",
     "load_model_manifest",
     "merge_attributions",
+    "validate_classification_citations",
     "validate_span_grounding",
 ]

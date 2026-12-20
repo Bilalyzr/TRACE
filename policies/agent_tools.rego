@@ -19,6 +19,11 @@ agent_tool_allowlist := {
 		"search_similar_cases",
 		"emit_draft_assessment",
 	},
+	"classification_agent": {
+		"lookup_domain_graph",
+		"fetch_evidence_manifest",
+		"search_similar_cases",
+	},
 	"enrichment_agent": {
 		"dispatch_collect_request",
 		"dispatch_enrich_request",

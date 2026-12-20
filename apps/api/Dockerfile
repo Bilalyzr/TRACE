@@ -2,6 +2,13 @@ FROM python:3.12-slim
 
 WORKDIR /workspace
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        tesseract-ocr-tam \
+        libzbar0 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY libs /workspace/libs
 COPY apps/worker-core /workspace/apps/worker-core
 COPY apps/api /workspace/apps/api
