@@ -1,4 +1,4 @@
-"""Generate labelled golden attribution dataset (260+ Tamil/English/mixed/victim-trap samples)."""
+"""Generate labelled golden attribution dataset (2,000+ EN/TA/Tanglish/victim-trap samples)."""
 
 from __future__ import annotations
 
@@ -9,15 +9,16 @@ from pathlib import Path
 DEFAULT_OUTPUT = Path(__file__).resolve().parent / "datasets" / "golden_attribution.jsonl"
 
 
-def generate_golden_dataset(output_path: Path = DEFAULT_OUTPUT, count: int = 260) -> Path:
+def generate_golden_dataset(output_path: Path = DEFAULT_OUTPUT, count: int = 2000) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     records: list[dict[str, object]] = []
 
     for idx in range(1, count + 1):
-        mod = idx % 5
+        mod = idx % 6
         if mod == 0:
-            # English victim-trap + obfuscated suspect infrastructure
+            # English victim-trap + obfuscated suspect infrastructure (KYC / Bank impersonation)
             lang = "english"
+            gold_category = "kyc_update_phishing"
             suspect_domain = f"sbi-kyc-help{idx}.xyz"
             suspect_vpa = f"kycdesk{idx}@okicici"
             victim_phone = f"+9191{idx % 100000000:08d}"
@@ -37,8 +38,9 @@ def generate_golden_dataset(output_path: Path = DEFAULT_OUTPUT, count: int = 260
                 {"value": "SBI", "type": "other", "role": "impersonated_brand"},
             ]
         elif mod == 1:
-            # Tamil script + Tamil numerals + bank/IFSC
+            # Tamil script + bank/IFSC (Investment trading scam)
             lang = "tamil"
+            gold_category = "investment_trading_scam"
             suspect_dom = f"apextrade{idx}.top"
             suspect_tg = f"t.me/apexdesk{idx}"
             victim_phone = f"+9192{idx % 100000000:08d}"
@@ -54,8 +56,9 @@ def generate_golden_dataset(output_path: Path = DEFAULT_OUTPUT, count: int = 260
                 {"value": victim_phone, "type": "phone", "role": "victim"},
             ]
         elif mod == 2:
-            # Mixed Tanglish + English + crypto/WhatsApp
+            # Mixed Tanglish + English + WhatsApp (Instant loan scam)
             lang = "mixed"
+            gold_category = "instant_loan_scam"
             suspect_wa = f"wa.me/9198{idx % 100000000:08d}"
             suspect_dom = f"kadan-loan{idx}.in"
             victim_email = f"victim.user{idx}@gmail.com"
@@ -70,8 +73,9 @@ def generate_golden_dataset(output_path: Path = DEFAULT_OUTPUT, count: int = 260
                 {"value": victim_email, "type": "email", "role": "victim"},
             ]
         elif mod == 3:
-            # Unpatterned app/brand + obfuscated email + victim bank trap
+            # Unpatterned app/brand + obfuscated email + victim UPI trap (Fake APK / bank)
             lang = "english"
+            gold_category = "fake_apk_distribution"
             app_name = f"RupeeFlash{idx} App"
             suspect_email = f"support{idx}@hdfc-verify.top"
             victim_vpa = f"rajesh{idx}@ybl"
@@ -85,9 +89,10 @@ def generate_golden_dataset(output_path: Path = DEFAULT_OUTPUT, count: int = 260
                 {"value": "HDFC Bank", "type": "other", "role": "impersonated_brand"},
                 {"value": victim_vpa, "type": "upi_vpa", "role": "victim"},
             ]
-        else:
+        elif mod == 4:
             # Mixed Tamil/English crypto + IP + victim trap
             lang = "mixed"
+            gold_category = "crypto_investment_fraud"
             btc = "195rBRDQpKXp4nxRXSbDe1fGTTHRhRqJNo"
             suspect_ip = "45.33.32.156"
             victim_phone = f"+9193{idx % 100000000:08d}"
@@ -100,11 +105,28 @@ def generate_golden_dataset(output_path: Path = DEFAULT_OUTPUT, count: int = 260
                 {"value": suspect_ip, "type": "ip", "role": "suspect"},
                 {"value": victim_phone, "type": "phone", "role": "victim"},
             ]
+        else:
+            # Legitimate brand mention + suspect fake job portal (Job recruitment scam)
+            lang = "english"
+            gold_category = "job_recruitment_scam"
+            suspect_dom = f"quickjobs-offer{idx}.top"
+            suspect_phone = f"+9197{idx % 100000000:08d}"
+            text = (
+                f"Fake job offer claiming partnership with ICICI Bank. Contacted from "
+                f"{suspect_phone} and asked to pay registration fee on https://{suspect_dom}/apply."
+            )
+            gold = [
+                {"value": f"https://{suspect_dom}/apply", "type": "url", "role": "suspect"},
+                {"value": suspect_dom, "type": "domain", "role": "suspect"},
+                {"value": suspect_phone, "type": "phone", "role": "suspect"},
+                {"value": "ICICI Bank", "type": "other", "role": "impersonated_brand"},
+            ]
 
         records.append(
             {
                 "id": f"GOLD-{idx:04d}",
                 "language": lang,
+                "gold_category": gold_category,
                 "text": text,
                 "gold_mentions": gold,
                 "hallucination_probes": [
@@ -123,7 +145,7 @@ def generate_golden_dataset(output_path: Path = DEFAULT_OUTPUT, count: int = 260
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--count", type=int, default=260)
+    parser.add_argument("--count", type=int, default=2000)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
     out = generate_golden_dataset(args.output, count=args.count)

@@ -1,0 +1,77 @@
+name: TRACE CI & Security Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  python-quality-and-coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --all-packages --all-groups
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy libs apps scam-range
+      - run: uv run pytest --cov=libs --cov-fail-under=80
+      - run: uv run python eval/run_eval.py
+      - run: uv run python scripts/check-licenses.py
+
+  web-quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  sast-secrets-and-sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gitleaks Secret Scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Semgrep CE SAST
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: p/python p/typescript p/owasp-top-ten
+      - name: Bandit Python Security Scan
+        run: |
+          pip install bandit
+          bandit -r libs apps -ll -x "*/tests/*"
+      - name: Generate CycloneDX SBOM (Syft)
+        uses: anchore/sbom-action@v0
+        with:
+          format: cyclonedx-json
+          output-file: sbom-cyclonedx.json
+      - name: Trivy Filesystem Scan (High/Critical)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Grype Vulnerability Scan
+        uses: anchore/scan-action@v4
+        with:
+          sbom: sbom-cyclonedx.json
+          fail-build: true
+          severity-cutoff: high

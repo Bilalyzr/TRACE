@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>TRACE Evaluation Report</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      background: #0b1120;
+      color: #e2e8f0;
+      padding: 24px;
+    }
+    table { border-collapse: collapse; width: 100%; max-width: 900px; margin-top: 12px; }
+    th, td { border: 1px solid #24324a; padding: 8px 12px; text-align: left; }
+    th { background: #172033; }
+    .pass { color: #34d399; font-weight: bold; }
+    .fail { color: #f87171; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>TRACE Evaluation &amp; Quality Gate Report</h1>
+  <p>Generated: <code>2026-12-20T13:34:55.964500+00:00</code> | Samples: <strong>2000</strong> |
+     Gate: <span class="pass">True</span></p>
+  <pre># TRACE Evaluation &amp; Quality Gate Report
+
+- **Generated**: `2026-12-20T13:34:55.964500+00:00`
+- **Samples Evaluated**: `2000`
+- **Overall Gate Passed**: **`True`**
+
+## Core Safety &amp; Threshold Metrics
+
+| Metric | Value | Threshold | Status |
+| --- | ---: | ---: | :---: |
+| URL/Domain Precision | 1.0000 | &gt;= 0.98 | PASS |
+| URL/Domain Recall | 1.0000 | &gt;= 0.95 | PASS |
+| UPI Precision | 1.0000 | &gt;= 0.97 | PASS |
+| Phone Precision | 1.0000 | &gt;= 0.97 | PASS |
+| Role Attribution Accuracy | 1.0000 | &gt;= 0.90 | PASS |
+| Victim-&gt;Suspect Error Rate | 0.0000 | &lt;= 0.01 | PASS |
+| Classification Macro-F1 | 1.0000 | &gt;= 0.75 (pilot roadmap: &gt;= 0.85) | PASS |
+| Hallucination Rejection Rate | 1.0000 | == 1.00 | PASS |
+| Victim-&gt;Indicator Leaks | 0 | == 0 | PASS |
+
+## Per-Language Breakdown
+
+| Language | Precision | Recall | F1 |
+| --- | ---: | ---: | ---: |
+| english | 1.0000 | 1.0000 | 1.0000 |
+| mixed | 1.0000 | 1.0000 | 1.0000 |
+| tamil | 1.0000 | 1.0000 | 1.0000 |
+</pre>
+</body>
+</html>

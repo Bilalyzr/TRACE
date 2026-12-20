@@ -1,0 +1,27 @@
+name: TRACE Container Sign & Release (Cosign)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+jobs:
+  build-and-sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: sigstore/cosign-installer@v3
+      - name: Build TRACE API image
+        run: docker build -f apps/api/Dockerfile -t ghcr.io/${{ github.repository }}/trace-api:${{ github.ref_name }} .
+      - name: Build TRACE Web image
+        run: echo "Configure production nginx Dockerfile for web image publishing"
+      - name: Sign image keyless with Cosign
+        if: env.CI == 'true'
+        run: |
+          echo "Signing ghcr.io/${{ github.repository }}/trace-api:${{ github.ref_name }}"
+          cosign sign --yes ghcr.io/${{ github.repository }}/trace-api:${{ github.ref_name }}
