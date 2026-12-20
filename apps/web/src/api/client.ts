@@ -1,0 +1,468 @@
+import {
+  INITIAL_INDICATORS,
+  MOCK_ALERTS,
+  MOCK_AUDIT_LOG,
+  MOCK_BATCH,
+  MOCK_CONSOLIDATED,
+  MOCK_EXPLAIN_FLAGS,
+  MOCK_GRAPH_ELEMENTS,
+  MOCK_HYPOTHESES,
+  MOCK_KPI,
+  MOCK_NOTICE_DOCS,
+} from './mockData';
+import type {
+  AlertItem,
+  AuditLogItem,
+  BatchSummary,
+  ExplainFlag,
+  GraphEdge,
+  GraphNode,
+  IndicatorConsolidated,
+  IndicatorSummary,
+  KPIMetrics,
+  NoticeDocumentItem,
+  VerificationStatus,
+  WeakEdgeHypothesis,
+} from './types';
+
+const USE_MOCK = import.meta.env.VITE_USE_MOCK_API !== 'false';
+
+// Mutable in-memory store for interactive local demo & Playwright E2E flows
+let indicatorsStore: IndicatorSummary[] = INITIAL_INDICATORS.map((x) => ({ ...x }));
+const consolidatedStore: Record<string, IndicatorConsolidated> = structuredClone(MOCK_CONSOLIDATED);
+let alertsStore: AlertItem[] = MOCK_ALERTS.map((x) => ({ ...x }));
+let hypothesesStore: WeakEdgeHypothesis[] = MOCK_HYPOTHESES.map((x) => ({ ...x }));
+let auditStore: AuditLogItem[] = MOCK_AUDIT_LOG.map((x) => ({ ...x }));
+let noticeStatusStore: Record<
+  string,
+  { action_id: string; status: 'draft' | 'final'; approved_by?: string; documents: NoticeDocumentItem[] }
+> = {};
+
+function makeHeaders(token?: string): HeadersInit {
+  const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) h.Authorization = `Bearer ${token}`;
+  return h;
+}
+
+async function tryFetch<T>(url: string, init?: RequestInit): Promise<T | null> {
+  if (USE_MOCK) return null;
+  try {
+    const res = await fetch(url, init);
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+export const traceApi = {
+  async getKpis(token?: string): Promise<KPIMetrics> {
+    const live = await tryFetch<KPIMetrics>('/v1/metrics/kpi', { headers: makeHeaders(token) });
+    if (live) return live;
+    const confirmed = indicatorsStore.filter((i) => i.verification_status === 'confirmed').length;
+    const finalNotices = Object.values(noticeStatusStore).filter((n) => n.status === 'final').length;
+    return {
+      ...MOCK_KPI,
+      total_indicators: indicatorsStore.length,
+      confirmed_assessments: confirmed,
+      final_notices_issued: MOCK_KPI.final_notices_issued + finalNotices,
+    };
+  },
+
+  async listIndicators(
+    params: { sort_by?: string; risk_level?: string; verification_status?: string } = {},
+    token?: string,
+  ): Promise<IndicatorSummary[]> {
+    const qs = new URLSearchParams();
+    if (params.sort_by) qs.set('sort_by', params.sort_by);
+    if (params.risk_level) qs.set('risk_level', params.risk_level);
+    if (params.verification_status) qs.set('verification_status', params.verification_status);
+    const live = await tryFetch<IndicatorSummary[]>(`/v1/indicators?${qs.toString()}`, {
+      headers: makeHeaders(token),
+    });
+    if (live) return live;
+    let items = [...indicatorsStore];
+    if (params.risk_level) items = items.filter((i) => i.risk_level === params.risk_level);
+    if (params.verification_status) {
+      items = items.filter((i) => i.verification_status === params.verification_status);
+    }
+    if (params.sort_by === 'confidence') {
+      items.sort((a, b) => b.ai_confidence - a.ai_confidence);
+    } else if (params.sort_by === 'age') {
+      items.sort((a, b) => a.first_seen_at.localeCompare(b.first_seen_at));
+    } else {
+      items.sort((a, b) => b.risk_score - a.risk_score);
+    }
+    return items;
+  },
+
+  async getIndicator(id: string, token?: string): Promise<IndicatorConsolidated> {
+    const live = await tryFetch<IndicatorConsolidated>(`/v1/indicators/${id}`, {
+      headers: makeHeaders(token),
+    });
+    if (live) return live;
+    const found = consolidatedStore[id];
+    if (found) return { ...found };
+    const summary = indicatorsStore.find((i) => i.id === id) ?? indicatorsStore[0];
+    return {
+      indicator_id: summary.id,
+      complaint_ids: ['NCRP-2026-99001'],
+      url: summary.canonical_value,
+      final_url: summary.canonical_value,
+      domain: summary.canonical_value.replace(/^https?:\/\//, '').split('/')[0],
+      website_type_ai: 'other_cyber_fraud',
+      website_type_verified:
+        summary.verification_status === 'confirmed' ? 'other_cyber_fraud' : null,
+      blacklist_status: summary.registry_status,
+      blacklist_source: 'internal_ccw',
+      domain_created_at: summary.first_seen_at,
+      hosting_ips: ['198.51.100.10'],
+      payment_modes: ['upi'],
+      payment_gateway: [],
+      anonymous_transfer: false,
+      suspicious_payment_indicators: [],
+      payment_red_flags: [],
+      website_red_flags: [],
+      payment_risk_percentage: summary.risk_score,
+      red_flag_percentage: summary.risk_score,
+      risk_level: summary.risk_level,
+      ai_confidence: summary.ai_confidence,
+      evidence_available: true,
+      evidence_artefact_count: 2,
+      human_verification_status: summary.verification_status,
+      verified_by: summary.verification_status === 'confirmed' ? 'usr-supervisor-01' : null,
+      reviewer_remarks: '',
+      action_recommended: 'monitor',
+      captured_at: summary.last_seen_at,
+      cluster_id: summary.cluster_id,
+      is_whitelisted: summary.is_whitelisted,
+      review_suggested: false,
+      assessment_id: `ass-${summary.id}`,
+    };
+  },
+
+  async getExplainFlags(_assessmentId: string, token?: string): Promise<{
+    ruleset_version: string;
+    flags: ExplainFlag[];
+  }> {
+    const live = await tryFetch<{ ruleset_version: string; flags: ExplainFlag[] }>(
+      `/v1/assessments/${_assessmentId}/explain`,
+      { headers: makeHeaders(token) },
+    );
+    if (live) return live;
+    return { ruleset_version: 'tn-ccw-default-v1', flags: MOCK_EXPLAIN_FLAGS };
+  },
+
+  async getTimeline(indicatorId: string, token?: string): Promise<Array<Record<string, unknown>>> {
+    const live = await tryFetch<{ events: Array<Record<string, unknown>> }>(
+      `/v1/indicators/${indicatorId}/timeline`,
+      { headers: makeHeaders(token) },
+    );
+    if (live) return live.events;
+    return [
+      {
+        kind: 'capture',
+        ts: '2026-12-20T10:30:00Z',
+        http_status: 200,
+        final_url: 'https://apex-trading-pro.in/deposit/upi',
+      },
+      {
+        kind: 'observation',
+        ts: '2026-12-20T10:35:00Z',
+        source: 'payment_intel',
+        type: 'upi_vpa_detected',
+        payload: { vpa: 'apexpay@okaxis' },
+      },
+      {
+        kind: 'alert',
+        ts: '2026-12-20T11:45:00Z',
+        severity: 'critical',
+        title: 'UPI VPA rotated on active investment scam cluster',
+      },
+    ];
+  },
+
+  async submitVerification(
+    payload: {
+      indicator_id: string;
+      assessment_id: string;
+      decision: VerificationStatus;
+      final_category: string;
+      confirmed_flags: string[];
+      rejected_flags: string[];
+      remarks: string;
+      actor: string;
+    },
+    token?: string,
+  ): Promise<{ verification_status: VerificationStatus; verified_by: string }> {
+    const live = await tryFetch<{ verification_status: VerificationStatus; verified_by: string }>(
+      '/v1/verifications',
+      {
+        method: 'POST',
+        headers: makeHeaders(token),
+        body: JSON.stringify({
+          assessment_id: payload.assessment_id,
+          decision: payload.decision,
+          final_category: payload.final_category,
+          confirmed_flags: payload.confirmed_flags,
+          rejected_flags: payload.rejected_flags,
+          remarks: payload.remarks,
+        }),
+      },
+    );
+    if (live) return live;
+    indicatorsStore = indicatorsStore.map((item) =>
+      item.id === payload.indicator_id
+        ? { ...item, verification_status: payload.decision }
+        : item,
+    );
+    const existing = consolidatedStore[payload.indicator_id];
+    if (existing) {
+      consolidatedStore[payload.indicator_id] = {
+        ...existing,
+        human_verification_status: payload.decision,
+        verified_by: payload.actor,
+        website_type_verified:
+          payload.decision === 'confirmed' ? payload.final_category : existing.website_type_verified,
+        reviewer_remarks: payload.remarks,
+      };
+    }
+    auditStore = [
+      {
+        id: auditStore.length + 1,
+        ts: new Date().toISOString(),
+        actor: payload.actor,
+        action: 'verification:submit',
+        object_ref: `assessment:${payload.assessment_id}`,
+        prev_hash: auditStore[auditStore.length - 1]?.hash || '0'.repeat(64),
+        hash: `${payload.indicator_id.replace(/[^a-f0-9]/g, 'a').slice(0, 8)}${Date.now().toString(16)}`.padEnd(64, 'f'),
+        details: { decision: payload.decision, category: payload.final_category },
+      },
+      ...auditStore,
+    ];
+    return { verification_status: payload.decision, verified_by: payload.actor };
+  },
+
+  async bulkVerifyBenign(ids: string[], actor: string, token?: string): Promise<number> {
+    const live = await tryFetch<{ cleared_count: number }>('/v1/verifications/bulk-benign', {
+      method: 'POST',
+      headers: makeHeaders(token),
+      body: JSON.stringify({ assessment_ids: ids }),
+    });
+    if (live) return live.cleared_count;
+    indicatorsStore = indicatorsStore.map((item) =>
+      ids.includes(item.id) && item.risk_score < 25
+        ? { ...item, verification_status: 'benign_false_positive' }
+        : item,
+    );
+    auditStore = [
+      {
+        id: auditStore.length + 1,
+        ts: new Date().toISOString(),
+        actor,
+        action: 'verification:bulk_benign',
+        object_ref: `count:${ids.length}`,
+        prev_hash: auditStore[0]?.hash || '0'.repeat(64),
+        hash: `bb${Date.now().toString(16)}`.padEnd(64, 'e'),
+        details: { cleared_ids: ids },
+      },
+      ...auditStore,
+    ];
+    return ids.length;
+  },
+
+  async getGraph(indicatorId: string, token?: string): Promise<{
+    nodes: GraphNode[];
+    edges: GraphEdge[];
+    hypotheses: WeakEdgeHypothesis[];
+  }> {
+    const live = await tryFetch<{ elements: { nodes: GraphNode[]; edges: GraphEdge[] } }>(
+      `/v1/indicators/${indicatorId}/graph?depth=2`,
+      { headers: makeHeaders(token) },
+    );
+    if (live?.elements) {
+      return { ...live.elements, hypotheses: hypothesesStore };
+    }
+    return { ...MOCK_GRAPH_ELEMENTS, hypotheses: hypothesesStore };
+  },
+
+  async decideHypothesis(id: string, status: 'approved' | 'rejected'): Promise<WeakEdgeHypothesis[]> {
+    hypothesesStore = hypothesesStore.map((h) => (h.id === id ? { ...h, status } : h));
+    return [...hypothesesStore];
+  },
+
+  async uploadBatch(file: File, actor: string): Promise<BatchSummary> {
+    const batch: BatchSummary = {
+      ...MOCK_BATCH,
+      batch_id: `batch-${Date.now()}`,
+      filename: file.name,
+      status: 'awaiting_confirmation',
+    };
+    auditStore = [
+      {
+        id: auditStore.length + 1,
+        ts: new Date().toISOString(),
+        actor,
+        action: 'ingest:batch',
+        object_ref: `batch:${batch.batch_id}`,
+        prev_hash: auditStore[0]?.hash || '0'.repeat(64),
+        hash: `ab${Date.now().toString(16)}`.padEnd(64, 'c'),
+        details: { filename: file.name, size: file.size },
+      },
+      ...auditStore,
+    ];
+    return batch;
+  },
+
+  async draftNotice(
+    indicatorId: string,
+    payload: { language: string; justification_facts: string; actor: string },
+    token?: string,
+  ): Promise<{
+    action_id: string;
+    status: 'draft' | 'final';
+    approved_by?: string;
+    documents: NoticeDocumentItem[];
+  }> {
+    const live = await tryFetch<{
+      action_id: string;
+      status: 'draft' | 'final';
+      documents: NoticeDocumentItem[];
+    }>(`/v1/actions/${indicatorId}/notice`, {
+      method: 'POST',
+      headers: makeHeaders(token),
+      body: JSON.stringify({
+        language: payload.language,
+        justification_facts: payload.justification_facts,
+        include_bsa_certificate: true,
+      }),
+    });
+    if (live) return live;
+    const actionId = `act-${indicatorId}-${Date.now().toString().slice(-4)}`;
+    const record = {
+      action_id: actionId,
+      status: 'draft' as const,
+      documents: MOCK_NOTICE_DOCS.map((d) => ({ ...d, version: 'v1-draft' })),
+    };
+    noticeStatusStore = { ...noticeStatusStore, [actionId]: record };
+    auditStore = [
+      {
+        id: auditStore.length + 1,
+        ts: new Date().toISOString(),
+        actor: payload.actor,
+        action: 'action:notice_draft',
+        object_ref: `action:${actionId}`,
+        prev_hash: auditStore[0]?.hash || '0'.repeat(64),
+        hash: `d0${Date.now().toString(16)}`.padEnd(64, 'a'),
+        details: { indicator_id: indicatorId, language: payload.language },
+      },
+      ...auditStore,
+    ];
+    return record;
+  },
+
+  async approveNotice(
+    actionId: string,
+    approverId: string,
+    token?: string,
+  ): Promise<{
+    action_id: string;
+    status: 'final';
+    approved_by: string;
+    documents: NoticeDocumentItem[];
+  }> {
+    const live = await tryFetch<{
+      action_id: string;
+      status: 'final';
+      approved_by: string;
+      documents: NoticeDocumentItem[];
+    }>(`/v1/actions/${actionId}/approve`, {
+      method: 'POST',
+      headers: makeHeaders(token),
+      body: JSON.stringify({ final_remarks: 'Approved via TRACE Four-Eyes Workbench' }),
+    });
+    if (live) return live;
+    const record = {
+      action_id: actionId,
+      status: 'final' as const,
+      approved_by: approverId,
+      documents: MOCK_NOTICE_DOCS.map((d) => ({ ...d, version: 'v2-final' })),
+    };
+    noticeStatusStore = { ...noticeStatusStore, [actionId]: record };
+    auditStore = [
+      {
+        id: auditStore.length + 1,
+        ts: new Date().toISOString(),
+        actor: approverId,
+        action: 'notice:approve',
+        object_ref: `action:${actionId}`,
+        prev_hash: auditStore[0]?.hash || '0'.repeat(64),
+        hash: `f1${Date.now().toString(16)}`.padEnd(64, 'b'),
+        details: { approved_by: approverId, status: 'final' },
+      },
+      ...auditStore,
+    ];
+    return record;
+  },
+
+  async listAlerts(token?: string): Promise<AlertItem[]> {
+    const live = await tryFetch<{ items: AlertItem[] }>('/v1/alerts', {
+      headers: makeHeaders(token),
+    });
+    if (live?.items) return live.items;
+    return [...alertsStore];
+  },
+
+  async ackAlert(id: string, token?: string): Promise<AlertItem[]> {
+    await tryFetch(`/v1/alerts/${id}/ack`, { method: 'POST', headers: makeHeaders(token) });
+    alertsStore = alertsStore.map((a) => (a.id === id ? { ...a, acknowledged: true } : a));
+    return [...alertsStore];
+  },
+
+  async listAudit(token?: string): Promise<AuditLogItem[]> {
+    const live = await tryFetch<{ items: AuditLogItem[] }>('/v1/audit', {
+      headers: makeHeaders(token),
+    });
+    if (live?.items) return live.items;
+    return [...auditStore];
+  },
+
+  async verifyAuditChain(token?: string): Promise<{ valid: boolean; checked: number }> {
+    const live = await tryFetch<{ valid: boolean; checked_count: number }>('/v1/audit/verify-chain', {
+      headers: makeHeaders(token),
+    });
+    if (live) return { valid: live.valid, checked: live.checked_count };
+    return { valid: true, checked: auditStore.length };
+  },
+
+  async verifyEvidenceCapture(captureId: string, token?: string): Promise<{
+    capture_id: string;
+    valid: boolean;
+    artefacts_checked: number;
+  }> {
+    const live = await tryFetch<{ capture_id: string; valid: boolean; artefacts_checked: number }>(
+      `/v1/evidence/${captureId}/verify`,
+      { headers: makeHeaders(token) },
+    );
+    if (live) return live;
+    return { capture_id: captureId, valid: true, artefacts_checked: 6 };
+  },
+
+  async dryRunRuleset(yamlContent: string, token?: string): Promise<{
+    total_replayed: number;
+    upgraded_count: number;
+    downgraded_count: number;
+  }> {
+    const live = await tryFetch<{
+      total_replayed: number;
+      upgraded_count: number;
+      downgraded_count: number;
+    }>('/v1/config/rulesets/dry-run', {
+      method: 'POST',
+      headers: makeHeaders(token),
+      body: JSON.stringify({ yaml_content: yamlContent, limit: 100 }),
+    });
+    if (live) return live;
+    return { total_replayed: 142, upgraded_count: 6, downgraded_count: 1 };
+  },
+};

@@ -1,0 +1,207 @@
+export const FRD_FRAUD_CATEGORIES: readonly string[] = [
+  'investment_trading_scam',
+  'job_recruitment_scam',
+  'instant_loan_scam',
+  'bank_impersonation',
+  'customer_care_scam',
+  'upi_payment_fraud',
+  'government_scheme_impersonation',
+  'kyc_update_phishing',
+  'part_time_task_scam',
+  'crypto_investment_fraud',
+  'ecommerce_fraud',
+  'courier_customs_scam',
+  'digital_arrest_extortion',
+  'sextortion',
+  'romance_honeytrap',
+  'remote_access_malware',
+  'fake_apk_distribution',
+  'lottery_gift_scam',
+  'utility_bill_scam',
+  'charity_donation_scam',
+  'other_cyber_fraud',
+] as const;
+
+export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
+
+export type VerificationStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'rejected'
+  | 'requires_further_examination'
+  | 'benign_false_positive';
+
+export function getRiskLevel(score: number): RiskLevel {
+  if (score >= 75) return 'critical';
+  if (score >= 50) return 'high';
+  if (score >= 25) return 'medium';
+  return 'low';
+}
+
+export function getRiskBadgeClass(level: RiskLevel | string): string {
+  switch (level.toLowerCase()) {
+    case 'critical':
+      return 'bg-red-500/20 text-red-300 border-red-500/40';
+    case 'high':
+      return 'bg-orange-500/20 text-orange-300 border-orange-500/40';
+    case 'medium':
+      return 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+    default:
+      return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+  }
+}
+
+export interface IndicatorSummary {
+  id: string;
+  indicator_type: string;
+  canonical_value: string;
+  registry_status: string;
+  is_whitelisted: boolean;
+  complaint_count: number;
+  admiralty_grade: string;
+  cluster_id: string | null;
+  unit: string;
+  district: string;
+  risk_score: number;
+  risk_level: RiskLevel;
+  ai_confidence: number;
+  verification_status: VerificationStatus;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface IndicatorConsolidated {
+  indicator_id: string;
+  complaint_ids: string[];
+  url: string;
+  final_url: string;
+  domain: string;
+  website_type_ai: string | null;
+  website_type_verified: string | null;
+  blacklist_status: string;
+  blacklist_source: string | null;
+  domain_created_at: string | null;
+  hosting_ips: string[];
+  payment_modes: string[];
+  payment_gateway: string[];
+  anonymous_transfer: boolean;
+  suspicious_payment_indicators: string[];
+  payment_red_flags: string[];
+  website_red_flags: string[];
+  payment_risk_percentage: number;
+  red_flag_percentage: number;
+  risk_level: RiskLevel;
+  ai_confidence: number;
+  evidence_available: boolean;
+  evidence_artefact_count: number;
+  human_verification_status: VerificationStatus;
+  verified_by?: string | null;
+  reviewer_remarks: string;
+  action_recommended: string;
+  captured_at: string | null;
+  cluster_id: string | null;
+  is_whitelisted: boolean;
+  review_suggested: boolean;
+  assessment_id: string | null;
+}
+
+export interface GraphNode {
+  data: {
+    id: string;
+    label: string;
+    indicator_type: string;
+    cluster_id?: string | null;
+    risk_level?: string;
+    is_seed?: boolean;
+  };
+}
+
+export interface GraphEdge {
+  data: {
+    id: string;
+    source: string;
+    target: string;
+    edge_type: string;
+    strength: 'exact' | 'weak';
+    weight: number;
+    evidence?: string;
+  };
+}
+
+export interface WeakEdgeHypothesis {
+  id: string;
+  src: string;
+  dst: string;
+  reason: string;
+  evidence_ids: string[];
+  confidence: number;
+  status: 'pending' | 'approved' | 'rejected';
+}
+
+export interface AlertItem {
+  id: string;
+  indicator_id: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  title: string;
+  diff_summary: Record<string, { before: string; after: string }>;
+  triage_summary: string;
+  recommended_action: string;
+  acknowledged: boolean;
+  created_at: string;
+}
+
+export interface AuditLogItem {
+  id: number;
+  ts: string;
+  actor: string;
+  action: string;
+  object_ref: string;
+  prev_hash: string;
+  hash: string;
+  details: Record<string, unknown>;
+}
+
+export interface KPIMetrics {
+  g2_repeat_indicator_count: number;
+  g2_repeat_recognition_ratio: number;
+  g4_evidence_hashed_rate: number;
+  g5_whitelist_conflicts_guarded: number;
+  g6_avg_indicators_per_cluster: number;
+  total_indicators: number;
+  confirmed_assessments: number;
+  total_actions: number;
+  final_notices_issued: number;
+}
+
+export interface NoticeDocumentItem {
+  document_id: string;
+  format: string;
+  sha256: string;
+  storage_uri: string;
+  pdf_engine?: string | null;
+  version: string;
+}
+
+export interface ExplainFlag {
+  id: string;
+  group: string;
+  description: string;
+  weight: number;
+  applicable: boolean;
+  triggered: boolean;
+  evidence_id?: string;
+}
+
+export interface BatchSummary {
+  batch_id: string;
+  filename: string;
+  file_sha256: string;
+  status: string;
+  total_rows: number;
+  valid_rows: number;
+  rejected_rows: number;
+  duplicate_rows: number;
+  profile_name: string;
+  detected_columns: Record<string, string>;
+  rejections: Array<{ row_number: number; field: string; reason: string }>;
+}
