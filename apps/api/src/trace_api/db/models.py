@@ -120,6 +120,12 @@ class Indicator(Base):
     embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True)
     complaint_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     is_whitelisted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cluster_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("cluster.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -222,10 +228,15 @@ class Cluster(Base):
     primary_category: Mapped[str] = mapped_column(
         String(64), nullable=False, default="other_cyber_fraud"
     )
+    size: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     unit: Mapped[str] = mapped_column(String(64), nullable=False, default="hq")
     district: Mapped[str] = mapped_column(String(64), nullable=False, default="statewide")
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
@@ -361,8 +372,10 @@ class MonitorJob(Base):
         nullable=False,
         index=True,
     )
+    tier: Mapped[str] = mapped_column(String(32), nullable=False, default="medium")
     cadence_cron: Mapped[str] = mapped_column(String(64), nullable=False, default="0 */6 * * *")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

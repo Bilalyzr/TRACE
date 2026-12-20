@@ -27,12 +27,14 @@ dependencies = [
     "PyYAML>=6.0.2",
     "redis>=5.2.0",
     "nats-py>=2.9.0",
+    "temporalio>=1.8.0",
     "trace-domain",
     "trace-extract",
     "trace-agents",
     "trace-scoring",
     "trace-evidence",
     "trace-connectors",
+    "trace-graph",
     "trace-worker-core",
 ]
 

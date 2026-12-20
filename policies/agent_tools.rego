@@ -33,6 +33,16 @@ agent_tool_allowlist := {
 		"lookup_domain_graph",
 		"compute_cluster_edges",
 	},
+	"correlation_agent": {
+		"lookup_domain_graph",
+		"search_similar_cases",
+		"fetch_evidence_manifest",
+		"propose_weak_edge_hypothesis",
+	},
+	"change_triage_agent": {
+		"lookup_domain_graph",
+		"fetch_evidence_manifest",
+	},
 	"notice_draft_agent": {
 		"fetch_evidence_manifest",
 		"render_draft_notice",
@@ -58,6 +68,7 @@ forbidden_tools := {
 	"export_victim_pii_to_enclave",
 	"train_model",
 	"approve_notice",
+	"create_exact_edge",
 }
 
 allow_tool if {

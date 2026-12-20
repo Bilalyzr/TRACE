@@ -7,7 +7,7 @@ name = "trace-graph"
 version = "0.1.0"
 description = "Exact/weak edges, CDN noise control, and incremental clustering for TRACE"
 requires-python = ">=3.12"
-dependencies = ["trace-domain"]
+dependencies = ["trace-domain", "networkx>=3.3"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/trace_graph"]

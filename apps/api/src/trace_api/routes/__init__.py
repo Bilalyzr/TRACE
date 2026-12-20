@@ -3,6 +3,7 @@
 from trace_api.routes.audit import router as audit_router
 from trace_api.routes.cases import router as cases_router
 from trace_api.routes.evidence import router as evidence_router
+from trace_api.routes.graph_monitoring import router as graph_monitoring_router
 from trace_api.routes.health import router as health_router
 from trace_api.routes.ingest import router as ingest_router
 from trace_api.routes.mentions import router as mentions_router
@@ -14,6 +15,7 @@ __all__ = [
     "audit_router",
     "cases_router",
     "evidence_router",
+    "graph_monitoring_router",
     "health_router",
     "ingest_router",
     "mentions_router",

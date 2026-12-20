@@ -22,6 +22,8 @@ role_permissions := {
 		"assessment:read",
 		"evidence:read",
 		"action:draft",
+		"alert:read",
+		"alert:ack",
 		"audit:read_own",
 	},
 	"supervisor": {
@@ -48,6 +50,8 @@ role_permissions := {
 		"action:draft",
 		"notice:approve",
 		"monitor:manage",
+		"alert:read",
+		"alert:ack",
 		"audit:read",
 	},
 	"legal_reviewer": {
@@ -57,6 +61,7 @@ role_permissions := {
 		"assessment:read",
 		"evidence:read",
 		"action:draft",
+		"alert:read",
 		"notice:approve",
 	},
 	"config_admin": {
@@ -87,6 +92,7 @@ role_permissions := {
 		"eval:export",
 		"assessment:read",
 		"evidence:read",
+		"alert:read",
 		"config:read",
 	},
 }
@@ -111,6 +117,7 @@ global_actions := {
 	"system:health",
 	"system:metrics",
 	"system:admin",
+	"alert:read",
 }
 
 # Unit / District ABAC row-scoping (REQ-RBAC-2)

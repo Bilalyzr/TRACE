@@ -293,3 +293,16 @@ test_classification_agent_tools_readonly_enforced if {
 		"tool_name": "approve_notice",
 	}
 }
+
+test_correlation_agent_cannot_create_exact_edges if {
+	agents.allow_tool with input as {
+		"zone": "core",
+		"agent_name": "correlation_agent",
+		"tool_name": "propose_weak_edge_hypothesis",
+	}
+	not agents.allow_tool with input as {
+		"zone": "core",
+		"agent_name": "correlation_agent",
+		"tool_name": "create_exact_edge",
+	}
+}

@@ -213,6 +213,7 @@ services:
       TRACE_OPA_URL: http://opa:8181/v1/data/trace/authz
       TRACE_OPA_AGENT_TOOLS_URL: http://opa:8181/v1/data/trace/agents/allow_tool
       TRACE_VALKEY_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
+      TRACE_TEMPORAL_ADDR: temporal:7233
       TRACE_EVIDENCE_DIR: /var/lib/trace/evidence
       TRACE_RUN_INTEGRATION_TESTS: "1"
     volumes:
@@ -229,6 +230,31 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
+
+  worker-core:
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+    command: ["python", "-m", "trace_worker_core.workflows.worker"]
+    environment:
+      TRACE_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      TRACE_TEMPORAL_ADDR: temporal:7233
+      TRACE_NATS_URL: nats://core_worker:${NATS_CORE_PASSWORD}@nats:4222
+      TRACE_OPA_AGENT_TOOLS_URL: http://opa:8181/v1/data/trace/agents/allow_tool
+      TRACE_VALKEY_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
+      TRACE_EVIDENCE_DIR: /var/lib/trace/evidence
+    volumes:
+      - evidence-data:/var/lib/trace/evidence
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_started
+      nats:
+        condition: service_healthy
+    networks:
+      - core-net
     restart: unless-stopped
 
   # --- Local Inference: GPU Profile ---

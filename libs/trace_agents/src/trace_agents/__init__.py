@@ -1,5 +1,11 @@
 """TRACE thin in-house Pydantic v2 agent runtime, registries, and attribution agents."""
 
+from trace_agents.change_triage_agent import (
+    ChangeTriageAgent,
+    ChangeTriageInput,
+    ChangeTriageOutput,
+    ChangeTriageResult,
+)
 from trace_agents.classification_agent import (
     ClassificationAgent,
     ClassificationClaim,
@@ -9,6 +15,13 @@ from trace_agents.classification_agent import (
     FraudCategoryDef,
     load_fraud_categories,
     validate_classification_citations,
+)
+from trace_agents.correlation_agent import (
+    CorrelationAnalystAgent,
+    CorrelationInput,
+    CorrelationOutput,
+    CorrelationResult,
+    WeakEdgeHypothesis,
 )
 from trace_agents.extraction_agent import (
     AttributedMention,
@@ -49,12 +62,20 @@ __all__ = [
     "AgentTraceEvent",
     "AttributedMention",
     "AttributionOutput",
+    "ChangeTriageAgent",
+    "ChangeTriageInput",
+    "ChangeTriageOutput",
+    "ChangeTriageResult",
     "ClassificationAgent",
     "ClassificationClaim",
     "ClassificationInput",
     "ClassificationOutput",
     "ClassificationResult",
     "ConstrainedLLMClient",
+    "CorrelationAnalystAgent",
+    "CorrelationInput",
+    "CorrelationOutput",
+    "CorrelationResult",
     "ExtractionAttributionAgent",
     "ExtractionAttributionResult",
     "FraudCategoryDef",
@@ -74,6 +95,7 @@ __all__ = [
     "ToolDeniedError",
     "TraceLogger",
     "ValkeyKillSwitch",
+    "WeakEdgeHypothesis",
     "__version__",
     "load_fraud_categories",
     "load_model_manifest",

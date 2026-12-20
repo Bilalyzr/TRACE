@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CorrelationOutput",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["hypotheses"],
+  "properties": {
+    "hypotheses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "src_indicator_id",
+          "dst_indicator_id",
+          "edge_hypothesis",
+          "type",
+          "confidence",
+          "reason",
+          "evidence_ids"
+        ],
+        "properties": {
+          "src_indicator_id": { "type": "string", "minLength": 1 },
+          "dst_indicator_id": { "type": "string", "minLength": 1 },
+          "edge_hypothesis": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "enum": ["weak"] },
+          "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidence_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}

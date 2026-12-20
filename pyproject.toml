@@ -107,6 +107,8 @@ module = [
     "mmh3",
     "pytesseract",
     "paddleocr",
+    "networkx",
+    "networkx.*",
 ]
 ignore_missing_imports = true
 

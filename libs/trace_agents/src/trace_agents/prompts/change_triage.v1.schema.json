@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChangeTriageOutput",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["severity", "summary", "recommended_action"],
+  "properties": {
+    "severity": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"]
+    },
+    "summary": { "type": "string", "minLength": 1 },
+    "recommended_action": { "type": "string", "minLength": 1 }
+  }
+}
