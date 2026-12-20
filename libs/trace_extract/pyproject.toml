@@ -7,7 +7,18 @@ name = "trace-extract"
 version = "0.1.0"
 description = "Text normalisers, regex extractors, and indicator validators for TRACE"
 requires-python = ">=3.12"
-dependencies = ["trace-domain"]
+dependencies = [
+    "trace-domain",
+    "PyYAML>=6.0.2",
+    "rapidfuzz>=3.9.0",
+    "tldextract>=5.1.0",
+    "idna>=3.10",
+    "email-validator>=2.2.0",
+    "phonenumbers>=8.13.0",
+    "lingua-language-detector>=2.0.0",
+    "confusable-homoglyphs>=3.3.0",
+    "dnstwist>=20250101",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/trace_extract"]

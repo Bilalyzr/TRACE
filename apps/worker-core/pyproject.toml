@@ -14,6 +14,11 @@ dependencies = [
     "trace-agents",
     "trace-evidence",
     "trace-graph",
+    "python-calamine>=0.3.0",
+    "polars>=1.0.0",
+    "rapidfuzz>=3.9.0",
+    "charset-normalizer>=3.3.0",
+    "PyYAML>=6.0.2",
 ]
 
 [tool.hatch.build.targets.wheel]

@@ -1,0 +1,265 @@
+"""High-throughput NCRP/CCW batch ingestion parser, validator, and extractor (ING-1..ING-9)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from trace_evidence import StoredEvidence, WORMStore
+from trace_extract import ExtractedIndicator, extract_indicators
+from trace_worker_core.profiles import (
+    ProfileMatch,
+    load_mapping_profiles,
+    match_mapping_profile,
+    read_tabular_sheets,
+)
+
+MAX_INGEST_BYTES = 200 * 1024 * 1024  # 200 MB (ING-1)
+
+
+@dataclass(frozen=True)
+class RowRejection:
+    """Explicit row-level validation failure (ING-5)."""
+
+    sheet: str
+    row_number: int
+    complaint_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ParsedComplaintRow:
+    """Validated complaint row ready for Core Zone bulk persistence."""
+
+    ncrp_id: str
+    content_sha256: str
+    file_sha256: str
+    source_sheet: str
+    source_row_number: int
+    narrative: str
+    suspect_details: str
+    language: str
+    category: str
+    district: str
+    unit: str
+    loss_amount: float | None
+    reported_at: datetime
+    victim_pii_payload: str | None
+    extracted_indicators: tuple[ExtractedIndicator, ...]
+
+
+@dataclass(frozen=True)
+class PreparedBatch:
+    """Outcome of parsing, schema matching, validation, and deterministic extraction."""
+
+    filename: str
+    stored_evidence: StoredEvidence
+    profile_match: ProfileMatch
+    total_rows: int
+    valid_rows: tuple[ParsedComplaintRow, ...]
+    rejections: tuple[RowRejection, ...]
+    requires_schema_confirmation: bool
+
+
+def _parse_reported_at(raw: str) -> datetime:
+    val = raw.strip()
+    if not val:
+        return datetime.now(UTC)
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(val, fmt).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+    try:
+        dt = datetime.fromisoformat(val)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    except ValueError:
+        return datetime.now(UTC)
+
+
+def _parse_amount(raw: str) -> float | None:
+    cleaned = raw.replace(",", "").replace("₹", "").replace("Rs.", "").replace("Rs", "").strip()
+    if not cleaned:
+        return None
+    try:
+        val = float(cleaned)
+        return val if val >= 0 else None
+    except ValueError:
+        return None
+
+
+def prepare_ingest_batch(
+    raw_bytes: bytes,
+    *,
+    filename: str,
+    default_unit: str = "hq",
+    default_district: str = "statewide",
+    forced_profile_id: str | None = None,
+    schema_confirmed: bool = False,
+    known_fingerprints: set[str] | None = None,
+    worm_store: WORMStore | None = None,
+) -> PreparedBatch:
+    """Hash raw file immutably, match schema, validate rows, and extract indicators."""
+    if len(raw_bytes) > MAX_INGEST_BYTES:
+        raise ValueError(f"File '{filename}' exceeds 200 MB limit ({len(raw_bytes)} bytes)")
+    if not raw_bytes:
+        raise ValueError(f"File '{filename}' is empty")
+
+    # ING-2: Hash raw file BEFORE parsing and store immutably in WORM evidence store
+    store = worm_store or WORMStore()
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
+    stored = store.write_bytes(raw_bytes, namespace="ingest_raw", ext=ext)
+
+    sheets = read_tabular_sheets(raw_bytes, filename)
+    if not sheets:
+        raise ValueError(f"File '{filename}' contains no readable tabular sheets")
+
+    profiles = load_mapping_profiles()
+    primary_headers = sheets[0].dataframe.columns
+    profile_match = match_mapping_profile(
+        primary_headers, profiles, forced_profile_id=forced_profile_id
+    )
+
+    is_known_schema = schema_confirmed or (
+        known_fingerprints is not None and profile_match.schema_fingerprint in known_fingerprints
+    )
+    if profile_match.missing_required or not is_known_schema:
+        total = sum(sf.dataframe.height for sf in sheets)
+        return PreparedBatch(
+            filename=filename,
+            stored_evidence=stored,
+            profile_match=profile_match,
+            total_rows=total,
+            valid_rows=(),
+            rejections=(),
+            requires_schema_confirmation=True,
+        )
+
+    col_map = profile_match.column_map
+    valid_rows: list[ParsedComplaintRow] = []
+    rejections: list[RowRejection] = []
+    total_rows = 0
+
+    for sheet_frame in sheets:
+        df = sheet_frame.dataframe
+        sheet_name = sheet_frame.sheet_name
+        rows_iter = df.iter_rows(named=True)
+        for row_idx, row in enumerate(rows_iter, start=2):  # 1-indexed Excel row; header is row 1
+            total_rows += 1
+            ncrp_id = str(row.get(col_map["complaint_id"], "") or "").strip()
+            narrative = str(row.get(col_map["narrative"], "") or "").strip()
+            suspect_details = str(row.get(col_map["suspect_details"], "") or "").strip()
+
+            missing_vals: list[str] = []
+            if not ncrp_id:
+                missing_vals.append("complaint_id")
+            if not narrative:
+                missing_vals.append("narrative")
+            if not suspect_details:
+                missing_vals.append("suspect_details")
+            if missing_vals:
+                rejections.append(
+                    RowRejection(
+                        sheet=sheet_name,
+                        row_number=row_idx,
+                        complaint_id=ncrp_id,
+                        reason=f"Missing required field(s): {', '.join(missing_vals)}",
+                    )
+                )
+                continue
+
+            category = (
+                str(row.get(col_map["category"], "") or "").strip()
+                if "category" in col_map
+                else "other_cyber_fraud"
+            ) or "other_cyber_fraud"
+            district = (
+                str(row.get(col_map["district"], "") or "").strip()
+                if "district" in col_map
+                else default_district
+            ) or default_district
+            unit = (
+                str(row.get(col_map["unit"], "") or "").strip()
+                if "unit" in col_map
+                else default_unit
+            ) or default_unit
+            loss_amount = (
+                _parse_amount(str(row.get(col_map["loss_amount"], "") or ""))
+                if "loss_amount" in col_map
+                else None
+            )
+            reported_at = (
+                _parse_reported_at(str(row.get(col_map["reported_at"], "") or ""))
+                if "reported_at" in col_map
+                else datetime.now(UTC)
+            )
+
+            # Separate victim PII fields (encrypted Core Zone only, NEVER fed to extraction)
+            victim_pii: dict[str, str] = {}
+            for pii_field in ("victim_name", "victim_phone", "victim_email"):
+                if pii_field in col_map:
+                    val = str(row.get(col_map[pii_field], "") or "").strip()
+                    if val:
+                        victim_pii[pii_field] = val
+            victim_pii_payload = json.dumps(victim_pii, sort_keys=True) if victim_pii else None
+
+            # Idempotency digest (ING-6)
+            canonical_content = f"{ncrp_id}|{narrative}|{suspect_details}"
+            content_sha256 = hashlib.sha256(canonical_content.encode("utf-8")).hexdigest()
+
+            extraction = extract_indicators(
+                f"{narrative}\n{suspect_details}", include_tanglish=False
+            )
+            valid_rows.append(
+                ParsedComplaintRow(
+                    ncrp_id=ncrp_id,
+                    content_sha256=content_sha256,
+                    file_sha256=stored.sha256,
+                    source_sheet=sheet_name,
+                    source_row_number=row_idx,
+                    narrative=extraction.normalized_text,
+                    suspect_details=suspect_details,
+                    language=extraction.language,
+                    category=category,
+                    district=district,
+                    unit=unit,
+                    loss_amount=loss_amount,
+                    reported_at=reported_at,
+                    victim_pii_payload=victim_pii_payload,
+                    extracted_indicators=extraction.indicators,
+                )
+            )
+
+    return PreparedBatch(
+        filename=filename,
+        stored_evidence=stored,
+        profile_match=profile_match,
+        total_rows=total_rows,
+        valid_rows=tuple(valid_rows),
+        rejections=tuple(rejections),
+        requires_schema_confirmation=False,
+    )
+
+
+def format_rejection_report_csv(rejections: list[dict[str, Any]] | tuple[RowRejection, ...]) -> str:
+    """Render downloadable CSV rejection report (ING-5)."""
+    lines = ["sheet,row_number,complaint_id,reason"]
+    for item in rejections:
+        if isinstance(item, RowRejection):
+            sheet, row_num, cid, reason = (
+                item.sheet,
+                item.row_number,
+                item.complaint_id,
+                item.reason,
+            )
+        else:
+            sheet = str(item.get("sheet", ""))
+            row_num = int(item.get("row_number", 0))
+            cid = str(item.get("complaint_id", ""))
+            reason = str(item.get("reason", ""))
+        escaped_reason = reason.replace('"', '""')
+        lines.append(f'"{sheet}",{row_num},"{cid}","{escaped_reason}"')
+    return "\n".join(lines) + "\n"

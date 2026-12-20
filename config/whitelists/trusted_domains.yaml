@@ -1,0 +1,60 @@
+# Curated protected / benign domains (Tranco top sites + gov.in / nic.in / RBI banks)
+# Whitelisted domains can NEVER reach notice generation without explicit supervisor override.
+suffix_allowlist:
+  - gov.in
+  - nic.in
+  - ac.in
+  - edu.in
+  - res.in
+  - mil.in
+
+trusted_domains:
+  # Indian Government & Law Enforcement
+  - cybercrime.gov.in
+  - uidai.gov.in
+  - incometax.gov.in
+  - parivahan.gov.in
+  - digilocker.gov.in
+  - eservices.tn.gov.in
+  - tn.gov.in
+  - tnpolice.gov.in
+  - epfindia.gov.in
+  - rbi.org.in
+  - sebi.gov.in
+  - npci.org.in
+  # RBI-Regulated Major Banks
+  - sbi.co.in
+  - onlinesbi.sbi
+  - hdfcbank.com
+  - icicibank.com
+  - axisbank.com
+  - kotak.com
+  - pnbindia.in
+  - bankofbaroda.in
+  - canarabank.com
+  - unionbankofindia.co.in
+  - indianbank.in
+  - iob.in
+  - federalbank.co.in
+  - idfcfirstbank.com
+  - indusind.com
+  - yesbank.in
+  # Major Platforms & Tranco Top Sites
+  - google.com
+  - google.co.in
+  - youtube.com
+  - microsoft.com
+  - apple.com
+  - amazon.in
+  - amazon.com
+  - flipkart.com
+  - phonepe.com
+  - paytm.com
+  - razorpay.com
+  - whatsapp.com
+  - instagram.com
+  - facebook.com
+  - x.com
+  - wikipedia.org
+  - github.com
+  - cloudflare.com

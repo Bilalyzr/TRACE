@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from trace_api.routes import audit_router, cases_router, health_router
+from trace_api.routes import (
+    audit_router,
+    cases_router,
+    health_router,
+    ingest_router,
+    registry_router,
+)
 
 
 def create_app() -> FastAPI:
@@ -16,6 +22,8 @@ def create_app() -> FastAPI:
     application.include_router(health_router)
     application.include_router(audit_router)
     application.include_router(cases_router)
+    application.include_router(ingest_router)
+    application.include_router(registry_router)
     return application
 
 

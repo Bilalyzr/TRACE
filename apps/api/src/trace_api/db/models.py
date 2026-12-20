@@ -37,7 +37,18 @@ class IngestBatch(Base):
     unit: Mapped[str] = mapped_column(String(64), nullable=False, default="hq")
     district: Mapped[str] = mapped_column(String(64), nullable=False, default="statewide")
     file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_uri: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    mapping_profile: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="ncrp_standard"
+    )
+    schema_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     record_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    accepted_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rejected_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duplicate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rejection_report: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ingested")
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -47,12 +58,22 @@ class IngestBatch(Base):
 
 class Complaint(Base):
     __tablename__ = "complaint"
+    __table_args__ = (
+        UniqueConstraint("ncrp_id", "content_sha256", name="uq_complaint_ncrp_content_sha"),
+    )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
     batch_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("ingest_batch.id", ondelete="SET NULL"), nullable=True
     )
     external_ref: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    ncrp_id: Mapped[str] = mapped_column(String(128), nullable=False, default="", index=True)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    source_sheet: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    source_row_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="other")
+    loss_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     unit: Mapped[str] = mapped_column(String(64), nullable=False, default="hq", index=True)
     district: Mapped[str] = mapped_column(
         String(64), nullable=False, default="statewide", index=True
@@ -97,6 +118,8 @@ class Indicator(Base):
     )
     # 1024-dim BGE-M3 semantic embedding
     embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True)
+    complaint_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_whitelisted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -399,3 +422,17 @@ class AuditEvent(Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+
+
+class WhitelistEntry(Base):
+    __tablename__ = "whitelist_entry"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    domain: Mapped[str] = mapped_column(String(253), nullable=False, unique=True, index=True)
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="curated")
+    source: Mapped[str] = mapped_column(String(64), nullable=False, default="trusted_domains")
+    approved_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

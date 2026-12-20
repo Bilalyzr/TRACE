@@ -1,0 +1,43 @@
+profile_id: ncrp_standard
+display_name: "NCRP Standard Complaint Export"
+required_fields:
+  complaint_id:
+    - "Complaint ID"
+    - "Acknowledgement No"
+    - "NCRP ID"
+  narrative:
+    - "Crime Additional Information"
+    - "Complaint Remarks"
+    - "Incident Details"
+  suspect_details:
+    - "Suspect Details"
+    - "Suspect Mobile / URL"
+    - "Suspect Info"
+optional_fields:
+  reported_at:
+    - "Incident Date"
+    - "Complaint Date"
+    - "Date"
+  category:
+    - "Category"
+    - "Sub Category"
+    - "Fraud Category"
+  district:
+    - "District"
+    - "Police District"
+  unit:
+    - "Unit"
+    - "Police Station"
+  loss_amount:
+    - "Loss Amount"
+    - "Fraud Amount"
+    - "Amount"
+  victim_name:
+    - "Complainant Name"
+    - "Victim Name"
+  victim_phone:
+    - "Complainant Mobile"
+    - "Victim Mobile"
+  victim_email:
+    - "Complainant Email"
+    - "Victim Email"

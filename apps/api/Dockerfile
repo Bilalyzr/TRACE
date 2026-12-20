@@ -3,15 +3,25 @@ FROM python:3.12-slim
 WORKDIR /workspace
 
 COPY libs /workspace/libs
+COPY apps/worker-core /workspace/apps/worker-core
 COPY apps/api /workspace/apps/api
+COPY config /workspace/config
+COPY eval /workspace/eval
+
+ENV PYTHONPATH=/workspace
 
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir \
         -e /workspace/libs/trace_domain \
+        -e /workspace/libs/trace_extract \
         -e /workspace/libs/trace_scoring \
         -e /workspace/libs/trace_evidence \
+        -e /workspace/libs/trace_agents \
+        -e /workspace/libs/trace_connectors \
+        -e /workspace/libs/trace_graph \
+        -e /workspace/apps/worker-core \
         -e /workspace/apps/api \
-        pytest pytest-asyncio
+        pytest pytest-asyncio xlsxwriter
 
 WORKDIR /workspace/apps/api
 

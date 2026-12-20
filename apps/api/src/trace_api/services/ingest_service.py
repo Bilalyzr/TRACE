@@ -1,0 +1,462 @@
+"""High-throughput PostgreSQL bulk persistence for NCRP/CCW ingestion batches."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import yaml
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+from trace_worker_core import PreparedBatch, prepare_ingest_batch
+
+from trace_api.audit import AuditService
+from trace_api.db.crypto import load_pii_key
+from trace_api.db.models import ConfigVersion, IngestBatch, WhitelistEntry
+from trace_domain import IndicatorType, MentionRole, RegistryStatus
+from trace_extract import canonicalize_indicator
+
+
+@dataclass(frozen=True)
+class BatchIngestOutcome:
+    batch_id: UUID
+    status: str
+    file_sha256: str
+    storage_uri: str
+    mapping_profile: str
+    schema_fingerprint: str
+    schema_confidence: float
+    column_map: dict[str, str]
+    requires_schema_confirmation: bool
+    total_rows: int
+    accepted_count: int
+    rejected_count: int
+    duplicate_count: int
+
+
+def _load_static_whitelist() -> tuple[set[str], set[str]]:
+    candidates = [
+        Path("config/whitelists/trusted_domains.yaml"),
+        Path(__file__).resolve().parents[5] / "config" / "whitelists" / "trusted_domains.yaml",
+    ]
+    for p in candidates:
+        if p.exists():
+            raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+            suffixes = {str(s).strip().lower() for s in raw.get("suffix_allowlist", [])}
+            domains = {str(d).strip().lower() for d in raw.get("trusted_domains", [])}
+            return suffixes, domains
+    return {"gov.in", "nic.in"}, {"sbi.co.in", "cybercrime.gov.in"}
+
+
+def is_domain_whitelisted(domain_or_url: str, *, suffixes: set[str], domains: set[str]) -> bool:
+    canon = canonicalize_indicator(IndicatorType.DOMAIN, domain_or_url)
+    if canon is None:
+        return False
+    if canon in domains:
+        return True
+    return any(canon == suf or canon.endswith(f".{suf}") for suf in suffixes)
+
+
+async def _get_known_schema_fingerprints(session: AsyncSession) -> set[str]:
+    rows = (
+        (
+            await session.execute(
+                select(ConfigVersion.sha256).where(
+                    ConfigVersion.config_type == "mapping_profile_confirmed"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {str(r) for r in rows}
+
+
+async def _record_confirmed_schema(
+    session: AsyncSession,
+    *,
+    fingerprint: str,
+    profile_id: str,
+    column_map: dict[str, str],
+    actor: str,
+) -> None:
+    existing = (
+        await session.execute(
+            select(ConfigVersion.id).where(
+                ConfigVersion.config_type == "mapping_profile_confirmed",
+                ConfigVersion.sha256 == fingerprint,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        session.add(
+            ConfigVersion(
+                id=uuid4(),
+                config_type="mapping_profile_confirmed",
+                version_tag=profile_id,
+                sha256=fingerprint,
+                payload={"column_map": column_map},
+                published_by=actor,
+            )
+        )
+
+
+async def _load_effective_whitelist(session: AsyncSession) -> tuple[set[str], set[str]]:
+    suffixes, static_domains = _load_static_whitelist()
+    db_domains = (
+        (
+            await session.execute(
+                select(WhitelistEntry.domain).where(WhitelistEntry.active.is_(True))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return suffixes, static_domains | {str(d).lower() for d in db_domains}
+
+
+async def ingest_batch_file(
+    session: AsyncSession,
+    *,
+    raw_bytes: bytes,
+    filename: str,
+    actor: str,
+    unit: str = "hq",
+    district: str = "statewide",
+    forced_profile_id: str | None = None,
+    confirm_schema: bool = False,
+    audit_session: AsyncSession | None = None,
+) -> BatchIngestOutcome:
+    """Ingest an NCRP/CCW batch file with WORM storage, idempotency, and bulk upserts."""
+    known_fps = await _get_known_schema_fingerprints(session)
+    prepared: PreparedBatch = prepare_ingest_batch(
+        raw_bytes,
+        filename=filename,
+        default_unit=unit,
+        default_district=district,
+        forced_profile_id=forced_profile_id,
+        schema_confirmed=confirm_schema,
+        known_fingerprints=known_fps,
+    )
+
+    batch_id = uuid4()
+    if prepared.requires_schema_confirmation:
+        batch = IngestBatch(
+            id=batch_id,
+            source_name=filename,
+            unit=unit,
+            district=district,
+            file_sha256=prepared.stored_evidence.sha256,
+            storage_uri=prepared.stored_evidence.storage_uri,
+            mapping_profile=prepared.profile_match.profile.profile_id,
+            schema_confirmed=False,
+            record_count=prepared.total_rows,
+            accepted_count=0,
+            rejected_count=0,
+            duplicate_count=0,
+            rejection_report=[],
+            status="awaiting_schema_confirmation",
+            created_by=actor,
+        )
+        session.add(batch)
+        await session.commit()
+        return BatchIngestOutcome(
+            batch_id=batch_id,
+            status="awaiting_schema_confirmation",
+            file_sha256=prepared.stored_evidence.sha256,
+            storage_uri=prepared.stored_evidence.storage_uri,
+            mapping_profile=prepared.profile_match.profile.profile_id,
+            schema_fingerprint=prepared.profile_match.schema_fingerprint,
+            schema_confidence=prepared.profile_match.confidence,
+            column_map=prepared.profile_match.column_map,
+            requires_schema_confirmation=True,
+            total_rows=prepared.total_rows,
+            accepted_count=0,
+            rejected_count=0,
+            duplicate_count=0,
+        )
+
+    await _record_confirmed_schema(
+        session,
+        fingerprint=prepared.profile_match.schema_fingerprint,
+        profile_id=prepared.profile_match.profile.profile_id,
+        column_map=prepared.profile_match.column_map,
+        actor=actor,
+    )
+
+    rejection_dicts = [
+        {
+            "sheet": r.sheet,
+            "row_number": r.row_number,
+            "complaint_id": r.complaint_id,
+            "reason": r.reason,
+        }
+        for r in prepared.rejections
+    ]
+    batch = IngestBatch(
+        id=batch_id,
+        source_name=filename,
+        unit=unit,
+        district=district,
+        file_sha256=prepared.stored_evidence.sha256,
+        storage_uri=prepared.stored_evidence.storage_uri,
+        mapping_profile=prepared.profile_match.profile.profile_id,
+        schema_confirmed=True,
+        record_count=prepared.total_rows,
+        accepted_count=0,
+        rejected_count=len(rejection_dicts),
+        duplicate_count=0,
+        rejection_report=rejection_dicts,
+        status="processing",
+        created_by=actor,
+    )
+    session.add(batch)
+    await session.flush()
+
+    # Bulk insert complaints using PostgreSQL UNNEST arrays for maximum asyncpg throughput
+    pii_key = load_pii_key()
+    inserted_by_key: dict[tuple[str, str], UUID] = {}
+    row_lookup: dict[tuple[str, str], Any] = {
+        (row.ncrp_id, row.content_sha256): row for row in prepared.valid_rows
+    }
+
+    valid_list = list(prepared.valid_rows)
+    if valid_list:
+        c_stmt = text(
+            """
+            INSERT INTO complaint (
+                id, batch_id, external_ref, ncrp_id, content_sha256, file_sha256,
+                source_sheet, source_row_number, language, loss_amount, unit,
+                district, fraud_category, narrative_redacted, victim_pii_enc, reported_at
+            )
+            SELECT
+                u.id, :batch_id, u.external_ref, u.ncrp_id, u.content_sha256, u.file_sha256,
+                u.source_sheet, u.source_row_number, u.language, u.loss_amount, u.unit,
+                u.district, u.fraud_category, u.narrative_redacted,
+                CASE
+                    WHEN u.pii_plain IS NOT NULL
+                    THEN pgp_sym_encrypt(u.pii_plain, :pii_key, 'cipher-algo=aes256, s2k-mode=1')
+                    ELSE NULL
+                END,
+                u.reported_at
+            FROM unnest(
+                CAST(:ids AS uuid[]),
+                CAST(:ext_refs AS text[]),
+                CAST(:ncrp_ids AS text[]),
+                CAST(:content_shas AS text[]),
+                CAST(:file_shas AS text[]),
+                CAST(:sheets AS text[]),
+                CAST(:row_nums AS int4[]),
+                CAST(:langs AS text[]),
+                CAST(:amounts AS float8[]),
+                CAST(:units AS text[]),
+                CAST(:districts AS text[]),
+                CAST(:cats AS text[]),
+                CAST(:narratives AS text[]),
+                CAST(:pii_plains AS text[]),
+                CAST(:reported_ats AS timestamptz[])
+            ) AS u(
+                id, external_ref, ncrp_id, content_sha256, file_sha256,
+                source_sheet, source_row_number, language, loss_amount, unit,
+                district, fraud_category, narrative_redacted, pii_plain, reported_at
+            )
+            ON CONFLICT (ncrp_id, content_sha256) DO NOTHING
+            RETURNING id, ncrp_id, content_sha256
+            """
+        )
+        res = await session.execute(
+            c_stmt,
+            {
+                "batch_id": batch_id,
+                "pii_key": pii_key,
+                "ids": [uuid4() for _ in valid_list],
+                "ext_refs": [f"{r.ncrp_id}:{r.content_sha256[:12]}" for r in valid_list],
+                "ncrp_ids": [r.ncrp_id for r in valid_list],
+                "content_shas": [r.content_sha256 for r in valid_list],
+                "file_shas": [r.file_sha256 for r in valid_list],
+                "sheets": [r.source_sheet for r in valid_list],
+                "row_nums": [r.source_row_number for r in valid_list],
+                "langs": [r.language for r in valid_list],
+                "amounts": [r.loss_amount for r in valid_list],
+                "units": [r.unit for r in valid_list],
+                "districts": [r.district for r in valid_list],
+                "cats": [r.category for r in valid_list],
+                "narratives": [r.narrative for r in valid_list],
+                "pii_plains": [r.victim_pii_payload for r in valid_list],
+                "reported_ats": [r.reported_at for r in valid_list],
+            },
+        )
+        for cid, ncrp_id, csha in res.all():
+            assert cid is not None
+            inserted_by_key[(str(ncrp_id), str(csha))] = UUID(str(cid))
+
+    accepted_count = len(inserted_by_key)
+    duplicate_count = len(valid_list) - accepted_count
+
+    # Aggregate extracted indicators ONLY for newly inserted complaints
+    suffixes, wl_domains = await _load_effective_whitelist(session)
+    indicator_agg: dict[tuple[str, str], dict[str, Any]] = {}
+    mention_links: list[tuple[UUID, str, str]] = []
+
+    for key, complaint_id in inserted_by_key.items():
+        parsed_row = row_lookup[key]
+        for ind in parsed_row.extracted_indicators:
+            itype = ind.indicator_type.value
+            canon = ind.canonical_value
+            ik = (itype, canon)
+            if ik not in indicator_agg:
+                whitelisted = (
+                    is_domain_whitelisted(canon, suffixes=suffixes, domains=wl_domains)
+                    if ind.indicator_type in (IndicatorType.DOMAIN, IndicatorType.URL)
+                    else False
+                )
+                indicator_agg[ik] = {
+                    "id": uuid4(),
+                    "indicator_type": itype,
+                    "canonical_value": canon,
+                    "registry_status": (
+                        RegistryStatus.WHITELISTED_BENIGN.value
+                        if whitelisted
+                        else RegistryStatus.NEW.value
+                    ),
+                    "is_whitelisted": whitelisted,
+                    "unit": parsed_row.unit,
+                    "district": parsed_row.district,
+                    "complaint_count": 1,
+                }
+            else:
+                indicator_agg[ik]["complaint_count"] += 1
+            mention_links.append((complaint_id, itype, canon))
+
+    # Bulk upsert indicators via UNNEST
+    indicator_id_map: dict[tuple[str, str], UUID] = {}
+    ind_values = list(indicator_agg.values())
+    if ind_values:
+        i_stmt = text(
+            """
+            INSERT INTO indicator (
+                id, indicator_type, canonical_value, registry_status,
+                is_whitelisted, unit, district, complaint_count
+            )
+            SELECT * FROM unnest(
+                CAST(:ids AS uuid[]),
+                CAST(:types AS text[]),
+                CAST(:canons AS text[]),
+                CAST(:statuses AS text[]),
+                CAST(:whitelisted AS bool[]),
+                CAST(:units AS text[]),
+                CAST(:districts AS text[]),
+                CAST(:counts AS int4[])
+            )
+            ON CONFLICT (indicator_type, canonical_value) DO UPDATE SET
+                last_seen_at = now(),
+                complaint_count = indicator.complaint_count + EXCLUDED.complaint_count,
+                registry_status = CASE
+                    WHEN indicator.is_whitelisted THEN 'whitelisted_benign'
+                    WHEN indicator.registry_status = 'new' THEN 'previously_reported'
+                    ELSE indicator.registry_status
+                END
+            RETURNING id, indicator_type, canonical_value
+            """
+        )
+        res = await session.execute(
+            i_stmt,
+            {
+                "ids": [v["id"] for v in ind_values],
+                "types": [v["indicator_type"] for v in ind_values],
+                "canons": [v["canonical_value"] for v in ind_values],
+                "statuses": [v["registry_status"] for v in ind_values],
+                "whitelisted": [v["is_whitelisted"] for v in ind_values],
+                "units": [v["unit"] for v in ind_values],
+                "districts": [v["district"] for v in ind_values],
+                "counts": [v["complaint_count"] for v in ind_values],
+            },
+        )
+        for iid, itype, canon in res.all():
+            indicator_id_map[(str(itype), str(canon))] = UUID(str(iid))
+
+    # Bulk insert mentions via UNNEST
+    m_ids: list[UUID] = []
+    m_cids: list[UUID] = []
+    m_iids: list[UUID] = []
+    m_roles: list[str] = []
+    m_snips: list[str] = []
+    role_val = MentionRole.SUSPECT.value
+    for complaint_id, itype, canon in mention_links:
+        found_iid = indicator_id_map.get((itype, canon))
+        if found_iid is not None:
+            m_ids.append(uuid4())
+            m_cids.append(complaint_id)
+            m_iids.append(found_iid)
+            m_roles.append(role_val)
+            m_snips.append(f"{itype}:{canon}"[:200])
+
+    if m_ids:
+        m_stmt = text(
+            """
+            INSERT INTO mention (
+                id, complaint_id, indicator_id, mention_role, is_victim_pii, context_snippet
+            )
+            SELECT u.id, u.cid, u.iid, u.role, false, u.snip
+            FROM unnest(
+                CAST(:ids AS uuid[]),
+                CAST(:cids AS uuid[]),
+                CAST(:iids AS uuid[]),
+                CAST(:roles AS text[]),
+                CAST(:snips AS text[])
+            ) AS u(id, cid, iid, role, snip)
+            """
+        )
+        await session.execute(
+            m_stmt,
+            {
+                "ids": m_ids,
+                "cids": m_cids,
+                "iids": m_iids,
+                "roles": m_roles,
+                "snips": m_snips,
+            },
+        )
+
+    batch.accepted_count = accepted_count
+    batch.duplicate_count = duplicate_count
+    batch.status = "completed"
+    await session.commit()
+
+    if audit_session is not None:
+        await AuditService.append_event(
+            audit_session,
+            actor=actor,
+            action="ingest:batch",
+            object_ref=f"batch:{batch_id}",
+            details={
+                "filename": filename,
+                "file_sha256": prepared.stored_evidence.sha256,
+                "accepted": accepted_count,
+                "rejected": len(rejection_dicts),
+                "duplicates": duplicate_count,
+            },
+        )
+
+    return BatchIngestOutcome(
+        batch_id=batch_id,
+        status="completed",
+        file_sha256=prepared.stored_evidence.sha256,
+        storage_uri=prepared.stored_evidence.storage_uri,
+        mapping_profile=prepared.profile_match.profile.profile_id,
+        schema_fingerprint=prepared.profile_match.schema_fingerprint,
+        schema_confidence=prepared.profile_match.confidence,
+        column_map=prepared.profile_match.column_map,
+        requires_schema_confirmation=False,
+        total_rows=prepared.total_rows,
+        accepted_count=accepted_count,
+        rejected_count=len(rejection_dicts),
+        duplicate_count=duplicate_count,
+    )
+
+
+def hash_canonical_seed_row(indicator_type: str, canonical_value: str) -> str:
+    return hashlib.sha256(f"{indicator_type}:{canonical_value}".encode()).hexdigest()

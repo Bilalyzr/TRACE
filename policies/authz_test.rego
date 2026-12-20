@@ -209,3 +209,28 @@ test_agent_tools_allowlist_and_forbidden if {
 		"tool_name": "run_deterministic_rules",
 	}
 }
+
+test_whitelist_mutation_requires_supervisor_role if {
+	not authz.allow with input as {
+		"action": "whitelist:mutate",
+		"user": {
+			"id": "usr-ana-1",
+			"roles": ["analyst"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+	authz.allow with input as {
+		"action": "whitelist:mutate",
+		"user": {
+			"id": "usr-sup-1",
+			"roles": ["supervisor"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+}

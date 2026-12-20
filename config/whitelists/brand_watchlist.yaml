@@ -1,0 +1,53 @@
+# Brand Watchlist for Lookalike & Variant Detection (M5: LKA-1..LKA-6)
+brands:
+  - brand: "State Bank of India"
+    category: bank
+    domains: ["sbi.co.in", "onlinesbi.sbi"]
+  - brand: "HDFC Bank"
+    category: bank
+    domains: ["hdfcbank.com"]
+  - brand: "ICICI Bank"
+    category: bank
+    domains: ["icicibank.com"]
+  - brand: "Axis Bank"
+    category: bank
+    domains: ["axisbank.com"]
+  - brand: "Punjab National Bank"
+    category: bank
+    domains: ["pnbindia.in"]
+  - brand: "Indian Bank"
+    category: bank
+    domains: ["indianbank.in"]
+  - brand: "Indian Overseas Bank"
+    category: bank
+    domains: ["iob.in"]
+  - brand: "Tamil Nadu e-Governance / Govt"
+    category: government
+    domains: ["tn.gov.in", "eservices.tn.gov.in"]
+  - brand: "National Cyber Crime Portal"
+    category: government
+    domains: ["cybercrime.gov.in"]
+  - brand: "UIDAI Aadhaar"
+    category: government
+    domains: ["uidai.gov.in"]
+  - brand: "Income Tax India"
+    category: government
+    domains: ["incometax.gov.in"]
+  - brand: "NPCI / UPI"
+    category: payments
+    domains: ["npci.org.in"]
+  - brand: "PhonePe"
+    category: payments
+    domains: ["phonepe.com"]
+  - brand: "Paytm"
+    category: payments
+    domains: ["paytm.com"]
+  - brand: "Razorpay"
+    category: payments
+    domains: ["razorpay.com"]
+  - brand: "Amazon India"
+    category: ecommerce
+    domains: ["amazon.in"]
+  - brand: "Flipkart"
+    category: ecommerce
+    domains: ["flipkart.com"]

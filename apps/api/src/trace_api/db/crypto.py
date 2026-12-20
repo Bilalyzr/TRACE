@@ -32,7 +32,7 @@ async def encrypt_pii(session: AsyncSession, plaintext: str, key: str | None = N
     """Encrypt victim-attributed PII using PostgreSQL pgcrypto pgp_sym_encrypt."""
     enc_key = key or load_pii_key()
     result = await session.execute(
-        text("SELECT pgp_sym_encrypt(:plaintext, :key, 'cipher-algo=aes256')"),
+        text("SELECT pgp_sym_encrypt(:plaintext, :key, 'cipher-algo=aes256, s2k-mode=1')"),
         {"plaintext": plaintext, "key": enc_key},
     )
     encrypted = result.scalar_one()

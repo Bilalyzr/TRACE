@@ -1,0 +1,24 @@
+profile_id: ccw_legacy
+display_name: "TN CCW Legacy Intelligence Export"
+required_fields:
+  complaint_id:
+    - "Ack_No"
+    - "Case_Ref"
+  narrative:
+    - "Narrative"
+    - "Description"
+  suspect_details:
+    - "Suspect_Observable"
+    - "Suspect_Phone"
+    - "Suspect_Domain"
+optional_fields:
+  reported_at:
+    - "Reported_Date"
+  category:
+    - "Category"
+  district:
+    - "District"
+  unit:
+    - "Unit_Name"
+  loss_amount:
+    - "Amount"
