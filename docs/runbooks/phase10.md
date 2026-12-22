@@ -1,0 +1,48 @@
+# TRACE operations
+
+Record the operator, ticket, cluster, release SHA, UTC times and redacted evidence for every drill. Use synthetic records on a separate namespace and isolated network. Never restore over the live cluster.
+
+## Backup and restore drill
+
+1. Confirm the Crunchy operator shows three healthy instances in state mode, one leader and two replicas. Confirm WAL archiving and a successful full pgBackRest backup before admitting writes. In the primary run `SHOW archive_mode`, `SHOW archive_timeout`, and `SELECT archived_count,last_archived_wal,last_archived_time,failed_count,last_failed_time FROM pg_stat_archiver`. In the pgBackRest container run `pgbackrest --stanza=db check` and `pgbackrest --stanza=db info`. Investigate any increasing failure count. Force a WAL switch during drills with `SELECT pg_switch_wal()` and check the segment arrives in RGW.
+2. The chart requests a five-minute WAL switch, weekly fulls and daily differentials. Provision the repo1 prefix on the read-only backup PVC. Initialize an independent encrypted restic repository once with `restic init` using the offsite credentials. Run `restic snapshots --tag trace-pgbackrest` and `restic check --read-data-subset=5%`. Compare the snapshot against the pgBackRest inventory. Daily restic copies alone cannot meet the 15-minute RPO. Keep continuous WAL on independent infrastructure and replicate the locked evidence bucket with versions and retention preserved.
+3. Write an identified synthetic complaint every minute for 20 minutes. Record each acknowledged ID and commit time outside the cluster. Record outage time T0, fence application writes and suspend GitOps reconciliation for the recovery target. Start the RTO clock at T0 including infrastructure, key access, restore and validation.
+4. In a separate recovery cluster provision the same operator, pgvector-enabled image, CA trust and repository secret. Use the original PostgresCluster spec with a unique name and new PVCs. Configure `spec.dataSource.pgbackrest` with `stanza: db`, the same S3 repo1, global repo1 path, secret configuration, and options `--type=time`, `--target=<UTC before failure>`, `--target-action=promote`. Use a separate writable backup prefix after recovery. For offsite-only recovery first run `restic restore <snapshot> --target /restore`, verify the recovered backup inventory and rehydrate an isolated RGW prefix. Do not promote two primaries.
+5. Verify Alembic revision, replica streaming, complaint IDs, pgcrypto decryption by authorized supervisor only, signed capture manifests, document SHA-256 and `GET /v1/audit/verify-chain`. Verify a synthetic new write and audit append. Record T1 when a user can work successfully. Calculate RPO from T0 minus newest recovered acknowledged commit, and RTO from T1 minus T0. Fail the exercise if loss exceeds 900 seconds, recovery exceeds 14,400 seconds, or any integrity check fails. Record actual results and retain the old deployment fenced until approved cutover.
+
+## Key rotation
+
+- **Ed25519** Generate a new signing key inside the approved secret boundary. Publish only its public hex alongside the old key in each consumer trust list. Require nonempty pinned trust lists at both ends. Roll consumers, then producers, and test collect and enrich round trips. Verify an unlisted signer is rejected. Drain old JetStream messages before removing old transport trust. Archive historical manifest public keys permanently. Roll back by selecting the previous producer key while both keys remain trusted.
+- **OpenBao** Confirm unsealed status, quorum where deployed, working recovery shares and a restorable snapshot. Use `bao operator raft snapshot save` for integrated storage. Rotate encryption material with `bao operator rotate`, check `bao operator key-status`, then rotate application KV secret versions and reload consumers. Rekey unseal shares separately under quorum. Never place recovery shares, signing keys or tokens in Git or job logs.
+- **pgcrypto** The application currently uses one active PII key. Stop ingestion, writes, and decrypting sessions during rotation. Preserve both versions in OpenBao and take a tested backup. Use a restricted maintenance client with bound parameters and disabled statement parameter logging. In a transaction lock complaint and mention, re-encrypt each non-null `complaint.victim_pii_enc` and `mention.encrypted_value` via `pgp_sym_encrypt(pgp_sym_decrypt(column, $1), $2, 'cipher-algo=aes256, s2k-mode=3')`. Compare row counts and decryptability without printing plaintext. Roll back on discrepancy. Commit, switch to the new KV version, restart all consumers, verify scoped reads and audit events, then reopen traffic. Retain old keys through the last backup that requires them.
+
+## Add a TI connector
+
+1. In `libs/trace_connectors/src/trace_connectors` subclass `BaseConnector` alongside `builtin.py`. Define immutable ConnectorMetadata with unique name, lookup or feed, refresh schedule, licence, Admiralty grade and disabled initial state.
+2. Implement async `lookup(indicator_type, value)` returning ConnectorObservation. Validate supported types, timeout, bounded retries, rate limit and expiry. Pass only canonical indicators to approved enclave destinations. Isolate credentials in an enclave secret. Keep a provider failure distinct from a negative lookup.
+3. Export the class in the SDK and explicitly register it in the enclave enrichment path. Test hit, miss, timeout, invalid response and disabled state with lawful lab fixtures. Run `pytest -q libs/trace_connectors/tests`. Verify provenance in the observation record and verify a hit cannot confirm fraud. Review licence and egress changes before enabling. Disable and revoke the token on rollback.
+
+## Publish a ruleset
+
+Use a config admin token and a trusted API origin. Record the previous version and review the candidate diff before publishing.
+
+~~~bash
+set -euo pipefail
+api() { curl -fsS -H "Authorization: Bearer $CONFIG_TOKEN" -H 'Content-Type: application/json' "$@"; }
+api "$API/v1/config/rulesets"
+jq -n --rawfile y "$RULES" '{payload:{yaml_content:$y},limit:100}' > preview.json
+api -X POST --data-binary @preview.json "$API/v1/config/rulesets/dry-run"
+~~~
+
+Reject empty baselines, unexpected severity downgrades, whitelist suppression failures and unexplained payment deltas. Save the preview and peer approval. Publish once, rescore a synthetic case and verify the effective version in the assessment.
+
+~~~bash
+jq --arg tag "$NEW_VERSION" '{version_tag:$tag,payload}' preview.json > publish.json
+api -X PUT --data-binary @publish.json "$API/v1/config/rulesets"
+~~~
+
+On regression POST `{"target_version_tag":"<previous version>"}` to `/v1/config/rulesets/rollback`. Verify on a new assessment and preserve the audit records.
+
+## Whitelist conflict
+
+Freeze notice drafting. Review the canonical domain, active whitelist entry, registration data, capture timestamp, evidence digest and latest confirmed verification. Keep legitimate domains blocked. For an independently authorized exception, a different supervisor must reauthenticate and POST to `/v1/assessments/{id}/whitelist-override?reason=<ticket>`. Use an opaque ticket reference because URLs can be logged. Check the append-only decision against the current verification. Do not send a client approval flag. Recheck the whitelist before drafting and approval. If the decision is stale, reverify and obtain a new decision. A separate eligible approver must complete step-up. Export only for human review.

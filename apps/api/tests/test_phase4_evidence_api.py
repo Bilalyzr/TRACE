@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -17,13 +16,11 @@ from sqlalchemy import select
 from trace_api.auth.jwt import JWKSCache, get_jwks_cache
 from trace_api.db import Artifact, AuditEvent, Capture, Indicator, get_app_sessionmaker
 from trace_api.main import app
+from trace_api.routes.evidence import capture_index
 
 from trace_evidence import EvidenceArtifactEntry, WORMStore, build_and_sign_manifest
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TRACE_RUN_INTEGRATION_TESTS") != "1",
-    reason="Requires live Core Zone Postgres + OPA (TRACE_RUN_INTEGRATION_TESTS=1)",
-)
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 class _StaticJWKSCache(JWKSCache):
@@ -57,7 +54,9 @@ def _token(priv: Any, *, user_id: str, role: str, unit: str = "cyber-chennai") -
 
 
 @pytest.mark.asyncio
-async def test_evidence_verify_chain_of_custody_legal_hold_and_tamper_detection() -> None:
+async def test_evidence_verify_chain_of_custody_legal_hold_and_tamper_detection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(rsa_priv.public_key())
 
@@ -67,6 +66,9 @@ async def test_evidence_verify_chain_of_custody_legal_hold_and_tamper_detection(
 
     store = WORMStore()
     ed_priv = Ed25519PrivateKey.generate()
+    monkeypatch.setenv(
+        "TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX", ed_priv.public_key().public_bytes_raw().hex()
+    )
     png_bytes = b"\x89PNG\r\n\x1a\nPHASE4_EVIDENCE_API_TEST_SHOT"
     stored_png = store.write_bytes(png_bytes, namespace="evidence", ext="png")
 
@@ -116,6 +118,7 @@ async def test_evidence_verify_chain_of_custody_legal_hold_and_tamper_detection(
             sha256=stored_png.sha256,
             storage_uri=stored_png.storage_uri,
             size_bytes=stored_png.size_bytes,
+            quarantine_status="clean",
         )
         art_manifest = Artifact(
             id=uuid4(),
@@ -125,6 +128,7 @@ async def test_evidence_verify_chain_of_custody_legal_hold_and_tamper_detection(
             storage_uri=stored_manifest.storage_uri,
             size_bytes=stored_manifest.size_bytes,
             ed25519_sig_hex=manifest.signature_hex,
+            quarantine_status="clean",
         )
         sess.add(ind)
         await sess.flush()
@@ -132,6 +136,11 @@ async def test_evidence_verify_chain_of_custody_legal_hold_and_tamper_detection(
         await sess.flush()
         sess.add_all([art_shot, art_manifest])
         await sess.commit()
+
+    async with app_sm() as integrity_session:
+        capture = await integrity_session.get(Capture, capture_id)
+        assert capture
+        assert (await capture_index(integrity_session, capture))["capture_id"] == str(capture_id)
 
     try:
         transport = httpx.ASGITransport(app=app)
@@ -152,6 +161,59 @@ async def test_evidence_verify_chain_of_custody_legal_hold_and_tamper_detection(
             assert r_ver.json()["valid"] is True
             assert r_ver.json()["signature_valid"] is True
 
+            headers = {"Authorization": f"Bearer {analyst_tok}"}
+            outside = {
+                "Authorization": "Bearer "
+                + _token(rsa_priv, user_id="other", role="analyst", unit="other")
+            }
+            index = await client.get(f"/v1/evidence/{capture_id}/manifest", headers=headers)
+            assert index.status_code == 200, index.text
+            assert index.json()["profiles"] == ["mobile"]
+            assert "storage_uri" not in index.text and "storage_key" not in index.text
+            timeline = await client.get(f"/v1/indicators/{ind.id}/timeline", headers=headers)
+            entry = next(e for e in timeline.json()["events"] if e["kind"] == "capture")
+            assert entry["capture_id"] == str(capture_id) and entry["profiles"] == ["mobile"]
+            assert (
+                await client.get(f"/v1/evidence/{capture_id}/manifest", headers=outside)
+            ).status_code == 403
+            assert (
+                await client.get(
+                    f"/v1/evidence/{capture_id}/artefacts/{stored_png.sha256}", headers=outside
+                )
+            ).status_code == 403
+            async with app_sm.begin() as change:
+                shot = await change.get(Artifact, art_shot.id)
+                assert shot
+                shot.quarantine_status = "quarantined"
+            assert (
+                await client.get(
+                    f"/v1/evidence/{capture_id}/artefacts/{stored_png.sha256}", headers=headers
+                )
+            ).status_code == 404
+            async with app_sm.begin() as change:
+                shot = await change.get(Artifact, art_shot.id)
+                assert shot
+                shot.quarantine_status = "clean"
+            wrong = manifest.model_copy(update={"signature_hex": "0" * 128})
+            broken = store.write_bytes(
+                wrong.model_dump_json().encode(), namespace="evidence", ext="json"
+            )
+            async with app_sm.begin() as change:
+                saved = await change.get(Artifact, art_manifest.id)
+                assert saved
+                saved.storage_uri = broken.storage_uri
+                saved.sha256 = broken.sha256
+                saved.size_bytes = broken.size_bytes
+                saved.ed25519_sig_hex = wrong.signature_hex
+            bad = await client.get(f"/v1/evidence/{capture_id}/verify", headers=headers)
+            assert not bad.json()["valid"] and not bad.json()["signature_valid"]
+            async with app_sm.begin() as change:
+                saved = await change.get(Artifact, art_manifest.id)
+                assert saved
+                saved.storage_uri = stored_manifest.storage_uri
+                saved.sha256 = stored_manifest.sha256
+                saved.size_bytes = stored_manifest.size_bytes
+                saved.ed25519_sig_hex = manifest.signature_hex
             # 3. Analyst reads artefact -> returns exact bytes & logs chain-of-custody audit event
             r_art = await client.get(
                 f"/v1/evidence/{capture_id}/artefacts/{stored_png.sha256}",
@@ -189,9 +251,7 @@ async def test_evidence_verify_chain_of_custody_legal_hold_and_tamper_detection(
             )
             assert r_ver_fail.status_code == 200
             assert r_ver_fail.json()["valid"] is False
-            assert r_ver_fail.json()["broken_artefacts"] == [
-                "screenshot_in_mobile_full:in-mobile_full.png"
-            ]
+            assert r_ver_fail.json()["broken_artefacts"] == ["screenshot_in_mobile_full"]
 
             r_art_fail = await client.get(
                 f"/v1/evidence/{capture_id}/artefacts/{stored_png.sha256}",

@@ -421,6 +421,24 @@ async def ingest_batch_file(
             },
         )
 
+    # The batch, suspect links and operations become visible in the same commit.
+    if m_ids:
+        await session.execute(
+            text("""
+            INSERT INTO workflow_operation (id,logical_key,indicator_id,batch_id,provenance)
+            SELECT gen_random_uuid(),
+                   'batch:' || CAST(CAST(:batch AS uuid) AS text) || ':' || i.id::text,
+                   i.id, CAST(:batch AS uuid), 'batch'
+            FROM indicator i WHERE i.indicator_type IN ('url','domain') AND NOT i.is_whitelisted
+              AND EXISTS (SELECT 1 FROM mention m JOIN complaint c ON c.id=m.complaint_id
+                  WHERE c.batch_id=CAST(:batch AS uuid) AND m.indicator_id=i.id
+                    AND c.unit=i.unit AND c.district=i.district
+                    AND m.mention_role='suspect' AND NOT m.is_victim_pii)
+            ON CONFLICT (logical_key) DO NOTHING
+        """),
+            {"batch": batch_id},
+        )
+
     batch.accepted_count = accepted_count
     batch.duplicate_count = duplicate_count
     batch.status = "completed"

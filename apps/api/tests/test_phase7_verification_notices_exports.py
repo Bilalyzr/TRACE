@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
-import os
 import time
 from typing import Any
 from uuid import uuid4
@@ -15,8 +15,9 @@ import openpyxl
 import pytest
 import stix2
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pypdf import PdfReader
-from sqlalchemy import select
+from sqlalchemy import select, text
 from trace_api.auth.jwt import JWKSCache, get_jwks_cache
 from trace_api.db import (
     Action,
@@ -30,12 +31,14 @@ from trace_api.db import (
     Observation,
     get_app_sessionmaker,
 )
+from trace_api.db.crypto import encrypt_pii
+from trace_api.db.models import Complaint, Mention
 from trace_api.main import app
+from trace_api.routes.evidence import capture_index
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TRACE_RUN_INTEGRATION_TESTS") != "1",
-    reason="Requires live Core Zone Postgres + OPA + LibreOffice (TRACE_RUN_INTEGRATION_TESTS=1)",
-)
+from trace_evidence import EvidenceArtifactEntry, WORMStore, build_and_sign_manifest
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 class _StaticJWKSCache(JWKSCache):
@@ -54,7 +57,7 @@ def _token(
     role: str,
     unit: str = "cyber-chennai",
     district: str = "chennai",
-    auth_age_s: int = 10,
+    auth_age_s: int | None = 10,
 ) -> str:
     now = int(time.time())
     return jwt.encode(
@@ -65,7 +68,7 @@ def _token(
             "aud": "trace-api",
             "exp": now + 600,
             "iat": now,
-            "auth_time": now - auth_age_s,
+            **({"auth_time": now - auth_age_s} if auth_age_s is not None else {}),
             "realm_access": {"roles": [role]},
             "unit": unit,
             "district": district,
@@ -77,7 +80,9 @@ def _token(
 
 
 @pytest.mark.asyncio
-async def test_phase7_verification_notices_exports_and_config_gate() -> None:
+async def test_phase7_verification_notices_exports_and_config_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(rsa_priv.public_key())
 
@@ -182,6 +187,20 @@ async def test_phase7_verification_notices_exports_and_config_gate() -> None:
             ]
         )
         await sess.flush()
+        complaint_id = uuid4()
+        sess.add(
+            Complaint(
+                id=complaint_id,
+                victim_pii_enc=await encrypt_pii(sess, "synthetic-private"),
+                external_ref=f"NCRP-{tag}",
+                ncrp_id=f"NCRP-{tag}",
+                unit="cyber-chennai",
+                district="chennai",
+            )
+        )
+        await sess.flush()
+        sess.add(Mention(complaint_id=complaint_id, indicator_id=ind_fraud, mention_role="suspect"))
+        await sess.flush()
 
         sess.add(
             Edge(
@@ -206,28 +225,53 @@ async def test_phase7_verification_notices_exports_and_config_gate() -> None:
                 evidence_ref={"ip": "198.51.100.99"},
             )
         )
-        sess.add(
-            Capture(
-                id=cap_id,
-                indicator_id=ind_fraud,
-                job_id=uuid4(),
-                target_url=f"https://scam-p7-{tag}.in/invest",
-                http_status=200,
-                final_url=f"https://scam-p7-{tag}.in/invest",
-            )
+        key = Ed25519PrivateKey.generate()
+        monkeypatch.setenv(
+            "TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX", key.public_key().public_bytes_raw().hex()
         )
+        store = WORMStore()
+        job = uuid4()
+        url = f"https://scam-p7-{tag}.in/invest"
+        cap = Capture(
+            id=cap_id,
+            indicator_id=ind_fraud,
+            job_id=job,
+            target_url=url,
+            final_url=url,
+            http_status=200,
+        )
+        sess.add(cap)
         await sess.flush()
-        sess.add(
-            Artifact(
-                id=uuid4(),
-                capture_id=cap_id,
-                artifact_type="screenshot_desktop",
-                sha256="a" * 64,
-                storage_uri="worm://evidence/aa/test",
-                size_bytes=1234,
-                quarantine_status="clean",
-            )
+        content = store.write_bytes(b"synthetic desktop", namespace="evidence", ext="png")
+        entry = EvidenceArtifactEntry(
+            artifact_type="screenshot_desktop_full",
+            filename="desktop.png",
+            sha256=content.sha256,
+            size_bytes=content.size_bytes,
+            storage_key=content.storage_key,
         )
+        signed = build_and_sign_manifest(
+            capture_id=cap_id,
+            job_id=job,
+            target_url=url,
+            final_url=url,
+            artefacts=[entry],
+            private_key=key,
+        )
+        manifest = store.write_bytes(
+            signed.model_dump_json().encode(), namespace="evidence", ext="json"
+        )
+        for kind, value in [(entry.artifact_type, content), ("manifest", manifest)]:
+            sess.add(
+                Artifact(
+                    capture_id=cap_id,
+                    artifact_type=kind,
+                    sha256=value.sha256,
+                    size_bytes=value.size_bytes,
+                    storage_uri=value.storage_uri,
+                    quarantine_status="clean",
+                )
+            )
         sess.add_all(
             [
                 Assessment(
@@ -300,9 +344,44 @@ async def test_phase7_verification_notices_exports_and_config_gate() -> None:
         )
         await sess.commit()
 
+    async with app_sm() as integrity_session:
+        capture = await integrity_session.get(Capture, cap_id)
+        assert capture
+        assert (await capture_index(integrity_session, capture))["capture_id"] == str(cap_id)
+
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            analyst = {"Authorization": f"Bearer {analyst_tok}"}
+            supervisor = {"Authorization": f"Bearer {sup_verifier_tok}"}
+            outside = _token(rsa_priv, user_id="other", role="supervisor", district="elsewhere")
+            other_scope = {"Authorization": f"Bearer {outside}"}
+            path = "/v1/complaints/search"
+            reference = {"reference": f"NCRP-{tag}"}
+            found = await client.post(path, json=reference, headers=analyst)
+            assert found.status_code == 200 and found.headers["cache-control"] == "no-store"
+            assert (
+                "synthetic-private" not in found.text and reference["reference"] not in found.text
+            )
+            item = found.json()["items"][0]
+            assert item["id"] == str(complaint_id) and item["indicator_ids"] == [str(ind_fraud)]
+            missing = await client.post(path, json={"reference": "not-found"}, headers=analyst)
+            hidden = await client.post(path, json=reference, headers=other_scope)
+            assert hidden.status_code == missing.status_code == 200
+            assert hidden.json() == missing.json() == {"items": [], "truncated": False}
+            reveal = f"/v1/complaints/{complaint_id}/victim-pii"
+            for denied_headers in (analyst, other_scope):
+                assert (await client.get(reveal, headers=denied_headers)).status_code == 403
+            revealed = await client.get(reveal, headers=supervisor)
+            assert revealed.json() == {"victim_pii": "synthetic-private"}
+            assert revealed.headers["cache-control"] == "no-store"
+            async with app_sm() as audit:
+                event = await audit.scalar(
+                    text("""SELECT details FROM audit_event
+                    WHERE action='complaint:decrypt' AND object_ref=:ref"""),
+                    {"ref": f"complaint:{complaint_id}"},
+                )
+                assert event == {"available": True}
             # 1. Queue filter & FRD-C consolidated record + timeline + recollect
             r_list = await client.get(
                 "/v1/indicators?sort_by=risk&risk_level=high&verification_status=pending",
@@ -329,10 +408,19 @@ async def test_phase7_verification_notices_exports_and_config_gate() -> None:
             assert len(r_tl.json()["events"]) >= 1
 
             r_recol = await client.post(
-                f"/v1/indicators/{ind_fraud}/recollect",
+                f"/v1/indicators/{ind_linked}/recollect",
                 headers={"Authorization": f"Bearer {analyst_tok}"},
             )
             assert r_recol.status_code == 202
+            status_path = "/v1/operations/" + r_recol.json()["job_id"]
+            tracked = await client.get(status_path, headers=analyst)
+            assert tracked.status_code == 200
+            assert tracked.json()["events"][0]["stage"] == "queued"
+            assert not tracked.json()["terminal"]
+            assert (await client.get(status_path, headers=other_scope)).status_code == 404
+            assert (
+                await client.post(f"/v1/indicators/{ind_linked}/recollect", headers=other_scope)
+            ).status_code == 403
 
             # 2. Hard blocker NTC-2: pending blocked (409); whitelisted blocked (403)
             r_pending_blk = await client.post(
@@ -403,6 +491,58 @@ async def test_phase7_verification_notices_exports_and_config_gate() -> None:
             assert r_peer_rec.json()["review_suggested"] is True
             assert r_peer_rec.json()["human_verification_status"] != "benign_false_positive"
 
+            check = await client.post(
+                f"/v1/actions/{ind_fraud}/preflight",
+                json={"justification_facts": "dummy"},
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert check.status_code == 200
+            assert len(check.json()["fields"]) == 20 and not check.json()["ready"]
+            # A prior decision on the same verification is no longer effective after expiry.
+            vid = r_ver.json()["verification_id"]
+            async with app_sm() as whitelist:
+                await whitelist.execute(
+                    text("UPDATE assessment SET whitelisted_conflict=true WHERE id=:id"),
+                    {"id": ass_fraud},
+                )
+                await whitelist.execute(
+                    text("""INSERT INTO notice_decision
+                    (assessment_id,verification_id,verifier,approver,reason,decided_at)
+                    VALUES (:id,:vid,'usr-sup-verifier-p7','old-supervisor','expired review',
+                    now() - interval '25 hours')"""),
+                    {"id": ass_fraud, "vid": vid},
+                )
+                await whitelist.commit()
+            result = await client.get(
+                f"/v1/indicators/{ind_fraud}", headers={"Authorization": f"Bearer {analyst_tok}"}
+            )
+            assert result.json()["override_id"] is None
+            assert result.json()["blockers"] == ["whitelist"]
+            override = f"/v1/assessments/{ass_fraud}/whitelist-override"
+            request_body = {
+                "reason": "Independent review of whitelist conflict",
+                "verification_id": vid,
+            }
+            assert (
+                await client.post(
+                    override,
+                    json=request_body,
+                    headers={"Authorization": f"Bearer {sup_verifier_tok}"},
+                )
+            ).status_code == 403
+            independent = _token(rsa_priv, user_id="other-supervisor", role="supervisor")
+            override_headers = {"Authorization": f"Bearer {independent}"}
+            assert (
+                await client.post(
+                    override, json={**request_body, "reason": "     "}, headers=override_headers
+                )
+            ).status_code == 422
+            assert (
+                await client.post(override, json=request_body, headers=override_headers)
+            ).status_code == 200
+            assert (
+                await client.post(override, json=request_body, headers=override_headers)
+            ).status_code == 409
             # 5. Notice draft creation (EN + TA + BSA 2023 cert)
             r_draft = await client.post(
                 f"/v1/actions/{ind_fraud}/notice",
@@ -419,30 +559,94 @@ async def test_phase7_verification_notices_exports_and_config_gate() -> None:
             assert r_draft.status_code == 201
             action_id = r_draft.json()["action_id"]
             assert r_draft.json()["status"] == "draft"
-            assert len(r_draft.json()["documents"]) == 5
+            assert len(r_draft.json()["documents"]) == 6
 
             # 6. Four-eyes: verifier usr-sup-verifier-p7 gets 403 on approve
             r_same_user = await client.post(
                 f"/v1/actions/{action_id}/approve",
-                json={"final_remarks": "Trying self-approval"},
+                json={
+                    "version": r_draft.json()["version"],
+                    "final_remarks": "Trying self-approval",
+                },
                 headers={"Authorization": f"Bearer {sup_verifier_tok}"},
             )
             assert r_same_user.status_code == 403
 
-            # Distinct legal_reviewer with recent auth succeeds and renders EN + TA PDFs
-            r_approve = await client.post(
-                f"/v1/actions/{action_id}/approve",
-                json={"final_remarks": "Approved after legal verification under Sec 79(3)(b)."},
-                headers={"Authorization": f"Bearer {legal_approver_tok}"},
+            version = r_draft.json()["version"]
+            headers = {"Authorization": f"Bearer {legal_approver_tok}"}
+            endpoint = f"/v1/actions/{action_id}/approve"
+            decision = {
+                "version": version,
+                "final_remarks": "Confirmed against the saved evidence.",
+            }
+            pending = await client.get("/v1/notices/pending?limit=1", headers=headers)
+            assert pending.status_code == 200, pending.text
+            assert pending.json()["items"][0]["version"] == version
+            other = _token(rsa_priv, user_id="district-b", role="legal_reviewer", district="other")
+            other_headers = {"Authorization": f"Bearer {other}"}
+            assert (await client.get("/v1/notices/pending", headers=other_headers)).json()[
+                "count"
+            ] == 0
+            assert (
+                await client.post(endpoint, json=decision, headers=other_headers)
+            ).status_code == 403
+            assert (
+                await client.post(
+                    endpoint, json={**decision, "version": str(uuid4())}, headers=headers
+                )
+            ).status_code == 409
+            for age in (3600, None, -600):
+                expired = _token(rsa_priv, user_id="expired", role="legal_reviewer", auth_age_s=age)
+                denied = await client.post(
+                    endpoint, json=decision, headers={"Authorization": f"Bearer {expired}"}
+                )
+                assert denied.status_code in (401, 403)
+            async with app_sm() as changed:
+                newer = Assessment(
+                    id=uuid4(),
+                    indicator_id=ind_fraud,
+                    unit="cyber-chennai",
+                    district="chennai",
+                    fraud_category="other_cyber_fraud",
+                )
+                changed.add(newer)
+                await changed.commit()
+                assert (
+                    await client.post(endpoint, json=decision, headers=headers)
+                ).status_code == 409
+                await changed.delete(newer)
+                await changed.commit()
+            results = await asyncio.gather(
+                *(client.post(endpoint, json=decision, headers=headers) for _ in range(2))
             )
-            assert r_approve.status_code == 200
+            assert sorted(r.status_code for r in results) == [200, 409], [r.text for r in results]
+            r_approve = next(r for r in results if r.status_code == 200)
+            saved = await client.get(f"/v1/notices/{action_id}", headers=headers)
+            assert saved.json()["status"] == "final"
+            assert saved.json()["version"] == version
+            assert saved.json()["documents"] == r_draft.json()["documents"]
             app_json = r_approve.json()
             assert app_json["status"] == "final"
             assert app_json["approved_by"] == "usr-legal-approver-p7"
             final_docs = app_json["documents"]
-            assert len(final_docs) == 5
+            assert len(final_docs) == 6
 
             # Verify DOCX + EN & TA PDFs via LibreOffice + pypdf: Tamil script & no placeholders
+            annex_doc = next(d for d in final_docs if d["format"] == "annex_json")
+            annex_url = "/v1/documents/" + annex_doc["document_id"]
+            annex = await client.get(annex_url, headers=headers)
+            assert annex.status_code == 200 and annex.headers["content-type"] == "application/json"
+            assert (
+                annex.json()["version"] == version
+                and annex.json()["capture"]["manifest_sha256"] == manifest.sha256
+            )
+            assert {a["sha256"] for a in annex.json()["capture"]["artifacts"]} == {
+                manifest.sha256,
+                content.sha256,
+            }
+            assert len(annex.json()["documents"]) == 5
+            assert "storage_uri" not in annex.text and "storage_key" not in annex.text
+            assert (await client.get(annex_url, headers=other_headers)).status_code == 403
             docx_ta_doc = next(d for d in final_docs if d["format"] == "docx_ta")
             r_docx_ta = await client.get(
                 f"/v1/documents/{docx_ta_doc['document_id']}",
@@ -481,6 +685,17 @@ async def test_phase7_verification_notices_exports_and_config_gate() -> None:
             assert "Section 79(3)(b)" in en_extracted
             assert "{{" not in en_extracted
 
+            # A notice override does not grant permission to export a conflicted indicator.
+            restricted = await client.get(
+                "/v1/exports?format=stix", headers={"Authorization": f"Bearer {analyst_tok}"}
+            )
+            assert restricted.status_code == 200 and f"scam-p7-{tag}.in" not in restricted.text
+            async with app_sm() as whitelist:
+                await whitelist.execute(
+                    text("UPDATE assessment SET whitelisted_conflict=false WHERE id=:id"),
+                    {"id": ass_fraud},
+                )
+                await whitelist.commit()
             # 7. STIX 2.1, MISP, XLSX, CSV exports, Daily Report & KPI metrics
             r_stix = await client.get(
                 "/v1/exports?format=stix",
@@ -569,6 +784,9 @@ async def test_phase7_verification_notices_exports_and_config_gate() -> None:
     finally:
         app.dependency_overrides.clear()
         async with app_sm() as cleanup:
+            await cleanup.execute(
+                text("DELETE FROM workflow_operation WHERE indicator_id=:id"), {"id": ind_linked}
+            )
             for model, col, vals in (
                 (ConfigVersion, ConfigVersion.version_tag, [f"v1-{tag}"]),
                 (Indicator, Indicator.id, [ind_fraud, ind_linked, ind_wl, ind_low, ind_low_peer]),

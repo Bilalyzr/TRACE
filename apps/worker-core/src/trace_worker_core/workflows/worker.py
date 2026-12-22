@@ -9,12 +9,8 @@ import os
 from temporalio.client import Client
 from temporalio.worker import Worker
 
-from trace_worker_core.workflows.activities import CoreWorkflowActivities
 from trace_worker_core.workflows.workflows import (
-    BatchIngestWorkflow,
     IndicatorWorkflow,
-    MonitorPlannerWorkflow,
-    NoticeWorkflow,
 )
 
 TASK_QUEUE = "trace-core-queue"
@@ -22,37 +18,60 @@ logger = logging.getLogger("trace.worker_core")
 
 
 async def run_temporal_worker() -> None:
-    addr = os.environ.get("TRACE_TEMPORAL_ADDR", "temporal:7233")
-    client = await Client.connect(addr)
-    acts = CoreWorkflowActivities()
-    worker = Worker(
-        client,
-        task_queue=TASK_QUEUE,
-        workflows=[
-            BatchIngestWorkflow,
-            IndicatorWorkflow,
-            MonitorPlannerWorkflow,
-            NoticeWorkflow,
-        ],
-        activities=[
-            acts.resolve_registry,
-            acts.collect_capture,
-            acts.enrich_domain,
-            acts.check_threat_intel,
-            acts.navigate_agent,
-            acts.analyze_payment_activity,
-            acts.analyze_content_kit_activity,
-            acts.update_graph_and_cluster,
-            acts.classify_agent_activity,
-            acts.score_rules_activity,
-            acts.enqueue_review_activity,
-            acts.recompute_verified_score_activity,
-            acts.enroll_monitoring_activity,
-            acts.run_due_monitoring_checks,
-        ],
+    import nats
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from trace_api.db.session import get_app_sessionmaker
+
+    from trace_evidence import WORMStore
+    from trace_worker_core.dispatch import dispatch_loop
+    from trace_worker_core.durable_activities import DurableActivities
+    from trace_worker_core.durable_bridge import DurableBridge
+
+    key = Ed25519PrivateKey.from_private_bytes(
+        bytes.fromhex(os.environ["TRACE_CORE_ED25519_PRIVATE_KEY_HEX"])
     )
-    logger.info("worker-core Temporal worker listening on %s (%s)", addr, TASK_QUEUE)
-    await worker.run()
+    trusted = {
+        v.strip().lower() for v in os.environ["TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX"].split(",")
+    }
+    if not all(len(bytes.fromhex(v)) == 32 for v in trusted):
+        raise ValueError("Invalid enclave signer configuration")
+    if not os.environ.get("TRACE_NATS_URL") or not os.environ.get("TRACE_TEMPORAL_ADDR"):
+        raise RuntimeError("Missing broker or Temporal address")
+    if not os.environ.get("TRACE_DATABASE_URL"):
+        raise RuntimeError("Missing database")
+    store = WORMStore()
+    if not store.remote:
+        raise RuntimeError("Production worker requires RGW Object Lock")
+    config = await asyncio.to_thread(
+        store.remote.client.get_object_lock_configuration, Bucket=store.remote.bucket
+    )
+    if config["ObjectLockConfiguration"]["Rule"]["DefaultRetention"]["Mode"] != "COMPLIANCE":
+        raise RuntimeError("Compliance retention required")
+    sessions = get_app_sessionmaker()
+    client = await Client.connect(
+        os.environ["TRACE_TEMPORAL_ADDR"],
+        namespace=os.getenv("TRACE_TEMPORAL_NAMESPACE", "default"),
+    )
+    nc = await nats.connect(os.environ["TRACE_NATS_URL"])
+    try:
+        bridge = DurableBridge(sessions, nc.jetstream(), key, trusted, store)
+        await bridge.subscribe()
+        acts = DurableActivities(sessions, bridge)
+        worker = Worker(
+            client,
+            task_queue=TASK_QUEUE,
+            workflows=[IndicatorWorkflow],
+            activities=[
+                acts.acquire_verified,
+                acts.persist_verified,
+                acts.finish_review,
+                acts.mark_failed,
+            ],
+        )
+        async with worker:
+            await dispatch_loop(sessions, client, lambda: nc.is_connected)
+    finally:
+        await nc.drain()
 
 
 def main() -> None:

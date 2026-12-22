@@ -1,0 +1,82 @@
+{
+  "terraform": {
+    "required_providers": {
+      "aws": {
+        "source": "hashicorp/aws",
+        "version": "~> 5.90"
+      }
+    }
+  },
+  "variable": {
+    "name": {
+      "type": "string"
+    },
+    "subnet": {
+      "type": "string"
+    },
+    "security_group": {
+      "type": "string"
+    },
+    "ami": {
+      "type": "string"
+    },
+    "instance_type": {
+      "type": "string"
+    },
+    "kms_key_arn": {
+      "type": "string"
+    },
+    "instance_profile": {
+      "type": "string"
+    }
+  },
+  "resource": {
+    "aws_instance": {
+      "node": {
+        "ami": "${var.ami}",
+        "instance_type": "${var.instance_type}",
+        "iam_instance_profile": "${var.instance_profile}",
+        "subnet_id": "${var.subnet}",
+        "vpc_security_group_ids": [
+          "${var.security_group}"
+        ],
+        "associate_public_ip_address": false,
+        "metadata_options": [
+          {
+            "http_tokens": "required",
+            "http_endpoint": "enabled"
+          }
+        ],
+        "root_block_device": [
+          {
+            "encrypted": true,
+            "kms_key_id": "${var.kms_key_arn}",
+            "volume_type": "gp3",
+            "volume_size": 100
+          }
+        ],
+        "ebs_block_device": [
+          {
+            "device_name": "/dev/sdf",
+            "volume_size": 500,
+            "volume_type": "gp3",
+            "encrypted": true,
+            "kms_key_id": "${var.kms_key_arn}",
+            "delete_on_termination": false
+          }
+        ],
+        "tags": {
+          "Name": "${var.name}",
+          "trace.zone": "core",
+          "trace.gpu": "true",
+          "trace.disk": "luks-required"
+        }
+      }
+    }
+  },
+  "output": {
+    "ip": {
+      "value": "${aws_instance.node.private_ip}"
+    }
+  }
+}

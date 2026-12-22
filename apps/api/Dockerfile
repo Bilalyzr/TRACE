@@ -22,7 +22,7 @@ COPY eval /workspace/eval
 ENV PYTHONPATH=/workspace
 
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir \
+    && pip install --no-cache-dir boto3==1.37.38 \
         -e /workspace/libs/trace_domain \
         -e /workspace/libs/trace_extract \
         -e /workspace/libs/trace_scoring \

@@ -1,0 +1,8 @@
+{{ $g := .Values.global }}
+{{ $checksum := (.Files.Glob "files/*").AsConfig | sha256sum }}
+
+{{ range $name, $svc := .Values.services }}
+{{ if or (not (hasKey $g.bundled $name)) (index $g.bundled $name) }}
+{{ include "trace.workload" (dict "root" $ "name" $name "ns" $g.core "g" $g "s" $svc "checksum" $checksum) }}
+{{ end }}
+{{ end }}

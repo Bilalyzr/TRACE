@@ -1,0 +1,341 @@
+"""Disposable loopback acceptance realm and synthetic B7 records, invoked by b7_api_lab."""
+
+import asyncio
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def realm(folder):
+    data = json.loads((ROOT / "deploy/compose/keycloak/trace-realm.json").read_text())
+    data["realm"] = "trace-b7-test"
+    client = data["clients"][0]
+    client["webOrigins"] = ["http://127.0.0.1:4187"]
+    client["redirectUris"] = ["http://127.0.0.1:4187/auth/callback"]
+    data["users"] = []
+    for entry in data["roles"]["realm"]:
+        role = entry["name"]
+        user = "b7-" + role
+        district = "south" if role == "analyst" else "north"
+        password = "B7!a" + secrets.token_hex(20)
+        otp = secrets.token_hex(10)
+        os.environ["B7_" + role + "_PASSWORD"] = password
+        os.environ["B7_" + role + "_OTP"] = otp
+        data["users"].append(
+            {
+                "id": str(uuid4()),
+                "username": user,
+                "enabled": True,
+                "firstName": "Test",
+                "lastName": role,
+                "email": user + "@example.invalid",
+                "emailVerified": True,
+                "attributes": {"district": [district], "unit": ["lab"]},
+                "realmRoles": [role],
+                "credentials": [
+                    {"type": "password", "value": password, "temporary": False},
+                    {
+                        "type": "otp",
+                        "secretData": json.dumps({"value": otp}),
+                        "credentialData": json.dumps(
+                            {
+                                "subType": "totp",
+                                "digits": 6,
+                                "counter": 0,
+                                "period": 30,
+                                "algorithm": "HmacSHA1",
+                            }
+                        ),
+                    },
+                ],
+            }
+        )
+    (folder / "trace-b7-test-realm.json").write_text(json.dumps(data))
+    return {u["username"]: u["id"] for u in data["users"]}
+
+
+async def seed(users):
+    from io import BytesIO
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from PIL import Image
+    from trace_api.db.models import (
+        Artifact,
+        Assessment,
+        Capture,
+        Complaint,
+        Edge,
+        Indicator,
+        Mention,
+        Verification,
+    )
+    from trace_api.db.session import get_app_sessionmaker
+
+    from trace_evidence import EvidenceArtifactEntry, WORMStore, build_and_sign_manifest
+
+    key = Ed25519PrivateKey.generate()
+    os.environ["TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX"] = key.public_key().public_bytes_raw().hex()
+    async with get_app_sessionmaker()() as db:
+        for district, role in (("north", "supervisor"), ("south", "analyst")):
+            uid = users["b7-" + role]
+            scope = {"unit": "lab", "district": district}
+            url = f"https://b7-{district}.invalid.in/fixture"
+            ind = Indicator(id=uuid4(), indicator_type="url", canonical_value=url, **scope)
+            c = Complaint(
+                id=uuid4(), external_ref="B7-" + district, ncrp_id="B7-" + district, **scope
+            )
+            db.add_all([ind, c])
+            await db.flush()
+            cap = Capture(
+                id=uuid4(),
+                indicator_id=ind.id,
+                job_id=uuid4(),
+                target_url=url,
+                final_url=url,
+                http_status=200,
+            )
+            a = Assessment(
+                id=uuid4(),
+                indicator_id=ind.id,
+                fraud_category="other_cyber_fraud",
+                verification_status="confirmed",
+                verified_by=uid,
+                risk_score=85,
+                **scope,
+            )
+            db.add_all(
+                [cap, a, Mention(complaint_id=c.id, indicator_id=ind.id, mention_role="suspect")]
+            )
+            await db.flush()
+            store = WORMStore()
+            entries = []
+            for profile, color in [("desktop", "blue"), ("in_mobile", "green")]:
+                buf = BytesIO()
+                Image.new("RGB", (60, 40), color).save(buf, format="PNG")
+                stored = store.write_bytes(buf.getvalue(), namespace="evidence", ext="png")
+                kind = f"screenshot_{profile}_full"
+                entries.append(
+                    EvidenceArtifactEntry(
+                        artifact_type=kind,
+                        filename=profile + ".png",
+                        sha256=stored.sha256,
+                        size_bytes=stored.size_bytes,
+                        storage_key=stored.storage_key,
+                    )
+                )
+                db.add(
+                    Artifact(
+                        capture_id=cap.id,
+                        artifact_type=kind,
+                        sha256=stored.sha256,
+                        storage_uri=stored.storage_uri,
+                        size_bytes=stored.size_bytes,
+                        quarantine_status="clean",
+                    )
+                )
+            signed = build_and_sign_manifest(
+                capture_id=cap.id,
+                job_id=cap.job_id,
+                target_url=url,
+                final_url=url,
+                artefacts=entries,
+                private_key=key,
+            )
+            stored = store.write_bytes(
+                signed.model_dump_json().encode(), namespace="evidence", ext="json"
+            )
+            db.add(
+                Artifact(
+                    capture_id=cap.id,
+                    artifact_type="manifest",
+                    sha256=stored.sha256,
+                    storage_uri=stored.storage_uri,
+                    size_bytes=stored.size_bytes,
+                    quarantine_status="clean",
+                )
+            )
+            a.rationale = {
+                "capture_id": str(cap.id),
+                "overall": {
+                    "flags": [
+                        {
+                            "id": "P13",
+                            "evidence_id": str(cap.id),
+                            "group": "overall",
+                            "description": "Synthetic citation",
+                            "triggered": True,
+                            "weight": 1,
+                            "applicable": True,
+                        }
+                    ]
+                },
+                "evidence_analysis": {"qr_decoded": True, "ocr_detected": True},
+            }
+            db.add(Verification(assessment_id=a.id, verifier_id=uid, decision="confirmed"))
+            os.environ["B7_INDICATOR" if district == "north" else "B7_OTHER"] = str(ind.id)
+            if district == "north":
+                peer = Indicator(
+                    id=uuid4(),
+                    indicator_type="url",
+                    canonical_value="https://peer.invalid.in",
+                    **scope,
+                )
+                db.add(peer)
+                await db.flush()
+                edge = Edge(
+                    id=uuid4(),
+                    src_indicator_id=ind.id,
+                    dst_indicator_id=peer.id,
+                    edge_type="favicon_mmh3",
+                    strength="weak",
+                    weight=0.6,
+                    evidence_ref={"src_evidence_ids": [str(cap.id)]},
+                )
+                db.add(edge)
+                os.environ["B7_GRAPH_EDGE"] = str(edge.id)
+        await db.commit()
+
+
+def run(stack, start, docker):
+    folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    users = realm(folder)
+    kc, kport = start(
+        8080,
+        "-v",
+        str(folder) + ":/opt/keycloak/data/import:ro",
+        "quay.io/keycloak/keycloak:26.0",
+        "start-dev",
+        "--import-realm",
+    )
+    issuer = f"http://127.0.0.1:{kport}/realms/trace-b7-test"
+    os.environ.update(
+        VITE_OIDC_ISSUER=issuer,
+        TRACE_OIDC_ISSUER=issuer,
+        TRACE_OIDC_JWKS_URL=issuer + "/protocol/openid-connect/certs",
+        POSTGRES_PWD=os.environ["POSTGRES_PASSWORD"],
+    )
+    _, np = start(8222, "nats:2.10-alpine", "-js", "-m", "8222")
+    _, sp = start(8099, "trace-scam-range:latest")
+    temporal, _ = start(
+        7233,
+        "-e",
+        "DB=postgres12",
+        "-e",
+        "POSTGRES_SEEDS=db",
+        "-e",
+        "POSTGRES_USER=postgres",
+        "-e",
+        "POSTGRES_PWD",
+        "-e",
+        "DB_PORT=5432",
+        "-e",
+        "NUM_HISTORY_SHARDS=4",
+        "temporalio/auto-setup:1.25.2",
+    )
+    os.environ.update(
+        B7_NATS_HEALTH=f"http://127.0.0.1:{np}/healthz",
+        B7_SCAM_RANGE_HEALTH=f"http://127.0.0.1:{sp}/healthz",
+    )
+    asyncio.run(seed(users))
+    from trace_evidence import WORMStore
+
+    def check_temporal():
+        address = docker(
+            "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", temporal
+        )
+        docker(
+            "exec",
+            temporal,
+            "temporal",
+            "operator",
+            "namespace",
+            "describe",
+            "--address",
+            address + ":7233",
+            "--namespace",
+            "default",
+        )
+
+    class Probe(BaseHTTPRequestHandler):
+        def do_GET(self):
+            try:
+                if self.path == "/temporal":
+                    check_temporal()
+                elif self.path == "/evidence":
+                    store = WORMStore()
+                    value = store.write_bytes(b"b7-probe", namespace="evidence", ext="txt")
+                    if store.read_verified(value.storage_uri, value.sha256) != b"b7-probe":
+                        raise ValueError("read-back failed")
+                else:
+                    raise ValueError("Unknown service")
+                self.send_response(200)
+            except Exception:
+                self.send_response(503)
+            self.end_headers()
+
+    server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Probe))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(server.shutdown)
+    base = f"http://127.0.0.1:{server.server_port}"
+    os.environ.update(B7_TEMPORAL_HEALTH=base + "/temporal", B7_EVIDENCE_HEALTH=base + "/evidence")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    os.environ["TRACE_TEST_API"] = f"http://127.0.0.1:{port}"
+    api = subprocess.Popen(  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "trace_api.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--no-access-log",
+        ]
+    )
+    stack.callback(api.wait, timeout=15)
+    stack.callback(api.terminate)
+    with httpx.Client(timeout=4) as client:
+        for _ in range(100):
+            try:
+                if (
+                    client.get(issuer + "/.well-known/openid-configuration").is_success
+                    and client.get(os.environ["TRACE_TEST_API"] + "/v1/health").json()["status"]
+                    == "ok"
+                ):
+                    break
+            except httpx.HTTPError:
+                pass
+            if docker("inspect", "-f", "{{.State.Running}}", kc) != "true":
+                raise RuntimeError("Isolated Keycloak exited")
+            time.sleep(2)
+        else:
+            raise RuntimeError("Isolated authentication services unavailable")
+    subprocess.run(  # noqa: S603
+        [
+            shutil.which("node") or "node",
+            "node_modules/@playwright/test/cli.js",
+            "test",
+            "--config",
+            "playwright.live.config.ts",
+            "--reporter=list",
+        ],
+        cwd=ROOT / "apps/web",
+        check=True,
+    )

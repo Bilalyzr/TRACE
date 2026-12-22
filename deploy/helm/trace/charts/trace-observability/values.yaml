@@ -1,0 +1,45 @@
+services:
+  otel:
+    replicas: 2
+    secret: trace-otel
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    args: ["--config=/etc/trace/otel.yaml"]
+    port: 4317
+    extraPort: 8889
+    config: trace-observation
+    path: /etc/trace
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    port: 9090
+    args: [--config.file=/etc/trace/prometheus.yaml, --storage.tsdb.path=/prometheus]
+    disk: /prometheus
+    config: trace-observation
+    path: /etc/trace
+  grafana:
+    replicas: 2
+    image: grafana/grafana:11.3.0
+    port: 3000
+    secret: trace-grafana
+    config: grafana-provisioning
+    path: /etc/grafana/provisioning
+    disk: /var/lib/grafana
+  loki:
+    image: grafana/loki:3.3.0
+    args: [-config.file=/etc/trace/loki.yaml]
+    config: trace-observation
+    path: /etc/trace
+    disk: /loki
+    port: 3100
+  tempo:
+    image: grafana/tempo:2.7.2
+    args: [-config.file=/etc/trace/tempo.yaml]
+    config: trace-observation
+    path: /etc/trace
+    disk: /var/tempo
+    port: 3200
+    extraPort: 4317
+  langfuse:
+    replicas: 2
+    image: langfuse/langfuse:2.95.0
+    secret: trace-langfuse
+    port: 3000

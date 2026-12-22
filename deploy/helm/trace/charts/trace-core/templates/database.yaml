@@ -1,0 +1,69 @@
+{{ $g := .Values.global }}
+---
+apiVersion: postgres-operator.crunchydata.com/v1beta1
+kind: PostgresCluster
+metadata: {name: trace-db, namespace: {{ $g.core }}}
+spec:
+  postgresVersion: 16
+  image: {{ $g.pgImage }}
+  instances:
+    - name: data
+      replicas: {{ $g.nodes }}
+      dataVolumeClaimSpec:
+        storageClassName: {{ $g.storageClass }}
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 250Gi}}
+      {{ if not $g.district }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: topology.kubernetes.io/zone
+              labelSelector: {matchLabels: {postgres-operator.crunchydata.com/cluster: trace-db, postgres-operator.crunchydata.com/instance-set: data}}
+      {{ end }}
+  users:
+    - {name: trace, databases: [trace]}
+    - {name: keycloak, databases: [keycloak]}
+    - {name: langfuse, databases: [langfuse]}
+  patroni:
+    dynamicConfiguration:
+      synchronous_mode_strict: {{ not $g.district }}
+      synchronous_mode: {{ not $g.district }}
+      postgresql:
+        parameters: {archive_timeout: "300s", wal_level: replica}
+  backups:
+    pgbackrest:
+      configuration: [{secret: {name: pgbackrest-s3}}]
+      global:
+        repo1-s3-uri-style: path
+        repo1-retention-full: "4"
+        repo1-path: /trace/pg16
+      repos:
+        - name: repo1
+          schedules: {full: "0 1 * * 0", diff: "0 1 * * 1-6"}
+          s3:
+            bucket: {{ $g.backupBucket }}
+            endpoint: {{ (urlParse $g.rgw).host }}
+            region: us-east-1
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: offsite, namespace: {{ $g.core }}}
+spec:
+  schedule: "15 3 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        metadata: {labels: {app: restic}}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: restic
+              image: restic/restic:0.17.3
+              args: [backup, --tag, trace-pgbackrest, /backup]
+              envFrom: [{secretRef: {name: restic-offsite}}]
+              volumeMounts: [{name: repository, mountPath: /backup, readOnly: true}]
+          volumes:
+            - name: repository
+              persistentVolumeClaim: {claimName: pgbackrest-rgw-readonly}

@@ -1,186 +1,245 @@
-import { useState, type ChangeEvent } from 'react';
-import { CheckCircle2, Download, FileSpreadsheet, Upload } from 'lucide-react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { traceApi } from '@/api/client';
+import { useQueryClient } from '@tanstack/react-query';
+import { FileUp, LockKeyhole, Download } from 'lucide-react';
+import { traceApi, request } from '@/api/client';
 import type { BatchSummary } from '@/api/types';
+import { Button, Input, Card } from '@/components/ui';
 import { useAuth } from '@/auth/auth';
-import { Badge, Button, Card } from '@/components/ui';
+import { demo } from '@/lib/mode';
+import { fileSchema } from '@/lib/validation';
+import { csvFile, save } from '@/lib/download';
 
 export function IngestPage() {
-  const { t } = useTranslation();
   const { user } = useAuth();
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const { t } = useTranslation();
+  const cache = useQueryClient();
+  const [file, setFile] = useState<File>();
+  const [batch, setBatch] = useState<BatchSummary>();
+  const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [batch, setBatch] = useState<BatchSummary | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
-
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] ?? null;
-    setSelectedFile(file);
-    setBatch(null);
-    setConfirmed(false);
+  const [error, setError] = useState('');
+  const [q, setQ] = useState('');
+  function choose(f?: File) {
+    if (busy) return;
+    setBatch(undefined);
+    setDone(false);
     setProgress(0);
-  };
-
-  const handleUpload = async () => {
-    const file =
-      selectedFile ??
-      new File(['ncrp_id,narrative\nNCRP-1,Test scam'], 'ncrp_sample_upload.xlsx', {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-    setUploading(true);
-    setProgress(45);
-    const result = await traceApi.uploadBatch(file, user?.id ?? 'usr-analyst-01');
-    setProgress(100);
-    setBatch(result);
-    setUploading(false);
-  };
-
-  const downloadRejectionsCsv = () => {
+    setQ('');
+    setFile(f);
+    setError(f && !fileSchema.safeParse(f).success ? 'invalid' : '');
+  }
+  async function upload(confirm = false) {
+    const selected =
+      file ?? (demo ? new File(['ncrp_id,narrative\nNCRP-1,Test scam'], 'sample.csv') : undefined);
+    if (!fileSchema.safeParse(selected).success) {
+      setError('invalid');
+      return;
+    }
+    setBusy(true);
+    setProgress(0);
+    setError('');
+    try {
+      const b = await traceApi.uploadBatch(
+        selected!,
+        user!.id,
+        user!.accessToken,
+        confirm ? batch?.profile_name : undefined,
+        setProgress,
+      );
+      if (confirm && b.file_sha256 !== batch?.file_sha256) throw Error();
+      setBatch(b);
+      setProgress(100);
+      const complete = demo
+        ? confirm
+        : !(b as BatchSummary & { requires_schema_confirmation: boolean }).requires_schema_confirmation;
+      setDone(complete);
+      if (complete && !demo && b.rejected_rows) {
+        const report = await (
+          await request('/v1/ingest/batches/' + b.batch_id, user!.accessToken)
+        ).json();
+        const rows: BatchSummary['rejections'] = (report.rejection_report ?? []).map(
+          (r: { row_number: number; sheet: string; reason: string }) => ({
+            row_number: r.row_number,
+            field: r.sheet,
+            reason: r.reason,
+          }),
+        );
+        b.rejections = rows;
+        setBatch({ ...b });
+      }
+      if (complete) {
+        cache.setQueryData(['lastBatch'], b);
+        void cache.invalidateQueries({ queryKey: ['indicators'] });
+        void cache.invalidateQueries({ queryKey: ['kpi'] });
+      }
+    } catch {
+      setError('requestError');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function download() {
     if (!batch) return;
-    const rows = [
-      'row_number,field,reason',
-      ...batch.rejections.map((r) => `${r.row_number},${r.field},"${r.reason}"`),
-    ];
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${batch.batch_id}-rejections.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
+    if (demo)
+      csvFile(
+        [
+          ['row_number', 'field', 'reason'],
+          ...batch.rejections.map((r) => [r.row_number, r.field, r.reason]),
+        ],
+        'rejections',
+      );
+    else
+      try {
+        save(
+          await (
+            await request('/v1/ingest/batches/' + batch.batch_id + '/rejections', user!.accessToken)
+          ).blob(),
+          'rejections.csv',
+        );
+      } catch {
+        setError('requestError');
+      }
+  }
+  const step = done ? 2 : batch ? 1 : 0;
   return (
-    <div className="space-y-6">
+    <div className="stack">
       <div>
-        <h1 className="text-2xl font-bold text-slate-100">{t('ingest.title')}</h1>
-        <p className="text-sm text-slate-400">{t('ingest.subtitle')}</p>
+        <h1>{t('ingest.title')}</h1>
+        <p>{t('ingest.subtitle')}</p>
       </div>
-
-      <Card className="p-6">
-        <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-trace-border bg-trace-bg p-8 transition hover:border-sky-500/60">
-          <FileSpreadsheet className="mb-3 h-10 w-10 text-sky-400" />
-          <span className="text-sm font-medium text-slate-200">{t('ingest.dropHint')}</span>
-          <span className="mt-1 text-xs text-slate-400">
-            {selectedFile ? `${selectedFile.name} (${selectedFile.size} bytes)` : '.xlsx / .xls / .csv (<= 200 MB)'}
+      <Card className="actions pad">
+        {['desk.upload', 'ingest.mappingTitle', 'desk.summary'].map((l, i) => (
+          <span
+            key={l}
+            aria-current={i === step ? 'step' : undefined}
+            className={'pill ' + (step === i ? 'info' : step > i ? 'safe' : '')}
+          >
+            {step > i ? '✓' : i + 1} {t(l)}
           </span>
+        ))}
+      </Card>
+      <Card className="pad stack">
+        <label
+          className="drop"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            choose(e.dataTransfer.files[0]);
+          }}
+        >
+          <FileUp size={26} />
+          <h2>{file?.name ?? t('ingest.dropHint')}</h2>
+          <span className="meta">XLSX / CSV · 200 MB</span>
           <input
+            className="sr-only"
             type="file"
-            accept=".xlsx,.xls,.csv"
-            className="hidden"
+            accept=".xlsx,.csv"
             data-testid="ingest-file-input"
-            onChange={handleFileChange}
+            disabled={busy}
+            onChange={(e) => choose(e.target.files?.[0])}
           />
         </label>
-
-        {progress > 0 && (
-          <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-slate-800">
-            <div
-              className="h-full bg-sky-500 transition-all"
-              style={{ width: `${progress}%` }}
-            />
+        {error && (
+          <div role="alert" className="message danger">
+            {t('desk.' + error)}
           </div>
         )}
-
-        <div className="mt-4 flex justify-end">
+        {busy && <progress aria-label={t('ingest.uploading')} value={progress} max={100} />}
+        {!batch && (
           <Button
             data-testid="ingest-upload-btn"
-            onClick={() => void handleUpload()}
-            disabled={uploading}
+            disabled={busy || (!demo && !file) || (!!error && error === 'invalid')}
+            onClick={() => void upload()}
           >
-            <Upload className="h-4 w-4" />
-            {uploading ? t('ingest.uploading') : t('ingest.uploadBtn')}
+            {busy ? t('ingest.uploading') : !file && demo ? t('desk.demoFile') : t('ingest.uploadBtn')}
           </Button>
-        </div>
-      </Card>
-
-      {batch && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-            <Card className="p-4">
-              <div className="text-xs text-slate-400">{t('ingest.totalRows')}</div>
-              <div className="mt-1 text-2xl font-bold text-slate-100">{batch.total_rows}</div>
-            </Card>
-            <Card className="p-4">
-              <div className="text-xs text-slate-400">{t('ingest.validRows')}</div>
-              <div className="mt-1 text-2xl font-bold text-emerald-300">{batch.valid_rows}</div>
-            </Card>
-            <Card className="p-4">
-              <div className="text-xs text-slate-400">{t('ingest.duplicates')}</div>
-              <div className="mt-1 text-2xl font-bold text-amber-300">{batch.duplicate_rows}</div>
-            </Card>
-            <Card className="p-4">
-              <div className="text-xs text-slate-400">{t('ingest.rejectedRows')}</div>
-              <div className="mt-1 text-2xl font-bold text-red-300">{batch.rejected_rows}</div>
-            </Card>
+        )}
+        {batch && (
+          <div className="message safe">
+            <LockKeyhole size={16} />
+            <code>SHA-256 · {batch.file_sha256}</code>
           </div>
-
-          <Card className="p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-100">{t('ingest.mappingTitle')}</h2>
-                <p className="trace-mono text-xs text-slate-400">
-                  {batch.profile_name} • SHA-256: {batch.file_sha256.slice(0, 20)}…
-                </p>
-              </div>
-              {confirmed ? (
-                <Badge className="border-emerald-500/40 bg-emerald-500/20 text-emerald-300">
-                  <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
-                  {t('ingest.batchReady')}
-                </Badge>
-              ) : (
-                <Button
-                  variant="success"
-                  data-testid="confirm-mapping-btn"
-                  onClick={() => setConfirmed(true)}
-                >
-                  {t('ingest.confirmMapping')}
-                </Button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {Object.entries(batch.detected_columns).map(([src, dst]) => (
-                <div
-                  key={src}
-                  className="flex items-center justify-between rounded border border-trace-border bg-trace-bg px-3 py-2 text-xs"
-                >
-                  <span className="text-slate-300">{src}</span>
-                  <span className="trace-mono text-sky-300">→ {dst}</span>
-                </div>
-              ))}
-            </div>
-          </Card>
-
-          <Card className="p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-100">{t('ingest.rejectedRows')}</h2>
-              <Button variant="outline" size="sm" onClick={downloadRejectionsCsv}>
-                <Download className="h-3.5 w-3.5" />
-                {t('ingest.downloadRejections')}
-              </Button>
-            </div>
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-trace-border text-slate-400">
+        )}
+      </Card>
+      {batch && !done && (
+        <Card className="stack pad">
+          <h2>
+            {t('desk.profile')} · {batch.profile_name}
+          </h2>
+          <div className="scroll">
+            <table>
+              <thead>
                 <tr>
-                  <th className="py-2">Row #</th>
-                  <th className="py-2">Field</th>
-                  <th className="py-2">Reason</th>
+                  <th>{t('desk.field')}</th>
+                  <th>{t('ingest.mappingTitle')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-trace-border/60 text-slate-200">
-                {batch.rejections.map((rej) => (
-                  <tr key={rej.row_number}>
-                    <td className="py-2 trace-mono">{rej.row_number}</td>
-                    <td className="py-2 trace-mono text-amber-300">{rej.field}</td>
-                    <td className="py-2">{rej.reason}</td>
+              <tbody>
+                {Object.entries(batch.detected_columns).map(([k, v]) => (
+                  <tr key={k}>
+                    <td>{k}</td>
+                    <td>{v}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </Card>
-        </div>
+          </div>
+          <Button
+            data-testid="confirm-mapping-btn"
+            disabled={busy || !batch.profile_name}
+            onClick={() => void upload(true)}
+          >
+            {t('ingest.confirmMapping')}
+          </Button>
+        </Card>
+      )}
+      {done && batch && (
+        <Card className="pad stack">
+          <h2>{t('ingest.batchReady')}</h2>
+          <div className="metrics">
+            {[batch.total_rows, batch.valid_rows, batch.duplicate_rows, batch.rejected_rows].map(
+              (v, i) => (
+                <div key={i}>
+                  <p>{t('ingest.' + ['totalRows', 'validRows', 'duplicates', 'rejectedRows'][i])}</p>
+                  <strong className="num">{v}</strong>
+                </div>
+              ),
+            )}
+          </div>
+          {!!batch.rejections.length && (
+            <>
+              <Input
+                maxLength={256}
+                placeholder={t('common.search')}
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+              />
+              <div className="scroll">
+                <table>
+                  <tbody>
+                    {batch.rejections
+                      .filter((r) => JSON.stringify(r).toLowerCase().includes(q.toLowerCase()))
+                      .map((r, i) => (
+                        <tr key={i}>
+                          <td>{r.row_number}</td>
+                          <td>{r.field}</td>
+                          <td>{r.reason}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+          {!!batch.rejected_rows && (
+            <Button variant="outline" onClick={() => void download()}>
+              <Download size={15} />
+              {t('ingest.downloadRejections')}
+            </Button>
+          )}
+        </Card>
       )}
     </div>
   );

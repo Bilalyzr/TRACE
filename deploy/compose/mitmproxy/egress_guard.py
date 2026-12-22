@@ -54,7 +54,18 @@ def request(flow: http.HTTPFlow) -> None:
     method = flow.request.method.upper()
     has_body = bool(flow.request.raw_content and len(flow.request.raw_content) > 0)
 
-    if method not in ALLOWED_METHODS or has_body:
+    is_form = (
+        flow.request.headers.get("content-type", "")
+        .lower()
+        .startswith(("application/x-www-form-urlencoded", "multipart/form-data"))
+    )
+    is_navigation = flow.request.headers.get("sec-fetch-mode") == "navigate"
+    if (
+        method not in ALLOWED_METHODS
+        or has_body
+        or is_form
+        or (is_navigation and "?" in flow.request.pretty_url)
+    ):
         reason = "TRACE_EGRESS_GUARD_BLOCKED: outbound body or mutating HTTP method forbidden"
         _log_block("GUARDRAIL_BLOCKED", method, flow.request.pretty_url, reason)
         flow.response = http.Response.make(
@@ -89,15 +100,27 @@ def request(flow: http.HTTPFlow) -> None:
 def response(flow: http.HTTPFlow) -> None:
     if flow.response is None:
         return
+    for key in ("x-trace-quarantine", "x-trace-ip", "x-trace-cert-sha256"):
+        flow.response.headers.pop(key, None)
+    if flow.server_conn.peername:
+        flow.response.headers["x-trace-ip"] = flow.server_conn.peername[0]
+    if flow.server_conn.certificate_list:
+        cert = flow.server_conn.certificate_list[0]
+        flow.response.headers["x-trace-cert-sha256"] = hashlib.sha256(cert.to_pem()).hexdigest()
     headers = {k.lower(): v for k, v in flow.response.headers.items()}
     disp = headers.get("content-disposition", "").lower()
     ctype = headers.get("content-type", "").lower()
     is_dl = (
         "attachment" in disp
+        or "application/octet-stream" in ctype
         or "application/vnd.android.package-archive" in ctype
         or urlsplit(flow.request.pretty_url).path.lower().endswith(DOWNLOAD_EXTENSIONS)
     )
     if is_dl and flow.response.raw_content:
         _QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha256(flow.response.raw_content).hexdigest()
-        (_QUARANTINE_DIR / f"{digest}.quarantine").write_bytes(flow.response.raw_content)
+        download = flow.response
+        flow.response = http.Response.make(403, b"TRACE download quarantined")
+        data = download.content or download.raw_content
+        digest = hashlib.sha256(data).hexdigest()
+        (_QUARANTINE_DIR / f"{digest}.quarantine").write_bytes(data)
+        flow.response.headers["x-trace-quarantine"] = digest

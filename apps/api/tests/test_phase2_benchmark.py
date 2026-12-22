@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -17,10 +16,7 @@ from trace_api.db import get_app_sessionmaker
 from trace_api.main import app
 from trace_api.services import seed_curated_whitelists
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TRACE_RUN_INTEGRATION_TESTS") != "1",
-    reason="Requires live Core Zone Postgres + OPA (TRACE_RUN_INTEGRATION_TESTS=1)",
-)
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 class _StaticJWKSCache(JWKSCache):

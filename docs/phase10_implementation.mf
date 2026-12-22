@@ -1,0 +1,65 @@
+# TRACE Phase 10 • B7 live workbench implementation plan
+
+**Status** Open for live integration. This Markdown checklist supplements [the release plan](phase10_implementation.md). The proposed API contracts below require backend implementation or confirmation against the deployed OpenAPI schema.
+
+Local B7.1 and B7.2 checks passed. See the [runbook and results](phase10_b7.md). Site acceptance remains open.
+
+## 1. Establish a repeatable baseline
+
+**Owners** Web and QA. Start after B1.
+
+- [x] In `apps/web`, run `npm ci`, `npm run lint`, `npm run typecheck`, `npx vitest run`, `npm run build` and `npx playwright test --workers=1`. Record the revision, browser version, exit codes, pass counts and skips.
+- [x] Keep the demo suite isolated. For local troubleshooting, use `TRACE_REUSE_DEV=1` only with a verified TRACE demo server on port 5173. CI must start a clean server. Check Vite readiness, port ownership and browser installation before retrying a startup failure.
+- [x] Add a separate live Playwright configuration for the production build with demo mode disabled. Use an isolated Keycloak realm, OPA, PostgreSQL, Temporal, NATS, evidence storage and Scam Range. Fail setup if the demo persona selector appears or a required service is unavailable.
+- [x] Seed synthetic cases in two districts and provision all six roles, including two independent officers. Never commit credentials, tokens, unmasked evidence or browser authentication state.
+
+**Baseline** The local run reported 18 passing Vitest tests and 10 passing Chromium cases across two files. Repeat on the release revision. Demo coverage alone cannot close B7.
+
+## 2. Restore authoritative notice and approval state
+
+**Owners** API, security and web. Work in `apps/api/src/trace_api/routes/verification_notices.py`, `apps/web/src/api/`, `src/auth/` and `src/pages/NoticeDrafterPage.tsx`. Web paths below are relative to `apps/web`.
+
+- [x] Extend the consolidated indicator response with the current assessment revision, verifier subject, effective whitelist conflict, applicable supervisor override reference and server-calculated blockers. Derive these values from persisted records under unit and district authorization.
+- [x] Add a scoped, paginated pending-approval list and count. Open the exact saved draft version from the inbox. Invalidate the badge and record after verification, override, draft or approval.
+- [x] Add a server preflight using the same Appendix B resolver as document rendering. Return 20 field statuses and safe reasons. Disable generation on missing, dummy or unresolved mandatory values, pending verification or unresolved conflicts.
+- [x] Capture the supervisor's reason in a validated request body. Bind approval to the current assessment, verification and document version. Recheck authorization, fresh auth_time, different verifier and approver, and override validity inside the write transaction. Reject stale and duplicate approvals. Retain immutable history and never send notices automatically.
+
+**Acceptance** Test self-approval through UI and direct API, missing and stale auth_time, simultaneous approval, changed assessment, cross-district access, every missing placeholder and override expiry. A distinct authorized officer must be able to approve after step-up and reload the same approved version.
+
+## 3. Connect intelligence workflows
+
+Complaint lookup and workflow progress passed [local B7.3 validation](phase10_b73.md). Joined site acceptance remains open.
+
+Graph hypothesis review implementation and validation are recorded in [B7.4](phase10_b74.md).
+
+**Owners** API, worker and web. Requires B6 for live execution.
+
+| Work | Implementation | Acceptance |
+|---|---|---|
+| Complaint lookup | Add a scoped POST search using a request body and return opaque result IDs. Wire the command palette to authorized records. Keep victim data masked and use the existing PII policy for audited reveals. | Test valid, absent and out-of-scope IDs. No sensitive query strings, storage entries or console output. |
+| Workflow progress | Return a durable job reference from lookup and recollection. Expose authorized status, timestamps, retries and terminal failures by stage. Update LookupPage and MonitoringPage from persisted events. | Verify actual worker dispatch, restart recovery, failure and retry. A queued response alone must never show completion. |
+| Graph review | Expose scoped correlation hypotheses and version-checked approve/reject writes. Persist reviewer, rationale, evidence references and decision. Return CDN suppression metadata. Update GraphExplorerPage and invalidate affected graph queries. | Decisions survive reload and worker restart. Reject stale writes and unauthorized edits. Suppressed shared hosts must stay excluded. |
+| Operational metrics | Define time-saved baseline, four-hour SLA denominator and recent batch history with the product owner. Return scoped counts and reporting windows. | Reconcile dashboard figures against the seeded records. Distinguish missing measurements from zero. |
+
+## 4. Make evidence discoverable and verifiable
+
+Local implementation and validation passed. See [B7.5 implementation and validation](phase10_b75.md). District and state live acceptance remains open.
+
+**Owners** Evidence service, API and web. Requires B2, B6 and the version binding from step 2.
+
+- [ ] Add scoped capture IDs and desktop/mobile profiles to the indicator timeline. Expose a manifest index with artifact kind, SHA-256, media type, size, timestamp and safe QR/OCR and flag references. Exclude raw storage paths and victim data.
+- [ ] Use the existing authenticated artifact and capture verification routes from IndicatorWorkbenchPage. Validate file type and digest before preview. Revoke object URLs on record changes. Keep quarantined files inaccessible to the viewer.
+- [ ] Add a version-bound evidence annex download alongside DOCX and PDF. Bind the annex to the approved manifest and show document and artifact hashes separately. Verify both EN and TA rendering with bundled Tamil fonts.
+
+**Acceptance** Load both profiles without manual IDs, follow a flag citation, verify a known-good capture and reject altered bytes or signatures. Deny cross-district downloads. Compare annex entries with the approved capture manifest.
+
+## 5. Close the release gate
+
+**Owners** QA, security and SRE. Complete before the B4 rehearsal.
+
+- [ ] Exercise analyst, supervisor, legal reviewer, config admin, system admin and auditor access through navigation, direct URLs and API requests. Test missing scope, wrong district, MFA, idle expiry, logout, 401 and 403 handling.
+- [ ] Run [the demo script](demo_script.md) in English and Tamil against live services. Include upload, mapping, rejection download, lookup, capture, QR/OCR, graph review, human verification, bilingual approval, monitoring diff, acknowledgement and chain verification.
+- [ ] Check the ruleset dry-run table against server deltas. Reconcile the dedicated ruleset history and generic rollback contracts before enabling rollback for those versions. Verify registry CSV, XLSX, STIX and MISP exports under the same scope.
+- [ ] Repeat keyboard, focus, drawer and overflow checks at 375, 768, 1280 and 1440 pixels. Store redacted test reports, scope matrix, document digests and audit results separately for district and state deployments.
+
+**Release decision** Close B7 only after every live check passes with zero skips. If a contract is absent, integrity fails or authorization differs between clients and server, stop promotion, record the failing revision and retain the last verified release. Never fall back to demo data in production.

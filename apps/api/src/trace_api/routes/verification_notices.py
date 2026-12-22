@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import logging
+import json
 import os
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -10,14 +10,20 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from trace_worker_core.workflows import HumanVerificationSignal, IndicatorWorkflow
+from trace_worker_core.dispatch import enqueue, queue_review
 
 from trace_api.audit import AuditService
-from trace_api.auth import OPAClient, get_current_user, get_opa_client, require_recent_auth
+from trace_api.auth import (
+    OPAClient,
+    get_current_user,
+    get_opa_client,
+    is_recent_auth,
+    require_recent_auth,
+)
 from trace_api.db.models import (
     Action,
     Alert,
@@ -42,12 +48,13 @@ from trace_api.documents import (
     render_docx_from_template,
     resolve_addressee,
 )
+from trace_api.documents.templates import REQUIRED_APPENDIX_B_FIELDS
+from trace_api.routes.evidence import capture_index, profile_for
 from trace_domain import UserPrincipal, VerificationStatus
 from trace_evidence import WORMStore
 from trace_scoring import RiskScoringEngine
 
 router = APIRouter(prefix="/v1", tags=["verification-notices"])
-_LOGGER = logging.getLogger(__name__)
 
 
 class VerificationSubmitRequest(BaseModel):
@@ -76,15 +83,23 @@ class NoticeDraftRequest(BaseModel):
     addressee_kind: str = Field(default="registrar", pattern="^(registrar|hosting|intermediary)$")
     justification_facts: str = Field(default="", max_length=4000)
     include_bsa_certificate: bool = False
-    whitelist_override_approved: bool = False
     compliance_hours: int = Field(default=24, ge=1, le=720)
+
+
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=1000)]
+
+
+class OverrideRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: Reason
+    verification_id: UUID
 
 
 class NoticeApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    whitelist_override_approved: bool = False
-    final_remarks: str = Field(default="", max_length=1000)
+    final_remarks: Reason
+    version: UUID
 
 
 async def _load_indicator_or_404(session: AsyncSession, indicator_id: UUID) -> Indicator:
@@ -117,7 +132,13 @@ async def get_consolidated_indicator_record(
             await session.execute(
                 select(Complaint.external_ref)
                 .join(Mention, Mention.complaint_id == Complaint.id)
-                .where(Mention.indicator_id == ind.id)
+                .where(
+                    Mention.indicator_id == ind.id,
+                    Complaint.unit == ind.unit,
+                    Complaint.district == ind.district,
+                    Mention.is_victim_pii.is_(False),
+                    Mention.mention_role != "victim",
+                )
             )
         )
         .scalars()
@@ -139,7 +160,7 @@ async def get_consolidated_indicator_record(
             await session.execute(
                 select(Assessment)
                 .where(Assessment.indicator_id == ind.id)
-                .order_by(Assessment.created_at.desc())
+                .order_by(Assessment.created_at.desc(), Assessment.id.desc())
             )
         )
         .scalars()
@@ -171,13 +192,14 @@ async def get_consolidated_indicator_record(
                 await session.execute(
                     select(Verification)
                     .where(Verification.assessment_id == latest_ass.id)
-                    .order_by(Verification.verified_at.desc())
+                    .order_by(Verification.verified_at.desc(), Verification.id.desc())
                 )
             )
             .scalars()
             .first()
         )
 
+    state = await _state(session, ind, latest_ass, user)
     rat = dict(latest_ass.rationale or {}) if latest_ass else {}
     snap = dict(rat.get("input_snapshot") or {})
     pay_snap = dict(snap.get("payment") or {})
@@ -236,7 +258,7 @@ async def get_consolidated_indicator_record(
         "action_recommended": rat.get("recommended_action", "monitor"),
         "captured_at": latest_cap.captured_at.isoformat() if latest_cap else None,
         "cluster_id": str(ind.cluster_id) if ind.cluster_id else None,
-        "is_whitelisted": ind.is_whitelisted,
+        **state,
         "review_suggested": review_suggested,
         "assessment_id": str(latest_ass.id) if latest_ass else None,
     }
@@ -299,9 +321,20 @@ async def get_indicator_timeline(
             }
         )
     for c in caps:
+        rows = (
+            await session.execute(
+                select(Artifact.id, Artifact.artifact_type, Artifact.sha256).where(
+                    Artifact.capture_id == c.id
+                )
+            )
+        ).all()
+        profiles = sorted({profile for row in rows if (profile := profile_for(row.artifact_type))})
         events.append(
             {
                 "kind": "capture",
+                "capture_id": str(c.id),
+                "profiles": profiles,
+                "artifact_refs": [ref for row in rows for ref in (str(row.id), row.sha256)],
                 "ts": c.captured_at.isoformat(),
                 "http_status": c.http_status,
                 "failure_code": c.failure_code,
@@ -321,6 +354,31 @@ async def get_indicator_timeline(
     return {"indicator_id": str(ind.id), "events": events}
 
 
+@router.get("/indicators/{indicator_id}/operations")
+async def indicator_operations(
+    indicator_id: UUID,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[dict[str, Any]]:
+    ind = await _load_indicator_or_404(session, indicator_id)
+    if not await opa.check_allow(
+        action="indicator:read", user=user, resource={"unit": ind.unit, "district": ind.district}
+    ):
+        raise HTTPException(403, "OPA policy denied")
+    if (user.unit, user.district) not in {(ind.unit, ind.district), ("hq", "statewide")}:
+        raise HTTPException(403, "Outside scope")
+    rows = await session.execute(
+        text("""SELECT o.id AS operation_id,o.batch_id,o.state,o.provenance,
+        o.attempts,o.created_at,o.error_code,o.capture_id,o.assessment_id,
+        j.job_id,j.subject,j.received_at,j.error_code AS job_error
+        FROM workflow_operation o LEFT JOIN enclave_job j ON j.operation_id=o.id
+        WHERE o.indicator_id=:iid ORDER BY o.created_at DESC LIMIT 100"""),
+        {"iid": ind.id},
+    )
+    return [dict(r) for r in rows.mappings()]
+
+
 @router.post("/indicators/{indicator_id}/recollect", status_code=status.HTTP_202_ACCEPTED)
 async def recollect_indicator(
     indicator_id: UUID,
@@ -334,7 +392,12 @@ async def recollect_indicator(
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
-    job_id = uuid4()
+    if (user.unit, user.district) not in {(ind.unit, ind.district), ("hq", "statewide")}:
+        raise HTTPException(403, "Outside scope")
+    if ind.is_whitelisted or ind.indicator_type not in ("url", "domain"):
+        raise HTTPException(409, "Indicator blocked from collection")
+    job_id = await enqueue(session, ind.id, "recollect")
+    await session.commit()
     async with get_audit_sessionmaker()() as audit_sess:
         await AuditService.append_event(
             audit_sess,
@@ -354,6 +417,13 @@ async def _apply_verification(
     payload: VerificationSubmitRequest,
     user: UserPrincipal,
 ) -> dict[str, object]:
+    state = await session.scalar(
+        text("""SELECT state FROM workflow_operation
+        WHERE assessment_id=:aid FOR UPDATE"""),
+        dict(aid=assessment.id),
+    )
+    if state and state != "review":
+        raise HTTPException(409, "Operation is no longer awaiting review")
     before = {
         "verification_status": assessment.verification_status,
         "verified_by": assessment.verified_by,
@@ -469,28 +539,19 @@ async def _apply_verification(
             )
             propagated_count += 1
 
+    await queue_review(
+        session,
+        assessment.id,
+        {
+            "verifier_id": user.user_id,
+            "decision": payload.decision.value,
+            "final_category": new_category,
+            "confirmed_flags": payload.confirmed_flags or [],
+            "rejected_flags": payload.rejected_flags or [],
+            "remarks": payload.remarks,
+        },
+    )
     await session.commit()
-
-    # Best-effort Temporal signal on verification
-    if os.environ.get("TRACE_ENABLE_TEMPORAL_DISPATCH", "0") == "1":
-        try:
-            from temporalio.client import Client
-
-            client = await Client.connect(os.environ.get("TRACE_TEMPORAL_ADDR", "temporal:7233"))
-            handle = client.get_workflow_handle(f"manual-lookup-{ind.id}")
-            await handle.signal(
-                IndicatorWorkflow.human_verified,
-                HumanVerificationSignal(
-                    verifier_id=user.user_id,
-                    decision=payload.decision.value,
-                    final_category=new_category,
-                    confirmed_flags=payload.confirmed_flags or [],
-                    rejected_flags=payload.rejected_flags or [],
-                    remarks=payload.remarks,
-                ),
-            )
-        except Exception as exc:
-            _LOGGER.warning("Best-effort Temporal verification signal skipped: %s", exc)
 
     after = {
         "verification_status": assessment.verification_status,
@@ -597,7 +658,24 @@ async def bulk_verify_low_risk_benign(
     return {"cleared_count": len(results), "items": results}
 
 
-async def _render_and_store_notice_docs(
+def _fields(context: dict[str, Any]) -> list[dict[str, object]]:
+    result: list[dict[str, object]] = []
+    for field in REQUIRED_APPENDIX_B_FIELDS:
+        value = str(context.get(field) or "").strip().casefold()
+        bad = (
+            value
+            in {"", "none", "dummy", "unknown", "n/a", "pending", "tbd", "-", "placeholder", "null"}
+            or "{{" in value
+            or "}}" in value
+            or (field == "addressee_name" and (".invalid" in value or "<>" in value))
+        )
+        result.append(
+            {"field": field, "ok": not bad, "reason": "missing_or_unresolved" if bad else None}
+        )
+    return result
+
+
+async def _resolve_notice(
     session: AsyncSession,
     *,
     action: Action,
@@ -610,10 +688,7 @@ async def _render_and_store_notice_docs(
     actor: str,
     include_bsa: bool,
     version_label: str,
-) -> list[dict[str, object]]:
-    templates = ensure_default_templates()
-    store = WORMStore()
-
+) -> dict[str, Any]:
     domain_val = urlsplit(ind.canonical_value).hostname or ind.canonical_value
     addressee = resolve_addressee(addressee_kind, domain=domain_val, handle=ind.canonical_value)
 
@@ -622,23 +697,36 @@ async def _render_and_store_notice_docs(
             await session.execute(
                 select(Complaint.external_ref)
                 .join(Mention, Mention.complaint_id == Complaint.id)
-                .where(Mention.indicator_id == ind.id)
+                .where(
+                    Mention.indicator_id == ind.id,
+                    Complaint.unit == ind.unit,
+                    Complaint.district == ind.district,
+                    Mention.is_victim_pii.is_(False),
+                    Mention.mention_role != "victim",
+                )
             )
         )
         .scalars()
         .all()
     )
-    cap = (
+    latest = (
         (
             await session.execute(
-                select(Capture)
-                .where(Capture.indicator_id == ind.id)
-                .order_by(Capture.captured_at.desc())
+                text("""SELECT state,assessment_id,capture_id
+        FROM workflow_operation WHERE indicator_id=:iid AND monitor_id IS NULL
+        ORDER BY created_at DESC LIMIT 1"""),
+                {"iid": ind.id},
             )
         )
-        .scalars()
+        .mappings()
         .first()
     )
+    if latest and (latest.state != "completed" or latest.assessment_id != assessment.id):
+        raise HTTPException(409, "Current collection requires successful verification")
+    query = select(Capture).where(Capture.indicator_id == ind.id)
+    if latest:
+        query = query.where(Capture.id == latest.capture_id)
+    cap = (await session.execute(query.order_by(Capture.captured_at.desc()))).scalars().first()
     arts: Sequence[Artifact] = []
     if cap is not None:
         arts = (
@@ -647,13 +735,50 @@ async def _render_and_store_notice_docs(
             .all()
         )
 
-    evidence_hashes = ", ".join(a.sha256[:16] + "..." for a in arts[:5]) or "pending-capture-hash"
-    cap_ts = cap.captured_at.astimezone(UTC).isoformat() if cap else datetime.now(UTC).isoformat()
-    facts_text = justification_facts.strip() or (
-        f"Verified fraud infrastructure ({assessment.fraud_category}) confirmed by "
-        f"{assessment.verified_by} with risk score {assessment.risk_score}%."
-    )
+    if not complaints or not cap or not arts:
+        raise HTTPException(409, "Capture and evidence required")
+    if latest:
+        import asyncio
 
+        from trace_worker_core.durable_bridge import verify_capture
+
+        from trace_domain import CollectResult
+
+        job = (
+            (
+                await session.execute(
+                    text(
+                        "SELECT result,signer FROM enclave_job WHERE job_id=:jid "
+                        "AND operation_id=:oid"
+                    ),
+                    {"jid": cap.job_id, "oid": assessment.id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not job or job.signer not in os.environ.get(
+            "TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX", ""
+        ).lower().replace(" ", "").split(","):
+            raise HTTPException(409, "Capture signer unavailable")
+        try:
+            result = CollectResult.model_validate(job.result)
+            manifest, _ = await asyncio.to_thread(verify_capture, WORMStore(), result, job.signer)
+            expected = {(a.artifact_type, a.sha256, a.storage_key) for a in manifest.artefacts}
+            expected.add(("manifest", str(result.manifest_sha256), str(result.manifest_uri)))
+            if manifest.capture_id != cap.id or expected != {
+                (a.artifact_type, a.sha256, a.storage_uri) for a in arts
+            }:
+                raise ValueError("Evidence index mismatch")
+        except Exception as exc:
+            raise HTTPException(409, "Evidence integrity check failed") from exc
+    try:
+        index = await capture_index(session, cap)
+    except Exception as exc:
+        raise HTTPException(409, "Capture signature or integrity unavailable") from exc
+    evidence_hashes = ", ".join(a["sha256"] for a in index["artifacts"])
+    cap_ts = cap.captured_at.astimezone(UTC).isoformat() if cap else datetime.now(UTC).isoformat()
+    facts_text = justification_facts.strip()
     now = datetime.now(UTC)
     context: dict[str, Any] = {
         "notice_no": f"TNCCW/{now:%Y}/{str(action.id)[:8].upper()}/{version_label}",
@@ -672,10 +797,11 @@ async def _render_and_store_notice_docs(
             "read with IT (Intermediary Guidelines and Digital Media Ethics Code) Rules, 2021."
         ),
         "justification_facts": facts_text,
-        "complaint_refs": ", ".join(complaints) or f"INTERNAL-{str(ind.id)[:8]}",
+        "complaint_refs": ", ".join(complaints),
         "capture_timestamps": cap_ts,
         "evidence_hashes": evidence_hashes,
         "evidence_annex_ref": f"ANNEX-{str(action.id)[:8].upper()}",
+        "_capture_index": index,
         "legal_provision": (
             "Section 79(3)(b), Information Technology Act, 2000 & Rule 3(1)(b)(d) IT Rules 2021"
         ),
@@ -685,6 +811,46 @@ async def _render_and_store_notice_docs(
         "contact": "cybercell-notices@tnpolice.gov.in",
     }
 
+    return context
+
+
+async def _render_and_store_notice_docs(
+    session: AsyncSession,
+    *,
+    action: Action,
+    ind: Indicator,
+    assessment: Assessment,
+    language: str,
+    addressee_kind: str,
+    justification_facts: str,
+    compliance_hours: int,
+    actor: str,
+    include_bsa: bool,
+    version_label: str,
+    version: UUID,
+) -> list[dict[str, object]]:
+    templates = ensure_default_templates()
+    store = WORMStore()
+
+    context = await _resolve_notice(
+        session,
+        action=action,
+        ind=ind,
+        assessment=assessment,
+        language=language,
+        addressee_kind=addressee_kind,
+        justification_facts=justification_facts,
+        compliance_hours=compliance_hours,
+        actor=actor,
+        include_bsa=include_bsa,
+        version_label=version_label,
+    )
+    if not all(item["ok"] for item in _fields(context)):
+        raise HTTPException(422, "Invalid mandatory notice fields")
+    now = datetime.now(UTC)
+    domain_val = context["domain"]
+    cap_ts = context["capture_timestamps"]
+    evidence_hashes = context["evidence_hashes"]
     langs = ["en", "ta"] if language == "both" else [language]
     created_docs: list[dict[str, object]] = []
     for lang in langs:
@@ -711,7 +877,6 @@ async def _render_and_store_notice_docs(
                     "document_id": str(doc_row.id),
                     "format": fmt_label,
                     "sha256": stored.sha256,
-                    "storage_uri": stored.storage_uri,
                     "pdf_engine": pdf_engine if ext == "pdf" else None,
                     "version": version_label,
                 }
@@ -747,11 +912,39 @@ async def _render_and_store_notice_docs(
                 "document_id": str(bsa_row.id),
                 "format": "bsa2023_docx",
                 "sha256": stored_bsa.sha256,
-                "storage_uri": stored_bsa.storage_uri,
                 "version": version_label,
             }
         )
 
+    annex = {
+        "schema": "trace-evidence-annex-v1",
+        "action_id": str(action.id),
+        "version": str(version),
+        "assessment_id": str(assessment.id),
+        "reference": context["evidence_annex_ref"],
+        "capture": context["_capture_index"],
+        "documents": created_docs.copy(),
+    }
+    stored_annex = store.write_bytes(
+        json.dumps(annex, sort_keys=True, indent=2).encode(), namespace="evidence", ext="json"
+    )
+    annex_row = Document(
+        id=uuid4(),
+        action_id=action.id,
+        format="annex_json",
+        sha256=stored_annex.sha256,
+        storage_uri=stored_annex.storage_uri,
+        generated_by=actor,
+    )
+    session.add(annex_row)
+    created_docs.append(
+        {
+            "document_id": str(annex_row.id),
+            "format": annex_row.format,
+            "sha256": stored_annex.sha256,
+            "version": version_label,
+        }
+    )
     return created_docs
 
 
@@ -777,7 +970,7 @@ async def create_notice_draft(
             await session.execute(
                 select(Assessment)
                 .where(Assessment.indicator_id == ind.id)
-                .order_by(Assessment.created_at.desc())
+                .order_by(Assessment.created_at.desc(), Assessment.id.desc())
             )
         )
         .scalars()
@@ -792,26 +985,10 @@ async def create_notice_draft(
             ),
         )
 
-    domain_val = (urlsplit(ind.canonical_value).hostname or ind.canonical_value).lower()
-    active_wl = (
-        await session.execute(
-            select(WhitelistEntry).where(
-                WhitelistEntry.domain == domain_val, WhitelistEntry.active.is_(True)
-            )
-        )
-    ).scalar_one_or_none()
-    is_whitelisted = (
-        ind.is_whitelisted or assessment.whitelisted_conflict or (active_wl is not None)
-    )
-    if is_whitelisted and not payload.whitelist_override_approved:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                "Notice generation blocked: whitelisted domain requires explicit "
-                "supervisor override."
-            ),
-        )
-
+    await session.refresh(assessment, with_for_update=True)
+    state = await _state(session, ind, assessment, user)
+    if state["blockers"]:
+        raise HTTPException(403, "Notice blocked")
     action = Action(
         id=uuid4(),
         assessment_id=assessment.id,
@@ -823,6 +1000,7 @@ async def create_notice_draft(
     session.add(action)
     await session.flush()
 
+    version = uuid4()
     try:
         docs = await _render_and_store_notice_docs(
             session,
@@ -836,6 +1014,7 @@ async def create_notice_draft(
             actor=user.user_id,
             include_bsa=payload.include_bsa_certificate,
             version_label="v1-draft",
+            version=version,
         )
     except NoticeValidationError as exc:
         await session.rollback()
@@ -843,6 +1022,19 @@ async def create_notice_draft(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
 
+    await session.execute(
+        text("""INSERT INTO notice_snapshot
+    (action_id,version,assessment_id,verification_id,override_id,documents)
+    VALUES (:id,:version,:aid,:vid,:oid,CAST(:docs AS jsonb))"""),
+        {
+            "id": action.id,
+            "version": version,
+            "aid": assessment.id,
+            "vid": state["verification_id"],
+            "oid": state["override_id"],
+            "docs": json.dumps(docs),
+        },
+    )
     await session.commit()
 
     async with get_audit_sessionmaker()() as audit_sess:
@@ -861,6 +1053,7 @@ async def create_notice_draft(
         "action_id": str(action.id),
         "assessment_id": str(assessment.id),
         "indicator_id": str(ind.id),
+        "version": str(version),
         "status": action.status,
         "documents": docs,
     }
@@ -876,52 +1069,83 @@ async def approve_notice_action(
 ) -> dict[str, object]:
     """Approve draft notice -> Final with OPA four-eyes, recent auth & versioned docs (NTC-6)."""
     action = (
-        await session.execute(select(Action).where(Action.id == action_id))
+        await session.execute(select(Action).where(Action.id == action_id).with_for_update())
     ).scalar_one_or_none()
     if action is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
 
-    assessment = (
-        await session.execute(select(Assessment).where(Assessment.id == action.assessment_id))
-    ).scalar_one()
+    if action.status != "draft":
+        raise HTTPException(409, "Already decided")
+    assessment = await session.get(Assessment, action.assessment_id, with_for_update=True)
+    if not assessment or (action.unit, action.district) != (assessment.unit, assessment.district):
+        raise HTTPException(409, "Invalid assessment")
     ind = await _load_indicator_or_404(session, assessment.indicator_id)
-
-    allowed = await opa.check_allow(
-        action="notice:approve",
-        user=user,
-        resource={
-            "unit": assessment.unit,
-            "district": assessment.district,
-            "verified_by": assessment.verified_by or "",
-            "whitelisted_conflict": assessment.whitelisted_conflict or ind.is_whitelisted,
-            "whitelist_override_approved": payload.whitelist_override_approved,
-        },
-    )
-    if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="OPA policy denied notice approval (four-eyes / recent-auth / whitelist check)",
+    state = await _state(session, ind, assessment, user)
+    if (
+        not is_recent_auth(user)
+        or user.user_id == assessment.verified_by
+        or not await opa.check_allow(
+            action="notice:approve",
+            user=user,
+            resource={
+                "unit": assessment.unit,
+                "district": assessment.district,
+                "verified_by": assessment.verified_by or "",
+                "whitelisted_conflict": state["is_whitelisted"],
+                "whitelist_override_approved": bool(state["override_id"]),
+            },
         )
-
-    existing_docs = (
-        (await session.execute(select(Document).where(Document.action_id == action.id)))
-        .scalars()
-        .all()
-    )
-    next_ver = f"v{len(existing_docs) + 1}-final"
-    final_docs = await _render_and_store_notice_docs(
-        session,
-        action=action,
-        ind=ind,
-        assessment=assessment,
-        language="both",
-        addressee_kind="registrar",
-        justification_facts=payload.final_remarks,
-        compliance_hours=24,
-        actor=user.user_id,
-        include_bsa=True,
-        version_label=next_ver,
-    )
+    ):
+        raise HTTPException(403, "Independent recent authorization required")
+    snapshot = await _snapshot(session, action.id)
+    if (
+        state["blockers"]
+        or snapshot["version"] != payload.version
+        or snapshot["assessment_id"] != assessment.id
+        or snapshot["verification_id"] != state["verification_id"]
+        or snapshot["override_id"] != state["override_id"]
+    ):
+        raise HTTPException(409, "Stale draft")
+    final_docs = snapshot["documents"]
+    rows = (
+        await session.scalars(
+            select(Document).where(Document.action_id == action.id).with_for_update()
+        )
+    ).all()
+    if not rows or {(str(r.id), r.format, r.sha256) for r in rows} != {
+        (d["document_id"], d["format"], d["sha256"]) for d in final_docs
+    }:
+        raise HTTPException(409, "Draft changed")
+    store = WORMStore()
+    for row in rows:
+        try:
+            store.read_verified(row.storage_uri, row.sha256)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, "Draft integrity failure") from exc
+    annex_row = next((r for r in rows if r.format == "annex_json"), None)
+    if not annex_row:
+        raise HTTPException(409, "Recreate draft with evidence annex")
+    try:
+        annex = json.loads(store.read_verified(annex_row.storage_uri, annex_row.sha256))
+        capture = await session.get(Capture, UUID(annex["capture"]["capture_id"]))
+        if (
+            not capture
+            or capture.indicator_id != ind.id
+            or annex["version"] != str(payload.version)
+            or annex["action_id"] != str(action.id)
+            or annex["assessment_id"] != str(assessment.id)
+            or annex["documents"] != [d for d in final_docs if d["format"] != "annex_json"]
+            or annex["capture"] != await capture_index(session, capture)
+        ):
+            raise ValueError("Annex changed")
+    except Exception as exc:
+        raise HTTPException(409, "Annex integrity failure") from exc
+    await session.refresh(ind, with_for_update=True)
+    if await _state(session, ind, assessment, user) != state:
+        raise HTTPException(409, "Review state changed")
+    if not is_recent_auth(user):
+        raise HTTPException(403, "Reauthenticate")
+    await _record(session, assessment, user, action.id, payload.final_remarks)
     action.status = "final"
     action.approved_by = user.user_id
     await session.commit()
@@ -943,6 +1167,7 @@ async def approve_notice_action(
         "action_id": str(action.id),
         "status": action.status,
         "approved_by": action.approved_by,
+        "version": str(payload.version),
         "documents": final_docs,
     }
 
@@ -966,7 +1191,10 @@ async def download_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc_row, unit, district = row
 
-    if not await opa.check_allow(
+    if (user.unit, user.district) not in {
+        (unit, district),
+        ("hq", "statewide"),
+    } or not await opa.check_allow(
         action="document:read",
         user=user,
         resource={"unit": unit, "district": district},
@@ -976,8 +1204,29 @@ async def download_document(
     store = WORMStore()
     try:
         raw = store.read_verified(doc_row.storage_uri, doc_row.sha256)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Document integrity failure"
+        ) from exc
+
+    if doc_row.format == "annex_json":
+        snapshot = await _snapshot(session, doc_row.action_id)
+        try:
+            annex = json.loads(raw)
+            if (
+                annex["version"] != str(snapshot["version"])
+                or annex["action_id"] != str(doc_row.action_id)
+                or annex["assessment_id"] != str(snapshot["assessment_id"])
+                or not any(
+                    d["document_id"] == str(doc_row.id)
+                    and d["sha256"] == doc_row.sha256
+                    and d["format"] == doc_row.format
+                    for d in snapshot["documents"]
+                )
+            ):
+                raise ValueError("Annex version mismatch")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(409, "Annex version integrity failure") from exc
 
     async with get_audit_sessionmaker()() as audit_sess:
         await AuditService.append_event(
@@ -994,8 +1243,327 @@ async def download_document(
         else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     )
     ext = "pdf" if is_pdf else "docx"
+    if doc_row.format == "annex_json":
+        media, ext = "application/json", "json"
     return Response(
         content=raw,
         media_type=media,
-        headers={"Content-Disposition": f'attachment; filename="{doc_row.id}.{ext}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{doc_row.id}.{ext}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
+
+
+async def _verification(session: AsyncSession, assessment: Assessment) -> UUID | None:
+    if assessment.verification_status != "confirmed" or not assessment.verified_by:
+        return None
+    latest = await session.scalar(
+        select(Verification)
+        .where(Verification.assessment_id == assessment.id)
+        .order_by(Verification.verified_at.desc(), Verification.id.desc())
+        .limit(1)
+    )
+
+    if latest and latest.verifier_id == assessment.verified_by and latest.decision == "confirmed":
+        return latest.id
+    return None
+
+
+async def _record(
+    session: AsyncSession,
+    assessment: Assessment,
+    user: UserPrincipal,
+    action_id: UUID | None,
+    reason: str,
+) -> None:
+    vid = await _verification(session, assessment)
+    if not vid or user.user_id == assessment.verified_by:
+        raise HTTPException(403, "Independent decision on confirmed verification required")
+    await session.execute(
+        text("""INSERT INTO notice_decision
+        (assessment_id,action_id,verification_id,verifier,approver,reason)
+        VALUES (:aid,:action,:vid,:verifier,:actor,:reason)"""),
+        {
+            "aid": assessment.id,
+            "action": action_id,
+            "vid": vid,
+            "verifier": assessment.verified_by,
+            "actor": user.user_id,
+            "reason": reason,
+        },
+    )
+
+
+@router.post("/assessments/{assessment_id}/whitelist-override")
+async def approve_override(
+    assessment_id: UUID,
+    payload: OverrideRequest,
+    user: Annotated[UserPrincipal, Depends(require_recent_auth)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, bool]:
+    assessment = await session.get(Assessment, assessment_id, with_for_update=True)
+    if (
+        not assessment
+        or assessment.verification_status != "confirmed"
+        or not is_recent_auth(user)
+        or not await opa.check_allow(
+            action="notice:override",
+            user=user,
+            resource={"unit": assessment.unit, "district": assessment.district},
+        )
+    ):
+        raise HTTPException(403, "Override denied")
+    ind = await _load_indicator_or_404(session, assessment.indicator_id)
+    state = await _state(session, ind, assessment, user)
+    if (
+        not state["is_whitelisted"]
+        or state["override_id"]
+        or state["verification_id"] != payload.verification_id
+        or state["blockers"] != ["whitelist"]
+    ):
+        raise HTTPException(409, "Override unavailable")
+    await _record(session, assessment, user, None, payload.reason)
+    await session.commit()
+    return {"approved": True}
+
+
+async def _state(
+    session: AsyncSession, ind: Indicator, assessment: Assessment | None, user: UserPrincipal
+) -> dict[str, Any]:
+    scope = (ind.unit, ind.district)
+    if (user.unit, user.district) not in {scope, ("hq", "statewide")} or (
+        assessment and (assessment.unit, assessment.district) != scope
+    ):
+        raise HTTPException(403, "Outside scope")
+    domain = (urlsplit(ind.canonical_value).hostname or ind.canonical_value).lower()
+    conflict = bool(
+        ind.is_whitelisted
+        or (assessment and assessment.whitelisted_conflict)
+        or await session.scalar(
+            select(WhitelistEntry.id).where(
+                WhitelistEntry.domain == domain, WhitelistEntry.active.is_(True)
+            )
+        )
+    )
+    vid = await _verification(session, assessment) if assessment else None
+    oid = None
+    blockers = []
+    if not assessment or not vid:
+        blockers.append("verification")
+    else:
+        current = await session.scalar(
+            select(Assessment.id)
+            .where(Assessment.indicator_id == ind.id)
+            .order_by(Assessment.created_at.desc(), Assessment.id.desc())
+            .limit(1)
+        )
+        operation = (
+            await session.execute(
+                text("""SELECT state,assessment_id FROM workflow_operation
+            WHERE indicator_id=:iid AND monitor_id IS NULL ORDER BY created_at DESC LIMIT 1"""),
+                {"iid": ind.id},
+            )
+        ).first()
+        if operation and (
+            operation.state != "completed" or operation.assessment_id != assessment.id
+        ):
+            blockers.append("collection")
+        if current != assessment.id:
+            blockers.append("superseded")
+        if conflict:
+            oid = await session.scalar(
+                text("""SELECT version FROM notice_decision
+                WHERE assessment_id=:aid AND verification_id=:vid AND action_id IS NULL
+                AND decided_at > clock_timestamp() - interval '24 hours'
+                ORDER BY version DESC LIMIT 1"""),
+                {"aid": assessment.id, "vid": vid},
+            )
+    if conflict and not oid:
+        blockers.append("whitelist")
+    return {
+        "assessment_revision": assessment.id if assessment else None,
+        "verified_by": assessment.verified_by if assessment and vid else None,
+        "verification_id": vid,
+        "is_whitelisted": conflict,
+        "override_id": oid,
+        "blockers": blockers,
+    }
+
+
+async def _snapshot(session: AsyncSession, action_id: UUID) -> dict[str, Any]:
+    row = (
+        (
+            await session.execute(
+                text("SELECT * FROM notice_snapshot WHERE action_id=:id"), {"id": action_id}
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if not row:
+        raise HTTPException(409, "Recreate unversioned draft")
+    return dict(row)
+
+
+@router.get("/notices/pending")
+async def pending_notices(
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+) -> dict[str, object]:
+    if not {"supervisor", "legal_reviewer"}.intersection(user.roles) or not await opa.check_allow(
+        action="document:read", user=user, resource={"unit": user.unit, "district": user.district}
+    ):
+        raise HTTPException(403, "Approval inbox denied")
+    query = """ FROM action a JOIN assessment m ON m.id=a.assessment_id
+        JOIN indicator i ON i.id=m.indicator_id
+        JOIN notice_snapshot s ON s.action_id=a.id AND s.assessment_id=m.id
+        WHERE a.status='draft' AND a.unit=m.unit AND a.district=m.district
+        AND i.unit=m.unit AND i.district=m.district
+        AND (:statewide OR (a.unit=:unit AND a.district=:district))
+        AND m.verification_status='confirmed'
+        AND m.id=(SELECT id FROM assessment WHERE indicator_id=i.id
+            ORDER BY created_at DESC,id DESC LIMIT 1)
+        AND s.verification_id=(SELECT id FROM verification WHERE assessment_id=m.id
+            ORDER BY verified_at DESC,id DESC LIMIT 1)"""
+    params = {
+        "statewide": (user.unit, user.district) == ("hq", "statewide"),
+        "unit": user.unit,
+        "district": user.district,
+        "offset": offset,
+        "limit": limit,
+    }
+    total = await session.scalar(text("SELECT count(*)" + query), params)
+    rows = await session.execute(
+        text(
+            "SELECT a.id AS action_id,i.id AS indicator_id,s.version"
+            + query
+            + " ORDER BY a.created_at DESC,a.id LIMIT :limit OFFSET :offset"
+        ),
+        params,
+    )
+    return {"count": total, "items": [dict(row) for row in rows.mappings()]}
+
+
+@router.get("/notices/{action_id}")
+async def saved_notice(
+    action_id: UUID,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    action = await session.get(Action, action_id)
+    if (
+        not action
+        or (user.unit, user.district) not in {(action.unit, action.district), ("hq", "statewide")}
+        or not await opa.check_allow(
+            action="document:read",
+            user=user,
+            resource={"unit": action.unit, "district": action.district},
+        )
+    ):
+        raise HTTPException(403, "Read denied")
+    snapshot = await _snapshot(session, action.id)
+    assessment = await session.get(Assessment, action.assessment_id)
+    if not assessment or (assessment.unit, assessment.district) != (action.unit, action.district):
+        raise HTTPException(409, "Assessment unavailable")
+    return {
+        **snapshot,
+        "indicator_id": assessment.indicator_id,
+        "status": action.status,
+        "approved_by": action.approved_by,
+    }
+
+
+@router.post("/actions/{indicator_id}/preflight")
+async def preflight(
+    indicator_id: UUID,
+    payload: NoticeDraftRequest,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    ind = await _load_indicator_or_404(session, indicator_id)
+    if not await opa.check_allow(
+        action="action:draft", user=user, resource={"unit": ind.unit, "district": ind.district}
+    ):
+        raise HTTPException(403, "Draft denied")
+    assessment = await session.scalar(
+        select(Assessment)
+        .where(Assessment.indicator_id == ind.id)
+        .order_by(Assessment.created_at.desc(), Assessment.id.desc())
+        .limit(1)
+    )
+    state = await _state(session, ind, assessment, user)
+    context = {}
+    if assessment and not state["blockers"]:
+        try:
+            context = await _resolve_notice(
+                session,
+                action=Action(id=uuid4()),
+                ind=ind,
+                assessment=assessment,
+                language=payload.language,
+                addressee_kind=payload.addressee_kind,
+                justification_facts=payload.justification_facts,
+                compliance_hours=payload.compliance_hours,
+                actor=user.user_id,
+                include_bsa=payload.include_bsa_certificate,
+                version_label="v1-draft",
+            )
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            state["blockers"].append("evidence")
+    fields = _fields(context)
+    return {
+        **state,
+        "fields": fields,
+        "ready": not state["blockers"] and all(f["ok"] for f in fields),
+    }
+
+
+@router.get("/operations/{job_id}")
+async def operation_status(
+    job_id: UUID,
+    response: Response,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    row = (
+        (
+            await session.execute(
+                text("""SELECT o.id AS job_id,o.indicator_id,o.state,o.attempts,
+      o.created_at,o.error_code,o.assessment_id,i.unit,i.district,
+      CASE WHEN o.state IN ('queued','signalling') AND o.attempts>0
+        THEN o.next_attempt END AS retry_at
+      FROM workflow_operation o JOIN indicator i ON i.id=o.indicator_id WHERE o.id=:id"""),
+                {"id": job_id},
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if not row or (user.unit, user.district) not in {(row.unit, row.district), ("hq", "statewide")}:
+        raise HTTPException(404, "Job unavailable")
+    if not await opa.check_allow(
+        action="indicator:read", user=user, resource={"unit": row.unit, "district": row.district}
+    ):
+        raise HTTPException(403, "Status denied")
+    events = await session.execute(
+        text("""SELECT seq,stage,status,attempt,recorded_at,error_code
+        FROM workflow_event WHERE operation_id=:id ORDER BY seq"""),
+        {"id": job_id},
+    )
+    return {
+        **row,
+        "events": [dict(e) for e in events.mappings()],
+        "terminal": row.state in ("completed", "failed", "blocked"),
+    }

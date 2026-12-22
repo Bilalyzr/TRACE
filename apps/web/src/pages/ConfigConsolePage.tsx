@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import * as Tabs from '@radix-ui/react-tabs';
-import { Play, ShieldAlert } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
-import { traceApi } from '@/api/client';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { demo } from '@/lib/mode';
+import { request, traceApi } from '@/api/client';
 import { useAuth } from '@/auth/auth';
-import { hasPermission } from '@/auth/rbac';
-import { Badge, Button, Card, Textarea } from '@/components/ui';
-
+import { usePermissions } from '@/auth/access';
+import { Button, Card, Textarea } from '@/components/ui';
+import { Modal, State } from '@/components/Shared';
+import { useTranslation } from 'react-i18next';
+import { parse, stringify } from 'yaml';
+import { z } from 'zod';
 const DEFAULT_YAML = `version: tn-ccw-default-v1
 rules:
   - id: P01
@@ -17,158 +19,301 @@ rules:
     description: Official emblem / govt impersonation
 `;
 
+type Version = { version_tag: string; published_at: string; payload: Record<string, unknown> };
+const fields = [
+  'notice_no',
+  'date',
+  'issuing_officer',
+  'unit',
+  'addressee_name',
+  'addressee_role',
+  'url',
+  'final_url',
+  'domain',
+  'handle',
+  'verified_category',
+  'justification_template',
+  'justification_facts',
+  'complaint_refs',
+  'capture_timestamps',
+  'evidence_hashes',
+  'evidence_annex_ref',
+  'legal_provision',
+  'compliance_deadline',
+  'contact',
+];
+const examples: Record<string, string> = {
+  rulesets: DEFAULT_YAML,
+  notice_templates: fields.map((k) => '{{ ' + k + ' }}').join('\n'),
+  connectors: stringify({
+    connectors: [
+      { name: 'Internal CCW Intelligence DB', enabled: true, grade: 'A1' },
+      { name: 'abuse.ch URLhaus', enabled: false, grade: 'B2' },
+      { name: 'ThreatFox', enabled: false, grade: 'B2' },
+      { name: 'OpenPhish Community', enabled: false, grade: 'C3' },
+    ],
+  }),
+};
 export function ConfigConsolePage() {
   const { t } = useTranslation();
-  const { user } = useAuth();
-  const canWrite = hasPermission(user, 'config:write');
-
-  const [yamlText, setYamlText] = useState(DEFAULT_YAML);
-  const [dryRunResult, setDryRunResult] = useState<{
-    total_replayed: number;
-    upgraded_count: number;
-    downgraded_count: number;
-  } | null>(null);
-  const [templateText, setTemplateText] = useState(
-    'Notice {{ notice_no }} {{ date }} {{ issuing_officer }} {{ unit }} {{ addressee_name }} {{ addressee_role }} {{ url }} {{ final_url }} {{ domain }} {{ handle }} {{ verified_category }} {{ justification_template }} {{ justification_facts }} {{ complaint_refs }} {{ capture_timestamps }} {{ evidence_hashes }} {{ evidence_annex_ref }} {{ legal_provision }} {{ compliance_deadline }} {{ contact }}',
-  );
-  const [tplStatus, setTplStatus] = useState<string | null>(null);
-  const [connectors, setConnectors] = useState([
-    { name: 'Internal CCW Intelligence DB', enabled: true, grade: 'A1' },
-    { name: 'abuse.ch URLhaus', enabled: false, grade: 'B2' },
-    { name: 'ThreatFox', enabled: false, grade: 'B2' },
-    { name: 'OpenPhish Community', enabled: false, grade: 'C3' },
-  ]);
-
-  const runDryRun = async () => {
-    const res = await traceApi.dryRunRuleset(yamlText, user?.accessToken);
-    setDryRunResult(res);
-  };
-
-  const validateTemplate = () => {
-    const required = ['notice_no', 'evidence_hashes', 'legal_provision', 'compliance_deadline'];
-    const missing = required.filter((f) => !templateText.includes(`{{ ${f} }}`));
-    setTplStatus(missing.length === 0 ? 'All Appendix B placeholders valid.' : `Missing: ${missing.join(', ')}`);
-  };
-
+  const [kind, select] = useState('rulesets');
   return (
-    <div className="space-y-6">
+    <div className="stack">
       <div>
-        <h1 className="text-2xl font-bold text-slate-100">{t('config.title')}</h1>
-        <p className="text-sm text-slate-400">{t('config.subtitle')}</p>
+        <h1>{t('config.title')}</h1>
+        <p>{t('config.subtitle')}</p>
       </div>
-
-      {!canWrite && (
-        <div className="flex items-center gap-2 rounded border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs text-amber-200">
-          <ShieldAlert className="h-4 w-4" />
-          {t('config.accessDenied')}
+      <div className="actions">
+        {Object.entries({
+          rulesets: t('config.tabRuleset'),
+          notice_templates: t('config.tabTemplates'),
+          connectors: t('config.tabConnectors'),
+          whitelists: t('queue.filterWhitelist'),
+          psp_handles: 'PSP',
+        }).map(([k, label]) => (
+          <Button
+            key={k}
+            aria-pressed={kind === k}
+            variant={kind === k ? 'default' : 'outline'}
+            onClick={() => select(k)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+      <Editor key={kind} kind={kind} />
+    </div>
+  );
+}
+function Editor({ kind }: { kind: string }) {
+  const { t } = useTranslation(),
+    { user } = useAuth(),
+    { can } = usePermissions();
+  const url = '/v1/config/' + kind,
+    token = user!.accessToken;
+  const versions = useQuery<Version[]>({
+    queryKey: ['versions', kind],
+    enabled: !demo,
+    queryFn: async () => {
+      const data = await (await request(url, token)).json();
+      return data.published_versions ?? data.versions;
+    },
+  });
+  const [edit, setEdit] = useState<string>(),
+    [tag, setTag] = useState(''),
+    [target, setTarget] = useState<string>();
+  const template = kind === 'notice_templates',
+    rules = kind === 'rulesets';
+  const source = versions.data?.[0]?.payload;
+  const value =
+    edit ??
+    (source
+      ? String(source.yaml_content ?? source.template_text ?? stringify(source))
+      : demo
+        ? (examples[kind] ?? '')
+        : '');
+  function payload() {
+    const text = z.string().trim().min(1).max(500000).parse(value);
+    if (template) {
+      if (fields.some((f) => !text.includes('{{ ' + f + ' }}') && !text.includes('{{' + f + '}}')))
+        throw Error();
+      return { template_text: text };
+    }
+    const data = z.record(z.unknown()).parse(parse(text, { maxAliasCount: 20 }));
+    if (!Object.keys(data).length) throw Error();
+    return rules ? { yaml_content: text } : data;
+  }
+  const dry = useMutation({
+    mutationFn: async () => {
+      const body = payload();
+      if (rules) return traceApi.dryRunRuleset(value, token);
+      if (demo) return null;
+      await request(url + '/dry-run', token, 'POST', { payload: body, limit: 100 });
+      return null;
+    },
+  });
+  const write = useMutation({
+    mutationFn: async (version: string) => {
+      if (version) await request(url + '/rollback', token, 'POST', { target_version_tag: version });
+      else if (rules) await request(url + '/publish', token, 'POST', payload());
+      else
+        await request(url, token, 'PUT', {
+          payload: payload(),
+          version_tag: z.string().trim().min(1).max(64).parse(tag),
+        });
+    },
+    onSuccess: async () => {
+      dry.reset();
+      setTarget(undefined);
+      setTag('');
+      await versions.refetch();
+      setEdit(undefined);
+    },
+  });
+  const busy = dry.isPending || write.isPending || versions.isFetching;
+  const update = (v: string) => {
+    setEdit(v);
+    dry.reset();
+    write.reset();
+  };
+  return (
+    <div className="split">
+      <Card className="stack pad">
+        <div className="spread">
+          <h2>{kind}</h2>
+          <code>{versions.data?.[0]?.version_tag}</code>
         </div>
-      )}
-
-      <Tabs.Root defaultValue="ruleset">
-        <Tabs.List className="mb-4 flex flex-wrap gap-1 rounded-lg border border-trace-border bg-trace-surface p-1">
-          <Tabs.Trigger
-            value="ruleset"
-            className="rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 data-[state=active]:bg-sky-600 data-[state=active]:text-white"
-          >
-            {t('config.tabRuleset')}
-          </Tabs.Trigger>
-          <Tabs.Trigger
-            value="templates"
-            className="rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 data-[state=active]:bg-sky-600 data-[state=active]:text-white"
-          >
-            {t('config.tabTemplates')}
-          </Tabs.Trigger>
-          <Tabs.Trigger
-            value="connectors"
-            className="rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 data-[state=active]:bg-sky-600 data-[state=active]:text-white"
-          >
-            {t('config.tabConnectors')}
-          </Tabs.Trigger>
-        </Tabs.List>
-
-        <Tabs.Content value="ruleset" className="space-y-4">
-          <Card className="p-5">
-            <Textarea
-              className="min-h-[180px] trace-mono text-xs"
-              value={yamlText}
-              disabled={!canWrite}
-              onChange={(e) => setYamlText(e.target.value)}
-            />
-            <div className="mt-3 flex gap-2">
-              <Button variant="secondary" disabled={!canWrite} onClick={() => void runDryRun()}>
-                <Play className="h-3.5 w-3.5" />
-                {t('config.dryRun')}
-              </Button>
-              <Button disabled={!canWrite}>{t('config.publish')}</Button>
-            </div>
-            {dryRunResult && (
-              <div className="mt-4 grid grid-cols-3 gap-3 text-xs">
-                <div className="rounded border border-trace-border bg-trace-bg p-3">
-                  <div className="text-slate-400">{t('config.replayed')}</div>
-                  <div className="text-xl font-bold text-slate-100">
-                    {dryRunResult.total_replayed}
-                  </div>
-                </div>
-                <div className="rounded border border-trace-border bg-trace-bg p-3">
-                  <div className="text-slate-400">{t('config.upgraded')}</div>
-                  <div className="text-xl font-bold text-amber-300">
-                    +{dryRunResult.upgraded_count}
-                  </div>
-                </div>
-                <div className="rounded border border-trace-border bg-trace-bg p-3">
-                  <div className="text-slate-400">{t('config.downgraded')}</div>
-                  <div className="text-xl font-bold text-emerald-300">
-                    -{dryRunResult.downgraded_count}
-                  </div>
-                </div>
-              </div>
-            )}
-          </Card>
-        </Tabs.Content>
-
-        <Tabs.Content value="templates">
-          <Card className="space-y-3 p-5">
-            <Textarea
-              className="min-h-[150px] trace-mono text-xs"
-              value={templateText}
-              disabled={!canWrite}
-              onChange={(e) => setTemplateText(e.target.value)}
-            />
-            <Button variant="secondary" onClick={validateTemplate}>
-              {t('config.validateTemplate')}
-            </Button>
-            {tplStatus && <div className="text-xs text-sky-300">{tplStatus}</div>}
-          </Card>
-        </Tabs.Content>
-
-        <Tabs.Content value="connectors">
-          <Card className="space-y-2 p-5">
-            {connectors.map((c, idx) => (
-              <div
-                key={c.name}
-                className="flex items-center justify-between rounded border border-trace-border bg-trace-bg px-4 py-3 text-xs"
+        <Textarea
+          disabled={busy}
+          aria-label={kind}
+          rows={21}
+          className="trace-mono"
+          spellCheck={false}
+          value={value}
+          onChange={(e) => update(e.target.value)}
+        />
+        {kind === 'connectors' &&
+          (() => {
+            try {
+              const data = z
+                .object({
+                  connectors: z.array(
+                    z.object({ name: z.string(), enabled: z.boolean() }).passthrough(),
+                  ),
+                })
+                .passthrough()
+                .parse(parse(value));
+              return data.connectors.map((c) => (
+                <label key={c.name}>
+                  <input
+                    disabled={busy}
+                    type="checkbox"
+                    checked={c.enabled}
+                    onChange={() => {
+                      c.enabled = !c.enabled;
+                      update(stringify(data));
+                    }}
+                  />{' '}
+                  {c.name}
+                </label>
+              ));
+            } catch {
+              return null;
+            }
+          })()}
+        <div className="actions">
+          <Button disabled={busy || !value.trim()} onClick={() => dry.mutate()}>
+            {template ? t('config.validateTemplate') : t('config.dryRun')}
+          </Button>
+          {!demo && can('config:write') && (
+            <>
+              {!rules && (
+                <input
+                  aria-label="Version"
+                  placeholder="v1.0"
+                  maxLength={64}
+                  value={tag}
+                  onChange={(e) => setTag(e.target.value)}
+                />
+              )}
+              <Button
+                disabled={!dry.isSuccess || (!rules && !tag.trim()) || busy}
+                onClick={() => setTarget('')}
               >
-                <div>
-                  <span className="font-medium text-slate-100">{c.name}</span>
-                  <Badge className="ml-2">Admiralty {c.grade}</Badge>
-                </div>
-                <Button
-                  size="sm"
-                  variant={c.enabled ? 'success' : 'outline'}
-                  disabled={!canWrite}
-                  onClick={() =>
-                    setConnectors((prev) =>
-                      prev.map((item, i) => (i === idx ? { ...item, enabled: !item.enabled } : item)),
-                    )
-                  }
-                >
-                  {c.enabled ? 'Enabled' : 'Disabled'}
-                </Button>
+                {t('config.publish')}
+              </Button>
+            </>
+          )}
+        </div>
+        {dry.isError && <p role="alert">{t('desk.invalid')}</p>}
+        {write.isSuccess && <p role="status">{t('desk.saved')}</p>}
+      </Card>
+      <aside className="stack">
+        <Card className="pad stack">
+          <h2>{t('desk.preview')}</h2>
+          {dry.isSuccess && <span className="pill low">✓ {t('desk.check')}</span>}
+          {dry.data && (
+            <table>
+              <tbody>
+                {[dry.data.total_replayed, dry.data.upgraded_count, dry.data.downgraded_count].map(
+                  (n, i) => (
+                    <tr key={i}>
+                      <td>{t('config.' + ['replayed', 'upgraded', 'downgraded'][i])}</td>
+                      <td>
+                        <code>{n}</code>
+                      </td>
+                    </tr>
+                  ),
+                )}
+              </tbody>
+            </table>
+          )}
+          {dry.data?.deltas && (
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>{t('monitoring.before')}</th>
+                    <th>{t('monitoring.after')}</th>
+                    <th>{t('desk.notice')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dry.data.deltas.map((d) => (
+                    <tr key={d.assessment_id}>
+                      <td>
+                        <code title={d.assessment_id}>{d.assessment_id.slice(0, 8)}</code>
+                      </td>
+                      <td>
+                        <code>{d.old_percentage}%</code> {d.old_level}
+                      </td>
+                      <td>
+                        <code>{d.new_percentage}%</code> {d.new_level}
+                      </td>
+                      <td>{d.notice_blocked_changed ? t('desk.attention') : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <State loading={busy} error={versions.isError} empty={dry.isIdle} />
+        </Card>
+        {!demo && (
+          <Card className="pad stack">
+            <h2>{t('desk.versions')}</h2>
+            {versions.data?.map((v, i) => (
+              <div key={v.version_tag} className="spread">
+                <code>
+                  {v.version_tag} · {v.published_at}
+                </code>
+                {!rules && i > 0 && can('config:write') && (
+                  <Button variant="outline" disabled={busy} onClick={() => setTarget(v.version_tag)}>
+                    {t('desk.restore')}
+                  </Button>
+                )}
               </div>
             ))}
           </Card>
-        </Tabs.Content>
-      </Tabs.Root>
+        )}
+      </aside>
+      {target !== undefined && (
+        <Modal
+          title={t('desk.confirm')}
+          close={() => {
+            if (!busy) setTarget(undefined);
+          }}
+        >
+          <p>
+            {kind} · {target || dry.data?.candidate_ruleset_version || tag}
+          </p>
+          {write.isError && <p role="alert">{t('desk.requestError')}</p>}
+          <Button disabled={busy} onClick={() => write.mutate(target)}>
+            {target ? t('desk.restore') : t('config.publish')}
+          </Button>
+        </Modal>
+      )}
     </div>
   );
 }

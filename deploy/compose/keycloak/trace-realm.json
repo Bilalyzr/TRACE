@@ -40,12 +40,30 @@
   ],
   "roles": {
     "realm": [
-      { "name": "analyst", "description": "Case analyst (ingest, triage, draft)" },
-      { "name": "supervisor", "description": "Unit supervisor (verify indicators/assessments, approve notices)" },
-      { "name": "legal_reviewer", "description": "Legal officer (review & four-eyes notice approval)" },
-      { "name": "config_admin", "description": "Ruleset/config publisher (no case or evidence access)" },
-      { "name": "system_admin", "description": "Infrastructure admin (no case content access by default)" },
-      { "name": "auditor", "description": "Read-only compliance & hash-chain auditor" }
+      {
+        "name": "analyst",
+        "description": "Case analyst (ingest, triage, draft)"
+      },
+      {
+        "name": "supervisor",
+        "description": "Unit supervisor (verify indicators/assessments, approve notices)"
+      },
+      {
+        "name": "legal_reviewer",
+        "description": "Legal officer (review & four-eyes notice approval)"
+      },
+      {
+        "name": "config_admin",
+        "description": "Ruleset/config publisher (no case or evidence access)"
+      },
+      {
+        "name": "system_admin",
+        "description": "Infrastructure admin (no case content access by default)"
+      },
+      {
+        "name": "auditor",
+        "description": "Read-only compliance & hash-chain auditor"
+      }
     ]
   },
   "clients": [
@@ -53,11 +71,23 @@
       "clientId": "trace-web",
       "enabled": true,
       "publicClient": true,
-      "redirectUris": ["http://localhost:3000/*", "http://localhost:18080/*"],
-      "webOrigins": ["http://localhost:3000", "http://localhost:18080"],
+      "redirectUris": [
+        "http://localhost:3000/*",
+        "http://localhost:18080/*"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://localhost:18080"
+      ],
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "protocolMappers": [
+        {
+          "name": "api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {"included.client.audience": "trace-api", "access.token.claim": "true"}
+        },
         {
           "name": "unit-mapper",
           "protocol": "openid-connect",
@@ -90,6 +120,31 @@
       "clientId": "trace-api",
       "enabled": true,
       "bearerOnly": true
+    }
+  ],
+  "browserFlow": "trace-mfa",
+  "authenticationFlows": [
+    {
+      "alias": "trace-mfa",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-username-password-form",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false
+        }
+      ]
     }
   ]
 }

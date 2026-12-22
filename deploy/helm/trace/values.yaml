@@ -1,0 +1,30 @@
+global:
+  district: false
+  registry: registry.trace.lan/trace
+  tag: "0.10.0"
+  host: trace.state.lan
+  rgw: https://rgw.storage.lan
+  bucket: trace-evidence
+  storageClass: ceph-block
+  core: trace-core
+  enclave: trace-enclave
+  gpu: true
+  quarantineClass: ceph-filesystem
+  rgwCIDR: 10.90.0.10/32
+  model: Qwen3-32B
+  nodes: 3
+  offsiteCIDR: 10.91.0.10/32
+  apiServerCIDR: 10.90.0.1/32
+  pgImage: registry.trace.lan/trace/pgo-pg16-vector:0.10.0
+  backupBucket: trace-wal
+  temporal: temporal-frontend.trace-core.svc:7233
+  oidc: https://identity.state.lan/realms/trace
+  retentionDays: 365
+  ingressClass: traefik
+  bundled:
+    nats: false
+    valkey: false
+    openbao: false
+    prometheus: false
+    loki: false
+    tempo: false

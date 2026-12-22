@@ -14,11 +14,11 @@ export default defineConfig({
     port: 3000,
     proxy: {
       '/v1': {
-        target: 'http://localhost:8000',
+        target: process.env.TRACE_TEST_API || 'http://localhost:8000',
         changeOrigin: true,
       },
       '/healthz': {
-        target: 'http://localhost:8000',
+        target: process.env.TRACE_TEST_API || 'http://localhost:8000',
         changeOrigin: true,
       },
     },

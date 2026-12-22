@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from typing import Any
 from uuid import uuid4
@@ -21,10 +20,7 @@ from trace_api.routes.mentions import get_attribution_agent
 
 from trace_agents import AgentRuntime, ExtractionAttributionAgent, LLMResponse, TraceLogger
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TRACE_RUN_INTEGRATION_TESTS") != "1",
-    reason="Requires live Core Zone Postgres + OPA + Valkey (TRACE_RUN_INTEGRATION_TESTS=1)",
-)
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 class _StaticJWKSCache(JWKSCache):

@@ -1,0 +1,228 @@
+{
+  "terraform": {
+    "required_providers": {
+      "aws": {
+        "source": "hashicorp/aws",
+        "version": "~> 5.90"
+      }
+    }
+  },
+  "variable": {
+    "name": {
+      "type": "string"
+    },
+    "azs": {
+      "type": "list(string)"
+    }
+  },
+  "resource": {
+    "aws_vpc": {
+      "trace": {
+        "cidr_block": "10.90.0.0/16",
+        "enable_dns_hostnames": true,
+        "tags": {
+          "Name": "${var.name}"
+        }
+      }
+    },
+    "aws_subnet": {
+      "core": {
+        "vpc_id": "${aws_vpc.trace.id}",
+        "availability_zone": "${var.azs[count.index]}",
+        "cidr_block": "${cidrsubnet(aws_vpc.trace.cidr_block, 4, 1 + count.index * 3)}",
+        "map_public_ip_on_launch": false,
+        "tags": {
+          "Name": "${var.name}-core-${var.azs[count.index]}"
+        },
+        "count": "${length(var.azs)}"
+      },
+      "dmz": {
+        "vpc_id": "${aws_vpc.trace.id}",
+        "availability_zone": "${var.azs[count.index]}",
+        "cidr_block": "${cidrsubnet(aws_vpc.trace.cidr_block, 4, 2 + count.index * 3)}",
+        "map_public_ip_on_launch": false,
+        "tags": {
+          "Name": "${var.name}-dmz-${var.azs[count.index]}"
+        },
+        "count": "${length(var.azs)}"
+      },
+      "edge": {
+        "vpc_id": "${aws_vpc.trace.id}",
+        "availability_zone": "${var.azs[count.index]}",
+        "cidr_block": "${cidrsubnet(aws_vpc.trace.cidr_block, 4, 3 + count.index * 3)}",
+        "map_public_ip_on_launch": false,
+        "tags": {
+          "Name": "${var.name}-edge-${var.azs[count.index]}"
+        },
+        "count": "${length(var.azs)}"
+      }
+    },
+    "aws_internet_gateway": {
+      "edge": {
+        "vpc_id": "${aws_vpc.trace.id}"
+      }
+    },
+    "aws_route_table": {
+      "edge": {
+        "vpc_id": "${aws_vpc.trace.id}"
+      },
+      "private": {
+        "vpc_id": "${aws_vpc.trace.id}"
+      }
+    },
+    "aws_route": {
+      "internet": {
+        "route_table_id": "${aws_route_table.edge.id}",
+        "gateway_id": "${aws_internet_gateway.edge.id}",
+        "destination_cidr_block": "0.0.0.0/0"
+      }
+    },
+    "aws_route_table_association": {
+      "core": {
+        "subnet_id": "${aws_subnet.core[count.index].id}",
+        "route_table_id": "${aws_route_table.private.id}",
+        "count": "${length(var.azs)}"
+      },
+      "dmz": {
+        "subnet_id": "${aws_subnet.dmz[count.index].id}",
+        "route_table_id": "${aws_route_table.private.id}",
+        "count": "${length(var.azs)}"
+      },
+      "edge": {
+        "subnet_id": "${aws_subnet.edge[count.index].id}",
+        "route_table_id": "${aws_route_table.edge.id}",
+        "count": "${length(var.azs)}"
+      }
+    },
+    "aws_security_group": {
+      "core": {
+        "name": "${var.name}-core",
+        "vpc_id": "${aws_vpc.trace.id}"
+      },
+      "gpu": {
+        "name": "${var.name}-gpu",
+        "vpc_id": "${aws_vpc.trace.id}"
+      },
+      "bridge": {
+        "name": "${var.name}-bridge",
+        "vpc_id": "${aws_vpc.trace.id}"
+      },
+      "enclave": {
+        "name": "${var.name}-enclave",
+        "vpc_id": "${aws_vpc.trace.id}"
+      },
+      "proxy": {
+        "name": "${var.name}-proxy",
+        "vpc_id": "${aws_vpc.trace.id}"
+      }
+    },
+    "aws_vpc_security_group_ingress_rule": {
+      "nats": {
+        "ip_protocol": "tcp",
+        "from_port": 4222,
+        "to_port": 4222,
+        "security_group_id": "${aws_security_group.bridge.id}",
+        "referenced_security_group_id": "${aws_security_group.enclave.id}"
+      },
+      "guard": {
+        "ip_protocol": "tcp",
+        "from_port": 8888,
+        "to_port": 8888,
+        "security_group_id": "${aws_security_group.proxy.id}",
+        "referenced_security_group_id": "${aws_security_group.enclave.id}"
+      },
+      "gpu": {
+        "ip_protocol": "tcp",
+        "from_port": 8000,
+        "to_port": 8000,
+        "security_group_id": "${aws_security_group.gpu.id}",
+        "referenced_security_group_id": "${aws_security_group.core.id}"
+      },
+      "tei": {
+        "ip_protocol": "tcp",
+        "from_port": 8082,
+        "to_port": 8082,
+        "security_group_id": "${aws_security_group.gpu.id}",
+        "referenced_security_group_id": "${aws_security_group.core.id}"
+      },
+      "bus": {
+        "ip_protocol": "tcp",
+        "from_port": 4222,
+        "to_port": 4222,
+        "security_group_id": "${aws_security_group.bridge.id}",
+        "referenced_security_group_id": "${aws_security_group.core.id}"
+      }
+    },
+    "aws_vpc_security_group_egress_rule": {
+      "nats": {
+        "ip_protocol": "tcp",
+        "from_port": 4222,
+        "to_port": 4222,
+        "security_group_id": "${aws_security_group.enclave.id}",
+        "referenced_security_group_id": "${aws_security_group.bridge.id}"
+      },
+      "guard": {
+        "ip_protocol": "tcp",
+        "from_port": 8888,
+        "to_port": 8888,
+        "security_group_id": "${aws_security_group.enclave.id}",
+        "referenced_security_group_id": "${aws_security_group.proxy.id}"
+      },
+      "gpu": {
+        "ip_protocol": "tcp",
+        "from_port": 8000,
+        "to_port": 8000,
+        "security_group_id": "${aws_security_group.core.id}",
+        "referenced_security_group_id": "${aws_security_group.gpu.id}"
+      },
+      "tei": {
+        "ip_protocol": "tcp",
+        "from_port": 8082,
+        "to_port": 8082,
+        "security_group_id": "${aws_security_group.core.id}",
+        "referenced_security_group_id": "${aws_security_group.gpu.id}"
+      },
+      "bus": {
+        "ip_protocol": "tcp",
+        "from_port": 4222,
+        "to_port": 4222,
+        "security_group_id": "${aws_security_group.core.id}",
+        "referenced_security_group_id": "${aws_security_group.bridge.id}"
+      },
+      "public80": {
+        "security_group_id": "${aws_security_group.proxy.id}",
+        "cidr_ipv4": "0.0.0.0/0",
+        "ip_protocol": "tcp",
+        "from_port": 80,
+        "to_port": 80
+      },
+      "public443": {
+        "security_group_id": "${aws_security_group.proxy.id}",
+        "cidr_ipv4": "0.0.0.0/0",
+        "ip_protocol": "tcp",
+        "from_port": 443,
+        "to_port": 443
+      }
+    }
+  },
+  "output": {
+    "core": {
+      "value": "${aws_subnet.core[*].id}"
+    },
+    "dmz": {
+      "value": "${aws_subnet.dmz[*].id}"
+    },
+    "edge": {
+      "value": "${aws_subnet.edge[*].id}"
+    },
+    "groups": {
+      "value": {
+        "core": "${aws_security_group.core.id}",
+        "gpu": "${aws_security_group.gpu.id}",
+        "bridge": "${aws_security_group.bridge.id}",
+        "enclave": "${aws_security_group.enclave.id}",
+        "proxy": "${aws_security_group.proxy.id}"
+      }
+    }
+  }
+}

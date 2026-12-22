@@ -1,11 +1,26 @@
 models:
-  - id: qwen3-8b-instruct-gguf
-    name: Qwen3-8B-Instruct
-    version: "3.0.0-q4km"
-    quantization: Q4_K_M
-    runtime: llama-server
-    license: Apache-2.0
-    weights_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  # Pending entries deliberately block release until independently reviewed.
+  - id: Qwen3-14B
+    name: Qwen/Qwen3-14B
+    version: pending
+    runtime: vllm
+    weights_sha256: null
+    task_assignment: [extraction_attribution, fraud_triage, summary_synthesis]
+    purpose: District inference
+
+  - id: Qwen2.5-VL-7B-Instruct
+    name: Qwen/Qwen2.5-VL-7B-Instruct
+    version: pending
+    runtime: vllm
+    weights_sha256: null
+    task_assignment: [vision]
+    purpose: Visual evidence processing
+
+  - id: Qwen3-32B
+    name: Qwen/Qwen3-32B
+    version: pending
+    runtime: vllm
+    weights_sha256: null
     task_assignment:
       - extraction_attribution
       - fraud_triage

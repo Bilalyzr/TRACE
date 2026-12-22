@@ -1,0 +1,33 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: trace-district, namespace: argocd}
+spec:
+  project: trace
+  source:
+    repoURL: https://git.trace.lan/ops/trace.git
+    targetRevision: v0.10.0
+    path: deploy/helm/trace
+    helm:
+      releaseName: trace
+      valueFiles: [values.yaml, district.yaml]
+  destination: {name: trace-district, namespace: trace-core}
+  syncPolicy:
+    syncOptions: [ServerSideApply=true, PruneLast=true]
+    automated: {selfHeal: true, prune: false}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: trace-state, namespace: argocd}
+spec:
+  project: trace
+  source:
+    repoURL: https://git.trace.lan/ops/trace.git
+    targetRevision: v0.10.0
+    path: deploy/helm/trace
+    helm:
+      releaseName: trace
+      valueFiles: [values.yaml]
+  destination: {name: trace-state, namespace: trace-core}
+  syncPolicy:
+    syncOptions: [ServerSideApply=true, PruneLast=true]
+    automated: {selfHeal: true, prune: false}

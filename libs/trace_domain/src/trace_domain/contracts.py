@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator
 
 from trace_domain.enums import FailureCode
 
@@ -22,8 +23,16 @@ class CollectRequest(BaseModel):
 
     job_id: UUID = Field(default_factory=uuid4)
     url: AnyHttpUrl
-    egress_profile: str = Field(default="in-mobile", min_length=1, max_length=32)
-    nav_budget: int = Field(default=8, ge=1, le=8)
+    egress_profile: Literal["in-mobile", "desktop", "enclave-default"] = "in-mobile"
+
+    @field_validator("url")
+    @classmethod
+    def reject_private_fields(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if value.username or value.password or value.fragment or value.query:
+            raise ValueError("URL credentials, fragments and query data are forbidden")
+        return value
+
+    nav_budget: int = Field(strict=True, default=8, ge=1, le=8)
 
 
 class CollectResult(BaseModel):
@@ -37,6 +46,7 @@ class CollectResult(BaseModel):
     http_status: int | None = None
     failure_code: FailureCode | None = None
     final_url: str | None = None
+    manifest_uri: str | None = Field(default=None, max_length=1024)
     manifest_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     artefacts: list[dict[str, Any]] = Field(default_factory=list)
     page_flags: dict[str, Any] = Field(default_factory=dict)
@@ -56,8 +66,23 @@ class EnrichRequest(BaseModel):
 
     job_id: UUID = Field(default_factory=uuid4)
     domain: str = Field(min_length=1, max_length=253)
-    egress_profile: str = Field(default="enclave-default", min_length=1, max_length=32)
-    nav_budget: int = Field(default=1, ge=1, le=8)
+    egress_profile: Literal["in-mobile", "desktop", "enclave-default"] = "enclave-default"
+
+    @field_validator("domain")
+    @classmethod
+    def domain_only(cls, value: str) -> str:
+        labels = value.lower().split(".")
+        if (
+            len(labels) < 2
+            or not labels[-1].isalpha()
+            or not all(
+                re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels
+            )
+        ):
+            raise ValueError("Expected a DNS hostname")
+        return value.lower()
+
+    nav_budget: int = Field(strict=True, default=1, ge=1, le=8)
 
 
 class EnrichResult(BaseModel):

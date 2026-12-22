@@ -213,6 +213,28 @@ def prepare_ingest_batch(
             extraction = extract_indicators(
                 f"{narrative}\n{suspect_details}", include_tanglish=False
             )
+            # Only explicitly attributed suspect identifiers can enter the registry.
+            candidates = extract_indicators(suspect_details, include_tanglish=False)
+            known = {
+                i.canonical_value
+                for value in victim_pii.values()
+                for i in extract_indicators(value, include_tanglish=False).indicators
+            }
+            suspect = {i.canonical_value for i in candidates.indicators}
+            redacted = extraction.normalized_text
+            private = set()
+            for item in extraction.indicators:
+                value = item.canonical_value
+                if value in known or value not in suspect:
+                    private.add(value)
+            for item in sorted(extraction.indicators, key=lambda i: -len(i.raw_value)):
+                if item.canonical_value in private:
+                    redacted = redacted.replace(item.raw_value, "[REDACTED]")
+            for value in victim_pii.values():
+                redacted = redacted.replace(value, "[REDACTED]")
+            if private:
+                victim_pii["restricted_identifiers"] = json.dumps(sorted(private))
+                victim_pii_payload = json.dumps(victim_pii, sort_keys=True)
             valid_rows.append(
                 ParsedComplaintRow(
                     ncrp_id=ncrp_id,
@@ -220,7 +242,7 @@ def prepare_ingest_batch(
                     file_sha256=stored.sha256,
                     source_sheet=sheet_name,
                     source_row_number=row_idx,
-                    narrative=extraction.normalized_text,
+                    narrative=redacted,
                     suspect_details=suspect_details,
                     language=extraction.language,
                     category=category,
@@ -229,7 +251,9 @@ def prepare_ingest_batch(
                     loss_amount=loss_amount,
                     reported_at=reported_at,
                     victim_pii_payload=victim_pii_payload,
-                    extracted_indicators=extraction.indicators,
+                    extracted_indicators=tuple(
+                        i for i in extraction.indicators if i.canonical_value not in private
+                    ),
                 )
             )
 

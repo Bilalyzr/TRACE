@@ -1,0 +1,59 @@
+services:
+  api:
+    replicas: 3
+    port: 8000
+    evidence: true
+    secret: trace-api
+    env: &core
+      TRACE_TEMPORAL_ADDR: '{{ .Values.global.temporal }}'
+      TRACE_OIDC_ISSUER: '{{ .Values.global.oidc }}'
+      TRACE_OIDC_VERIFY_AUDIENCE: "true"
+      TRACE_OIDC_JWKS_URL: http://keycloak:8080/realms/trace/protocol/openid-connect/certs
+      TRACE_LLM_BACKEND: vllm
+      TRACE_LLM_BASE_URL: http://qwen:8000
+      TRACE_OPA_URL: http://opa:8181/v1/data/trace/authz
+      TRACE_OPA_AGENT_TOOLS_URL: http://opa:8181/v1/data/trace/agents/allow_tool
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel:4317
+  worker-core:
+    replicas: 3
+    evidence: true
+    secret: trace-worker
+    command: [python, -m, trace_worker_core.workflows.worker]
+    env: *core
+  opa:
+    image: openpolicyagent/opa:1.0.0
+    args: [run, --server, "--addr=:8181", /policies]
+    config: trace-policies
+    path: /policies
+    replicas: 3
+    port: 8181
+  nats:
+    image: nats:2.10.26-alpine
+    secret: trace-nats
+    args: [-c, /etc/trace/nats-server.conf]
+    config: trace-nats
+    path: /etc/trace
+    disk: /data
+    port: 4222
+  valkey:
+    image: valkey/valkey:8.0.2-alpine
+    secret: trace-valkey
+    args: [valkey-server, --appendonly, "yes", --requirepass, "$(VALKEY_PASSWORD)"]
+    port: 6379
+    disk: /data
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1.4
+    args: [start, --import-realm]
+    replicas: 2
+    secret: trace-keycloak
+    env: {KC_DB: postgres, KC_HTTP_ENABLED: "true", KC_PROXY_HEADERS: xforwarded, KC_CACHE_STACK: jdbc-ping}
+    config: trace-realm
+    path: /opt/keycloak/data/import
+    port: 8080
+  openbao:
+    image: quay.io/openbao/openbao:2.1.0
+    args: [server, -config=/etc/bao/bao.hcl]
+    mount: /etc/bao
+    settings: trace-bao
+    disk: /bao/data
+    port: 8200

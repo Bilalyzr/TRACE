@@ -19,3 +19,9 @@ export function maskPii(value: string, canViewFull: boolean): string {
   if (value.length <= 4) return '****';
   return `${'*'.repeat(Math.max(0, value.length - 4))}${value.slice(-4)}`;
 }
+
+export function defang(value: string) {
+  return value
+    .replace(/https?:\/\//gi, (s) => (s.length === 8 ? 'hxxps://' : 'hxxp://'))
+    .replace(/(?<!\[)\.(?!\])/g, '[.]');
+}

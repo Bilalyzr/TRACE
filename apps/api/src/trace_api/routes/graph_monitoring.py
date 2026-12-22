@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import os
-from typing import Annotated, Any
+import json
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+from trace_worker_core.dispatch import enqueue
 from trace_worker_core.monitoring import export_alerts_csv, export_alerts_xlsx
-from trace_worker_core.workflows import TASK_QUEUE, IndicatorWorkflow, IndicatorWorkflowInput
 
 from trace_api.audit import AuditService
 from trace_api.auth import OPAClient, get_current_user, get_opa_client, require_policy
@@ -55,7 +56,43 @@ async def get_indicator_graph(
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
-    all_edges = (await session.execute(select(Edge).limit(2000))).scalars().all()
+    if (user.unit, user.district) not in {(center.unit, center.district), ("hq", "statewide")}:
+        raise HTTPException(403, "Outside scope")
+    src, dst = aliased(Indicator), aliased(Indicator)
+    scope = (center.unit, center.district)
+    scoped = (
+        select(Edge)
+        .join(src, Edge.src_indicator_id == src.id)
+        .join(dst, Edge.dst_indicator_id == dst.id)
+        .where(
+            src.unit == scope[0],
+            src.district == scope[1],
+            dst.unit == scope[0],
+            dst.district == scope[1],
+        )
+    )
+    all_edges_by_id: dict[UUID, Edge] = {}
+    relevant_ids = {center.id}
+    frontier = {center.id}
+    for _ in range(depth):
+        if not frontier:
+            break
+        edges = (
+            await session.scalars(
+                scoped.where(
+                    Edge.src_indicator_id.in_(frontier) | Edge.dst_indicator_id.in_(frontier)
+                )
+                .order_by(Edge.id)
+                .limit(2000)
+            )
+        ).all()
+        neighbours: set[UUID] = set()
+        for edge in edges:
+            all_edges_by_id[edge.id] = edge
+            neighbours.update((edge.src_indicator_id, edge.dst_indicator_id))
+        frontier = neighbours - relevant_ids
+        relevant_ids.update(neighbours)
+    all_edges = list(all_edges_by_id.values())
     edge_dicts = [
         {
             "id": str(e.id),
@@ -68,17 +105,6 @@ async def get_indicator_graph(
         }
         for e in all_edges
     ]
-
-    relevant_ids: set[UUID] = {center.id}
-    for e in all_edges:
-        if e.src_indicator_id == center.id or e.dst_indicator_id == center.id:
-            relevant_ids.add(e.src_indicator_id)
-            relevant_ids.add(e.dst_indicator_id)
-    if depth > 1:
-        for e in all_edges:
-            if e.src_indicator_id in relevant_ids or e.dst_indicator_id in relevant_ids:
-                relevant_ids.add(e.src_indicator_id)
-                relevant_ids.add(e.dst_indicator_id)
 
     node_rows = (
         (await session.execute(select(Indicator).where(Indicator.id.in_(list(relevant_ids)))))
@@ -100,7 +126,7 @@ async def get_indicator_graph(
         cl = (
             await session.execute(select(Cluster).where(Cluster.id == center.cluster_id))
         ).scalar_one_or_none()
-        if cl is not None:
+        if cl is not None and (cl.unit, cl.district) == scope:
             cluster_summary = {
                 "cluster_id": str(cl.id),
                 "label": cl.label,
@@ -110,13 +136,141 @@ async def get_indicator_graph(
                 "summary": cl.summary,
             }
 
-    return build_cytoscape_neighborhood(
+    result = build_cytoscape_neighborhood(
         center_id=str(center.id),
         nodes_meta=nodes_meta,
         edges=edge_dicts,
         cluster_summary=cluster_summary,
         depth=depth,
     )
+
+    reviews = {}
+    if all_edges:
+        rows = await session.execute(
+            text("""SELECT version,decision,reviewer,rationale,decided_at
+            FROM graph_review WHERE version=ANY(:versions)"""),
+            {"versions": [e.review_version for e in all_edges]},
+        )
+        reviews = {r.version: dict(r._mapping) for r in rows}
+    visible_ids = {e["data"]["id"] for e in result["elements"]["edges"]}
+    hypotheses = []
+    rejected = set()
+    for edge in all_edges:
+        if str(edge.id) not in visible_ids or edge.strength not in ("weak", "similarity"):
+            continue
+        decision = reviews.get(edge.review_version, {})
+        if decision.get("decision") == "rejected":
+            rejected.add(str(edge.id))
+        hypotheses.append(
+            {
+                "id": str(edge.id),
+                "version": str(edge.review_version),
+                "src": nodes_meta[str(edge.src_indicator_id)]["canonical_value"],
+                "dst": nodes_meta[str(edge.dst_indicator_id)]["canonical_value"],
+                "reason": edge.edge_type,
+                "confidence": edge.weight,
+                "evidence_ref": edge.evidence_ref,
+                "evidence_ids": [
+                    *edge.evidence_ref.get("src_evidence_ids", []),
+                    *edge.evidence_ref.get("dst_evidence_ids", []),
+                ],
+                "status": decision.get("decision", "pending"),
+                "reviewer": decision.get("reviewer"),
+                "rationale": decision.get("rationale"),
+                "decided_at": decision.get("decided_at"),
+            }
+        )
+    result["elements"]["edges"] = [
+        e for e in result["elements"]["edges"] if e["data"]["id"] not in rejected
+    ]
+    result["stats"]["edge_count"] = len(result["elements"]["edges"])
+    suppression = (
+        (
+            await session.execute(
+                text("""SELECT suppressed_cdn_ip_edges,evaluated_at
+        FROM graph_suppression WHERE unit=:unit AND district=:district"""),
+                {"unit": scope[0], "district": scope[1]},
+            )
+        )
+        .mappings()
+        .first()
+    )
+    return {
+        **result,
+        "hypotheses": hypotheses,
+        "suppression": dict(suppression) if suppression else None,
+    }
+
+
+class GraphDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    version: UUID
+    decision: Literal["approved", "rejected"]
+    rationale: str = Field(min_length=5, max_length=1000)
+
+
+@router.post("/graph/hypotheses/{edge_id}/decision")
+async def decide_graph_hypothesis(
+    edge_id: UUID,
+    payload: GraphDecision,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, object]:
+    edge = await session.get(Edge, edge_id)
+    if not edge:
+        raise HTTPException(404, "Hypothesis unavailable")
+    src = await session.get(Indicator, edge.src_indicator_id)
+    dst = await session.get(Indicator, edge.dst_indicator_id)
+    if not src or not dst or (src.unit, src.district) != (dst.unit, dst.district):
+        raise HTTPException(404, "Hypothesis unavailable")
+    scope = (src.unit, src.district)
+    if (user.unit, user.district) not in {scope, ("hq", "statewide")}:
+        raise HTTPException(404, "Hypothesis unavailable")
+    if not await opa.check_allow(
+        action="graph:review", user=user, resource={"unit": scope[0], "district": scope[1]}
+    ):
+        raise HTTPException(403, "Graph review denied")
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:scope,0))"),
+        {"scope": f"{scope[0]}/{scope[1]}"},
+    )
+    edge = await session.get(Edge, edge_id, with_for_update=True, populate_existing=True)
+    if (
+        not edge
+        or edge.review_version != payload.version
+        or edge.strength not in ("weak", "similarity")
+    ):
+        raise HTTPException(409, "Hypothesis changed")
+    row = await session.execute(
+        text("""INSERT INTO graph_review
+        (version,edge_id,unit,district,reviewer,decision,rationale,evidence_ref)
+        VALUES (:version,:id,:unit,:district,:reviewer,:decision,:rationale,
+          CAST(:evidence AS jsonb))
+        ON CONFLICT (version) DO NOTHING RETURNING version"""),
+        {
+            "version": payload.version,
+            "id": edge_id,
+            "unit": scope[0],
+            "district": scope[1],
+            "reviewer": user.user_id,
+            "decision": payload.decision,
+            "rationale": payload.rationale,
+            "evidence": json.dumps(edge.evidence_ref),
+        },
+    )
+    if not row.scalar_one_or_none():
+        raise HTTPException(409, "Hypothesis already reviewed")
+    await session.commit()
+    async with get_audit_sessionmaker()() as audit:
+        await AuditService.append_event(
+            audit,
+            actor=user.user_id,
+            action="graph:review",
+            object_ref=f"edge:{edge_id}",
+            details={"version": str(payload.version), "decision": payload.decision},
+        )
+    return {"id": str(edge_id), "version": str(payload.version), "status": payload.decision}
 
 
 @router.post("/indicators/lookup", status_code=status.HTTP_202_ACCEPTED)
@@ -143,33 +297,19 @@ async def adhoc_indicator_lookup(
         set_={"last_seen_at": func.now()},
     ).returning(Indicator.id)
     ind_id = (await session.execute(stmt)).scalar_one()
+    ind = await session.get(Indicator, ind_id)
+    if not ind or (ind.unit, ind.district) != (user.unit, user.district) or ind.is_whitelisted:
+        raise HTTPException(403, "Lookup outside authorized scope")
+    if ind.indicator_type not in ("url", "domain") or payload.egress_profile not in (
+        "in-mobile",
+        "desktop",
+        "enclave-default",
+    ):
+        raise HTTPException(422, "Unsupported collection target or profile")
+    oid = await enqueue(session, ind_id, "manual", payload.egress_profile)
     await session.commit()
-
-    wf_id = f"manual-lookup-{ind_id}"
+    wf_id = f"indicator-{oid}"
     dispatched = False
-    temporal_addr = os.environ.get("TRACE_TEMPORAL_ADDR", "temporal:7233")
-    if os.environ.get("TRACE_ENABLE_TEMPORAL_DISPATCH", "0") == "1":
-        try:
-            from temporalio.client import Client
-
-            client = await Client.connect(temporal_addr)
-            await client.start_workflow(
-                IndicatorWorkflow.run,
-                IndicatorWorkflowInput(
-                    indicator_id=str(ind_id),
-                    url_or_value=canonical,
-                    indicator_type=payload.indicator_type.value,
-                    provenance="manual",
-                    egress_profile=payload.egress_profile,
-                    unit=user.unit,
-                    district=user.district,
-                ),
-                id=wf_id,
-                task_queue=TASK_QUEUE,
-            )
-            dispatched = True
-        except Exception:
-            dispatched = False
 
     async with get_audit_sessionmaker()() as audit_sess:
         await AuditService.append_event(
@@ -188,6 +328,8 @@ async def adhoc_indicator_lookup(
         "canonical_value": canonical,
         "provenance": "manual",
         "workflow_id": wf_id,
+        "job_id": str(oid),
+        "status": "queued",
         "temporal_dispatched": dispatched,
     }
 

@@ -296,6 +296,7 @@ def analyze_payment(
         "payment_link_suspicious": suspicious_links,
         "payment_id_count": payment_id_count,
         "qr_decoded": bool(upi_qrs),
+        "ocr_detected": bool(ocr_res.raw_text.strip()),
         "beneficiary_name": primary_beneficiary or None,
         "payee_known": bool(primary_beneficiary or vpa_list),
         "anonymous_transfer": anonymous_transfer,

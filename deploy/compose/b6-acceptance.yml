@@ -1,0 +1,42 @@
+# The site supplies two separate internal networks terminating at its TLS RGW proxies.
+# Never join these networks to each other. Pre-stage CA trust in the signed images.
+x-evidence: &evidence
+  TRACE_EVIDENCE_BACKEND: rgw
+  TRACE_RGW_BUCKET: ${TRACE_RGW_BUCKET:?dedicated acceptance bucket required}
+  TRACE_RETENTION_DAYS: ${TRACE_RETENTION_DAYS:?approved retention required}
+
+services:
+  api:
+    environment:
+      <<: *evidence
+      TRACE_RGW_ENDPOINT: ${CORE_RGW_ENDPOINT:?}
+      AWS_ACCESS_KEY_ID: ${API_STORAGE_ACCESS_KEY:?}
+      AWS_SECRET_ACCESS_KEY: ${API_STORAGE_SECRET_KEY:?}
+      TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX: ${TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX:?}
+    networks: [core-storage]
+  worker-core:
+    environment:
+      <<: *evidence
+      TRACE_RGW_ENDPOINT: ${CORE_RGW_ENDPOINT:?}
+      AWS_ACCESS_KEY_ID: ${WORKER_STORAGE_ACCESS_KEY:?}
+      AWS_SECRET_ACCESS_KEY: ${WORKER_STORAGE_SECRET_KEY:?}
+      TRACE_CORE_ED25519_PRIVATE_KEY_HEX: ${TRACE_CORE_ED25519_PRIVATE_KEY_HEX:?}
+      TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX: ${TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX:?}
+    networks: [core-storage]
+  worker-enclave:
+    environment:
+      <<: *evidence
+      TRACE_RGW_ENDPOINT: ${ENCLAVE_RGW_ENDPOINT:?}
+      AWS_ACCESS_KEY_ID: ${ENCLAVE_STORAGE_ACCESS_KEY:?}
+      AWS_SECRET_ACCESS_KEY: ${ENCLAVE_STORAGE_SECRET_KEY:?}
+      TRACE_ENCLAVE_ED25519_PRIVATE_KEY_HEX: ${TRACE_ENCLAVE_ED25519_PRIVATE_KEY_HEX:?}
+      TRACE_CORE_TRUSTED_PUBLIC_KEYS_HEX: ${TRACE_CORE_TRUSTED_PUBLIC_KEYS_HEX:?}
+    networks: [enclave-storage]
+
+networks:
+  core-storage:
+    external: true
+    name: trace-acceptance-core-storage
+  enclave-storage:
+    external: true
+    name: trace-acceptance-enclave-storage

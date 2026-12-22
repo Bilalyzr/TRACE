@@ -243,6 +243,21 @@ async def explain_assessment(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
     rat = dict(row.rationale or {})
+    capture_id = rat.get("capture_id")
+    if capture_id:
+        # Durable assessment capture is the collection-level citation for triggered flags.
+        for group in ("payment", "overall"):
+            value = rat.get(group)
+            if isinstance(value, dict):
+                rat[group] = {
+                    **value,
+                    "flags": [
+                        {**flag, "evidence_id": flag.get("evidence_id") or capture_id}
+                        if flag.get("triggered")
+                        else flag
+                        for flag in value.get("flags", [])
+                    ],
+                }
     return {
         "assessment_id": str(row.id),
         "indicator_id": str(row.indicator_id),

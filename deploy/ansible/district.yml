@@ -1,0 +1,166 @@
+---
+- name: Harden TRACE district nodes
+  hosts: district
+  become: true
+  serial: 1
+  vars:
+    trace_packages:
+      - chrony
+      - cryptsetup
+      - docker.io
+      - openssl
+      - xfsprogs
+  pre_tasks:
+    - name: Require reviewed node inputs
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.os_family == 'Debian'
+          - ansible_facts.architecture == 'x86_64'
+          - trace_ntp is match('^[a-zA-Z0-9.-]+$')
+          - trace_device_serial | length > 0
+          - trace_device is match('^/dev/disk/by-id/[^/]+$')
+          - trace_runsc_sha256 is match('^[0-9a-f]{64}$')
+          - trace_probe_image is match('^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$')
+          - trace_luks_secret | length >= 32
+          - trace_hostname is match('^[a-zA-Z0-9.-]+$')
+      no_log: true
+    - name: Check staged runtime before changing the host
+      ansible.builtin.stat:
+        path: "{{ trace_assets }}/runsc"
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      become: false
+      register: trace_source
+    - name: Require approved source bytes
+      ansible.builtin.assert:
+        that: trace_source.stat.checksum == trace_runsc_sha256
+    - name: Install host dependencies from the approved apt mirror
+      ansible.builtin.apt:
+        name: "{{ trace_packages }}"
+        state: present
+    - name: Inspect block topology without writing
+      ansible.builtin.command:
+        argv: [lsblk, --json, -o, "NAME,TYPE,FSTYPE,MOUNTPOINTS,SERIAL", "{{ trace_device }}"]
+      register: trace_disk
+      changed_when: false
+      check_mode: false
+    - name: Reject partitions and nonempty or mounted filesystems
+      ansible.builtin.assert:
+        that:
+          - target.type == 'disk'
+          - target.serial == trace_device_serial
+          - target.fstype == 'crypto_LUKS' or
+            (not target.fstype and not target.children | default([]) and
+            not target.mountpoints | select | list and trace_authorize_blank_disk | default(false) | bool)
+      vars:
+        target: "{{ (trace_disk.stdout | from_json).blockdevices[0] }}"
+  tasks:
+    - name: Open dedicated encrypted volume
+      community.crypto.luks_device:
+        device: "{{ trace_device }}"
+        name: trace_data
+        type: luks2
+        state: opened
+        passphrase: "{{ trace_luks_secret }}"
+      no_log: true
+    - name: Initialize only a blank mapped device
+      community.general.filesystem:
+        dev: /dev/mapper/trace_data
+        fstype: xfs
+        force: false
+    - name: Mount case data with execution disabled
+      ansible.posix.mount:
+        path: /var/lib/trace
+        src: /dev/mapper/trace_data
+        fstype: xfs
+        opts: nodev,nosuid,noexec,noauto
+        state: mounted
+    - name: Install preapproved gVisor runtime
+      ansible.builtin.copy:
+        src: "{{ trace_assets }}/runsc"
+        dest: /usr/local/bin/runsc.pending
+        owner: root
+        mode: "0644"
+    - name: Verify installed runtime
+      ansible.builtin.stat:
+        path: /usr/local/bin/runsc.pending
+        checksum_algorithm: sha256
+      register: trace_runtime
+    - name: Require gVisor release hash
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that: trace_runtime.stat.checksum == trace_runsc_sha256
+    - name: Enable verified runtime
+      when: not ansible_check_mode
+      ansible.builtin.copy:
+        remote_src: true
+        src: /usr/local/bin/runsc.pending
+        dest: /usr/local/bin/runsc
+        mode: "0755"
+      notify: Restart Docker
+    - name: Create private TLS directory
+      ansible.builtin.file:
+        path: /etc/trace/tls
+        state: directory
+        mode: "0700"
+    - name: Install node-specific certificate chain and private key
+      ansible.builtin.copy:
+        src: "{{ trace_assets }}/{{ inventory_hostname }}/{{ item }}"
+        dest: "/etc/trace/tls/{{ item }}"
+        mode: "0600"
+      no_log: true
+      loop: [ca.pem, tls.crt, tls.key]
+    - name: Verify issued certificate identity and chain
+      ansible.builtin.command:
+        argv: [openssl, verify, -CAfile, /etc/trace/tls/ca.pem, -verify_hostname, "{{ trace_hostname }}", /etc/trace/tls/tls.crt]
+      changed_when: false
+    - name: Set private time source
+      ansible.builtin.copy:
+        dest: /etc/chrony/chrony.conf
+        content: |
+          server {{ trace_ntp }} iburst
+          driftfile /var/lib/chrony/chrony.drift
+          makestep 1 3
+          rtcsync
+        mode: "0644"
+      notify: Restart chrony
+    - name: Set Docker security baseline
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        backup: true
+        validate: /usr/bin/dockerd --validate --config-file %s
+        mode: "0600"
+        content: |
+          {
+            "runtimes":{"runsc":{"path":"/usr/local/bin/runsc"}},
+            "no-new-privileges":true,
+            "live-restore":true,
+            "userland-proxy":false,
+            "log-driver":"local",
+            "log-opts":{"max-size":"20m","max-file":"5"}
+          }
+      notify: Restart Docker
+    - name: Activate host services
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop: [chrony, docker]
+    - name: Apply pending service changes
+      ansible.builtin.meta: flush_handlers
+    - name: Require synchronized time
+      ansible.builtin.command: chronyc waitsync 30 0.5
+      changed_when: false
+    - name: Run sandbox acceptance against a preloaded image
+      ansible.builtin.command:
+        argv: [docker, run, --rm, --pull=never, --runtime=runsc, --network=none, "{{ trace_probe_image }}", /bin/true]
+      changed_when: false
+  handlers:
+    - name: Restart Docker
+      ansible.builtin.service:
+        name: docker
+        state: restarted
+    - name: Restart chrony
+      ansible.builtin.service:
+        name: chrony
+        state: restarted

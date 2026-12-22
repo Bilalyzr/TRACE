@@ -32,3 +32,9 @@ def test_enrich_request_and_failure_codes() -> None:
     assert req.domain == "example.invalid"
     assert FailureCode.F02_LOGIN_REQUIRED == "F02_LOGIN_REQUIRED"
     assert FailureCode.F06_CAPTCHA_BOT_PROTECTION == "F06_CAPTCHA_BOT_PROTECTION"
+
+
+@pytest.mark.parametrize("value", ["text here", "a@b.in", "https://x.in", "a.in/a", "a..in"])
+def test_reject_non_domain(value: str) -> None:
+    with pytest.raises(ValueError):
+        EnrichRequest(domain=value)

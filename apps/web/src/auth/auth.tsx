@@ -1,3 +1,7 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { demo } from '@/lib/mode';
+import { ROLE_PERMISSIONS } from './rbac';
+import type { User } from 'oidc-client-ts';
 import {
   createContext,
   useCallback,
@@ -81,8 +85,7 @@ export const DEMO_PERSONAS: Record<TraceRole, AuthUser> = {
 function createOidcManager(): UserManager | null {
   if (typeof window === 'undefined') return null;
   const authority =
-    (import.meta.env.VITE_OIDC_ISSUER as string | undefined) ||
-    'http://localhost:8080/realms/trace';
+    (import.meta.env.VITE_OIDC_ISSUER as string | undefined) || 'http://localhost:8080/realms/trace';
   const clientId = (import.meta.env.VITE_OIDC_CLIENT_ID as string | undefined) || 'trace-web';
   return new UserManager({
     authority,
@@ -91,9 +94,38 @@ function createOidcManager(): UserManager | null {
     post_logout_redirect_uri: window.location.origin,
     response_type: 'code',
     scope: 'openid profile email',
+    popup_redirect_uri: window.location.origin + '/auth/callback',
     automaticSilentRenew: true,
     userStore: new WebStorageStateStore({ store: window.sessionStorage }),
   });
+}
+
+function principal(session: User): AuthUser {
+  const raw = session.access_token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
+  const claims = JSON.parse(
+    new TextDecoder().decode(Uint8Array.from(atob(raw), (c) => c.charCodeAt(0))),
+  );
+  const roles: TraceRole[] = (claims.realm_access?.roles ?? []).filter((k: string) =>
+    Object.hasOwn(ROLE_PERMISSIONS, k),
+  );
+  if (
+    !roles.length ||
+    !claims.unit?.trim() ||
+    !claims.district?.trim() ||
+    claims.sub !== session.profile.sub ||
+    session.expired
+  )
+    throw new Error('Invalid scope');
+  return {
+    id: claims.sub,
+    username: claims.preferred_username,
+    displayName: claims.name || claims.preferred_username || claims.sub,
+    roles,
+    unit: claims.unit,
+    district: claims.district,
+    authTime: Number.isInteger(claims.auth_time) ? claims.auth_time : 0,
+    accessToken: session.access_token,
+  };
 }
 
 interface AuthContextValue {
@@ -105,7 +137,7 @@ interface AuthContextValue {
   loginAsPersona: (role: TraceRole) => void;
   logout: () => void;
   resetIdleTimer: () => void;
-  requireStepUpAuth: (onConfirmed: () => void) => void;
+  requireStepUpAuth: (onConfirmed: (token: string) => void) => void;
   confirmStepUpAuth: () => void;
   cancelStepUpAuth: () => void;
 }
@@ -115,28 +147,35 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(() => {
     if (typeof window === 'undefined') return null;
+    if (!demo) return null;
     const stored = window.sessionStorage.getItem('trace_user');
     if (!stored) return null;
     try {
-      return JSON.parse(stored) as AuthUser;
+      const saved = JSON.parse(stored);
+      const role = saved.role as TraceRole;
+      return Object.hasOwn(DEMO_PERSONAS, role)
+        ? { ...DEMO_PERSONAS[role], authTime: saved.authTime }
+        : null;
     } catch {
       return null;
     }
   });
   const [idleSecondsRemaining, setIdleSecondsRemaining] = useState<number>(IDLE_TIMEOUT_SECONDS);
   const [stepUpOpen, setStepUpOpen] = useState(false);
-  const pendingActionRef = useRef<(() => void) | null>(null);
+  const pendingActionRef = useRef<((token: string) => void) | null>(null);
   const oidcManagerRef = useRef<UserManager | null>(null);
 
-  useEffect(() => {
-    oidcManagerRef.current = createOidcManager();
-  }, []);
+  const cache = useQueryClient();
+  const [failed, setFailed] = useState(false);
 
   const persistUser = useCallback((next: AuthUser | null) => {
     setUser(next);
     if (typeof window !== 'undefined') {
-      if (next) {
-        window.sessionStorage.setItem('trace_user', JSON.stringify(next));
+      if (next && demo) {
+        window.sessionStorage.setItem(
+          'trace_user',
+          JSON.stringify({ role: next.roles[0], authTime: next.authTime }),
+        );
       } else {
         window.sessionStorage.removeItem('trace_user');
       }
@@ -144,54 +183,103 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    pendingActionRef.current = null;
+    setStepUpOpen(false);
+    cache.clear();
     persistUser(null);
-    setIdleSecondsRemaining(IDLE_TIMEOUT_SECONDS);
-  }, [persistUser]);
+    sessionStorage.removeItem('trace_activity');
+    if (!demo) void oidcManagerRef.current?.removeUser();
+  }, [cache, persistUser]);
 
+  const last = useRef(Number(sessionStorage.getItem('trace_activity')) || Date.now());
   const resetIdleTimer = useCallback(() => {
+    last.current = Date.now();
+    sessionStorage.setItem('trace_activity', String(last.current));
     setIdleSecondsRemaining(IDLE_TIMEOUT_SECONDS);
   }, []);
-
+  useEffect(() => {
+    if (oidcManagerRef.current) return;
+    const manager = createOidcManager();
+    oidcManagerRef.current = manager;
+    if (!manager || demo) return;
+    manager.events.addUserLoaded((u) => {
+      try {
+        persistUser(principal(u));
+      } catch {
+        logout();
+        setFailed(true);
+      }
+    });
+    manager.events.addAccessTokenExpired(logout);
+    if (location.pathname === '/auth/callback') {
+      if (window.opener) {
+        void manager.signinPopupCallback();
+        return;
+      }
+      void manager
+        .signinRedirectCallback()
+        .then((u) => {
+          persistUser(principal(u));
+          resetIdleTimer();
+          window.location.replace('/');
+        })
+        .catch(() => {
+          logout();
+          setFailed(true);
+        });
+    } else
+      void manager
+        .getUser()
+        .then((u) => {
+          if (u && !u.expired) persistUser(principal(u));
+        })
+        .catch(logout);
+  }, [persistUser, logout, resetIdleTimer]);
   useEffect(() => {
     if (!user) return;
-    const events = ['mousemove', 'keydown', 'click', 'scroll'];
-    const onActivity = () => setIdleSecondsRemaining(IDLE_TIMEOUT_SECONDS);
-    events.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
-    const timer = window.setInterval(() => {
-      setIdleSecondsRemaining((prev) => {
-        if (prev <= 1) {
-          logout();
-          return IDLE_TIMEOUT_SECONDS;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => {
-      events.forEach((ev) => window.removeEventListener(ev, onActivity));
-      window.clearInterval(timer);
+    const tick = () => {
+      const remaining = IDLE_TIMEOUT_SECONDS - Math.floor((Date.now() - last.current) / 1000);
+      if (remaining <= 0) logout();
+      else setIdleSecondsRemaining(remaining);
     };
-  }, [user, logout]);
-
+    const activity = () => {
+      if (Date.now() - last.current >= IDLE_TIMEOUT_SECONDS * 1000) logout();
+      else if (Date.now() - last.current > 1000) resetIdleTimer();
+    };
+    const events = ['keydown', 'pointerdown', 'scroll', 'mousemove'];
+    events.forEach((e) => window.addEventListener(e, activity, { passive: true }));
+    window.addEventListener('trace-expired', logout);
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => {
+      clearInterval(timer);
+      events.forEach((e) => window.removeEventListener(e, activity));
+      window.removeEventListener('trace-expired', logout);
+    };
+  }, [user, logout, resetIdleTimer]);
   const loginWithOidc = useCallback(async () => {
-    const mgr = oidcManagerRef.current;
-    if (mgr) {
-      await mgr.signinRedirect();
+    try {
+      await oidcManagerRef.current?.signinRedirect({ prompt: 'login' });
+    } catch {
+      setFailed(true);
     }
   }, []);
 
   const loginAsPersona = useCallback(
     (role: TraceRole) => {
+      if (!demo) return;
+      resetIdleTimer();
       const base = DEMO_PERSONAS[role];
       persistUser({ ...base, authTime: Math.floor(Date.now() / 1000) });
       setIdleSecondsRemaining(IDLE_TIMEOUT_SECONDS);
     },
-    [persistUser],
+    [persistUser, resetIdleTimer],
   );
 
   const requireStepUpAuth = useCallback(
-    (onConfirmed: () => void) => {
-      if (isRecentAuth(user, 60)) {
-        onConfirmed();
+    (onConfirmed: (token: string) => void) => {
+      if (demo && user && isRecentAuth(user, 60)) {
+        onConfirmed(user.accessToken);
         return;
       }
       pendingActionRef.current = onConfirmed;
@@ -200,15 +288,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [user],
   );
 
-  const confirmStepUpAuth = useCallback(() => {
-    if (user) {
-      persistUser({ ...user, authTime: Math.floor(Date.now() / 1000) });
-    }
-    setStepUpOpen(false);
+  const confirmStepUpAuth = useCallback(async () => {
     const cb = pendingActionRef.current;
-    pendingActionRef.current = null;
-    cb?.();
-  }, [user, persistUser]);
+    if (!user || !cb) return;
+    try {
+      const next = demo
+        ? { ...user, authTime: Math.floor(Date.now() / 1000) }
+        : principal(await oidcManagerRef.current!.signinPopup({ prompt: 'login', max_age: 0 }));
+      const age = Date.now() / 1000 - next.authTime;
+      if (
+        next.id !== user.id ||
+        next.unit !== user.unit ||
+        next.district !== user.district ||
+        age < 0 ||
+        age > 60
+      )
+        throw new Error('Scope changed');
+      if (pendingActionRef.current !== cb) return;
+      persistUser(next);
+      cb(next.accessToken);
+    } catch {
+      if (!demo) logout();
+      setFailed(true);
+    } finally {
+      pendingActionRef.current = null;
+      setStepUpOpen(false);
+    }
+  }, [user, persistUser, logout]);
 
   const cancelStepUpAuth = useCallback(() => {
     setStepUpOpen(false);
@@ -243,7 +349,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {failed && (
+        <button className="message danger" onClick={() => setFailed(false)}>
+          Authentication failed · உள்நுழைவு தோல்வி ×
+        </button>
+      )}
+      {children}
+    </AuthContext.Provider>
+  );
 }
 
 // eslint-disable-next-line react-refresh/only-export-components

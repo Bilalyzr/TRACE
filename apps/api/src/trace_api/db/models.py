@@ -263,6 +263,9 @@ class Edge(Base):
         nullable=True,
         index=True,
     )
+    review_version: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), nullable=False, server_default=func.gen_random_uuid()
+    )
     edge_type: Mapped[str] = mapped_column(String(64), nullable=False)
     strength: Mapped[str] = mapped_column(String(16), nullable=False, default="exact")
     weight: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)

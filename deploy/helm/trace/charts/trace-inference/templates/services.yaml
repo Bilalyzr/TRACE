@@ -1,0 +1,7 @@
+{{ $g := .Values.global }}
+{{ $checksum := (.Files.Glob "files/*").AsConfig | sha256sum }}
+{{ if $g.gpu }}
+{{ range $name, $svc := .Values.services }}
+{{ include "trace.workload" (dict "root" $ "name" $name "ns" $g.core "g" $g "s" $svc "checksum" $checksum) }}
+{{ end }}
+{{ end }}

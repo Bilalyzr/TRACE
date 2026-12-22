@@ -297,3 +297,53 @@ class DomainEnricher:
                 }
             )
         return EnrichmentBundle(domain=domain, observations=tuple(observations))
+
+
+class GuardedEnricher(DomainEnricher):
+    """Production enrichment uses the restricted resolver and an optional site gateway."""
+
+    async def enrich_domain(
+        self, domain: str, *, enabled_connectors: dict[str, bool] | None = None
+    ) -> EnrichmentBundle:
+        dns_data = await self.query_dns(domain)
+        observations = [{"source": "dns_asn_cdn", "observation_type": "dns", "payload": dns_data}]
+        endpoint = os.getenv("TRACE_ENRICHMENT_GATEWAY")
+        if endpoint:
+            from urllib.parse import urlsplit
+
+            parsed = urlsplit(endpoint)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("Invalid enrichment gateway")
+            async with httpx.AsyncClient(
+                proxy="http://mitmproxy-guard:8888",
+                trust_env=False,
+                follow_redirects=False,
+                timeout=10,
+            ) as client:
+                response = await client.get(endpoint, params={"domain": domain})
+                response.raise_for_status()
+                data = response.json()
+                if data.get("domain") != domain:
+                    raise ValueError("Mismatched enrichment response")
+                for item in data["observations"]:
+                    if item.get("observation_type") not in (
+                        "rdap",
+                        "tls",
+                        "threat_intel",
+                    ) or not isinstance(item.get("payload"), dict):
+                        raise ValueError("Invalid enrichment observation")
+                    observations.append(
+                        {
+                            "source": "approved_gateway",
+                            "observation_type": item["observation_type"],
+                            "payload": item["payload"],
+                        }
+                    )
+        return EnrichmentBundle(domain=domain, observations=tuple(observations))

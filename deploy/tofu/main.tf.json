@@ -1,0 +1,81 @@
+{
+  "terraform": {
+    "required_providers": {
+      "aws": {
+        "source": "hashicorp/aws",
+        "version": "~> 5.90"
+      }
+    },
+    "required_version": ">= 1.8.0"
+  },
+  "provider": {
+    "aws": {
+      "region": "${var.region}"
+    }
+  },
+  "variable": {
+    "region": {
+      "type": "string"
+    },
+    "gpu_ami": {
+      "type": "string"
+    },
+    "gpu_instance_type": {
+      "type": "string"
+    },
+    "kms_key_arn": {
+      "type": "string"
+    },
+    "instance_profile": {
+      "type": "string"
+    },
+    "name": {
+      "default": "trace"
+    },
+    "gpu_count": {
+      "type": "number",
+      "default": 9,
+      "validation": [
+        {
+          "condition": "${var.gpu_count >= 9 && var.gpu_count % 3 == 0}",
+          "error_message": "Reserve at least three GPU slots per zone in equal groups."
+        }
+      ]
+    },
+    "azs": {
+      "type": "list(string)",
+      "validation": [
+        {
+          "condition": "${length(var.azs) == 3 && length(distinct(var.azs)) == 3 && alltrue([for z in var.azs : length(trimspace(z)) > 0])}",
+          "error_message": "Supply three distinct state availability zones in stable order."
+        }
+      ]
+    }
+  },
+  "module": {
+    "zones": {
+      "source": "./modules/zones",
+      "name": "${var.name}",
+      "azs": "${var.azs}"
+    },
+    "gpu": {
+      "source": "./modules/gpu",
+      "subnet": "${module.zones.core[count.index % 3]}",
+      "security_group": "${module.zones.groups.gpu}",
+      "count": "${var.gpu_count}",
+      "ami": "${var.gpu_ami}",
+      "instance_type": "${var.gpu_instance_type}",
+      "kms_key_arn": "${var.kms_key_arn}",
+      "instance_profile": "${var.instance_profile}",
+      "name": "${format(\"%s-gpu-%02d\",var.name,count.index)}"
+    }
+  },
+  "output": {
+    "zones": {
+      "value": "${module.zones}"
+    },
+    "gpu_private_ips": {
+      "value": "${module.gpu[*].ip}"
+    }
+  }
+}

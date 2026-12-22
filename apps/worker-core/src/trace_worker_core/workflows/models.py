@@ -17,6 +17,7 @@ class IndicatorWorkflowInput:
     whitelist_override: bool = False
     unit: str = "hq"
     district: str = "statewide"
+    operation_id: str | None = None
 
 
 @dataclass
@@ -75,6 +76,9 @@ class EnrichmentOutcome:
     hosting_provider: str = ""
     registrar: str = ""
     tls_fingerprint: str = ""
+    dns_checked: bool = True
+    tls_checked: bool = True
+    rdap_checked: bool = True
 
 
 @dataclass

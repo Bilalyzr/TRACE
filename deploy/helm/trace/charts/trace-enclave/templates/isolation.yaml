@@ -1,0 +1,83 @@
+{{ $g := .Values.global }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: quarantine, namespace: {{ $g.enclave }}}
+spec:
+  storageClassName: {{ $g.quarantineClass }}
+  accessModes: [{{ ternary "ReadWriteOnce" "ReadWriteMany" $g.district }}]
+  resources: {requests: {storage: 50Gi}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: trace-guard, namespace: {{ $g.enclave }}}
+data:
+  egress_guard.py: |
+{{ .Files.Get "files/egress_guard.py" | indent 4 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: isolated, namespace: {{ $g.enclave }}}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+{{ range $app, $port := dict "mitmproxy-guard" 8888 "clamav" 3310 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-{{ $app }}, namespace: {{ $g.enclave }}}
+spec:
+  podSelector: {matchLabels: {app: {{ $app }}}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: worker-enclave}}}]
+      ports: [{port: {{ $port }}}]
+{{ end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: collector, namespace: {{ $g.enclave }}}
+spec:
+  podSelector: {matchLabels: {app: worker-enclave}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: mitmproxy-guard}}}]
+      ports: [{port: 8888}]
+    - to: [{podSelector: {matchLabels: {app: clamav}}}]
+      ports: [{port: 3310}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $g.core }}}}
+          podSelector: {matchLabels: {app: nats}}
+      ports: [{port: 4222}]
+    - to: [{ipBlock: {cidr: {{ $g.rgwCIDR }}}}]
+      ports: [{port: 443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: public-web, namespace: {{ $g.enclave }}}
+spec:
+  podSelector: {matchLabels: {app: mitmproxy-guard}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10]
+      ports: [{port: 80}, {port: 443}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: worker-enclave, namespace: {{ $g.enclave }}}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: worker-enclave}
+  minReplicas: {{ ternary 1 2 $g.district }}
+  maxReplicas: {{ ternary 2 20 $g.district }}
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}

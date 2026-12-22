@@ -1,0 +1,24 @@
+services:
+  qwen:
+    replicas: 2
+    image: vllm/vllm-openai:v0.8.5
+    port: 8000
+    gpu: 1
+    memory: 16Gi
+    args: [--model, '/models/{{ .Values.global.model }}', --served-model-name, '{{ .Values.global.model }}', --guided-decoding-backend, xgrammar, --max-model-len, "8192"]
+    env: &offline {HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1", VLLM_NO_USAGE_STATS: "1", HF_HUB_DISABLE_TELEMETRY: "1", HF_DATASETS_OFFLINE: "1"}
+  qwen-vl:
+    replicas: 2
+    image: vllm/vllm-openai:v0.8.5
+    port: 8000
+    gpu: 1
+    memory: 16Gi
+    args: [--model, /models/Qwen2.5-VL-7B-Instruct, --guided-decoding-backend, xgrammar, --max-model-len, "8192"]
+    env: *offline
+  tei:
+    replicas: 2
+    image: ghcr.io/huggingface/text-embeddings-inference:1.6
+    gpu: 1
+    port: 8082
+    args: [--model-id, /models/bge-m3, --port, "8082"]
+    env: *offline

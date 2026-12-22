@@ -1,13 +1,20 @@
 #!/bin/sh
 set -eu
 
+case "${TRACE_PROFILE:-district}" in
+  district) replicas=1 ;;
+  state) replicas=3 ;;
+  *) echo "Invalid profile" >&2; exit 1 ;;
+esac
+
 NATS_URL="nats://nats_admin:${NATS_ADMIN_PASSWORD}@nats:4222"
 
 ensure_stream() {
   STREAM_NAME="$1"
   SUBJECT="$2"
   if nats --server="$NATS_URL" stream info "$STREAM_NAME" >/dev/null 2>&1; then
-    echo "Stream $STREAM_NAME already exists."
+    actual=$(nats --server="$NATS_URL" stream info "$STREAM_NAME" --json | jq -er .config.num_replicas)
+    [ "$actual" = "$replicas" ] || { echo "Replica mismatch for $STREAM_NAME" >&2; exit 1; }
   else
     nats --server="$NATS_URL" stream add "$STREAM_NAME" \
       --subjects="$SUBJECT" \
@@ -19,7 +26,7 @@ ensure_stream() {
       --max-age=7d \
       --max-msg-size=-1 \
       --dupe-window=2m \
-      --replicas=1 \
+      --replicas="$replicas" \
       --no-allow-rollup \
       --no-deny-delete \
       --no-deny-purge \

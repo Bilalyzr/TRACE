@@ -1,0 +1,16 @@
+global:
+  district: true
+  host: trace.district.lan
+  oidc: https://identity.district.lan/realms/trace
+  storageClass: local-path
+  nodes: 1
+  model: Qwen3-14B
+  quarantineClass: local-path
+  gpu: false
+  bundled:
+    nats: true
+    valkey: true
+    openbao: true
+    prometheus: true
+    loki: true
+    tempo: true

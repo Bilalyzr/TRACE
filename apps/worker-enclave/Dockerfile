@@ -12,7 +12,7 @@ COPY config /workspace/config
 COPY policies /workspace/policies
 
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir \
+    && pip install --no-cache-dir boto3==1.37.38 \
         -e /workspace/libs/trace_domain \
         -e /workspace/libs/trace_extract \
         -e /workspace/libs/trace_evidence \

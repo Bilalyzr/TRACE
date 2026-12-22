@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Any
 from uuid import uuid4
@@ -16,10 +15,7 @@ from trace_api.auth.jwt import JWKSCache, get_jwks_cache
 from trace_api.db import Alert, AuditEvent, Cluster, Edge, Indicator, get_app_sessionmaker
 from trace_api.main import app
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TRACE_RUN_INTEGRATION_TESTS") != "1",
-    reason="Requires live Core Zone Postgres + OPA (TRACE_RUN_INTEGRATION_TESTS=1)",
-)
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 class _StaticJWKSCache(JWKSCache):

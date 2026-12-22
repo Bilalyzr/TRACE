@@ -1,12 +1,8 @@
 export type TraceRole =
-  | 'analyst'
-  | 'supervisor'
-  | 'legal_reviewer'
-  | 'config_admin'
-  | 'system_admin'
-  | 'auditor';
+  'analyst' | 'supervisor' | 'legal_reviewer' | 'config_admin' | 'system_admin' | 'auditor';
 
 export type Permission =
+  | 'graph:review'
   | 'case:read'
   | 'ingest:write'
   | 'indicator:read'
@@ -38,6 +34,7 @@ export const ROLE_PERMISSIONS: Record<TraceRole, ReadonlySet<Permission>> = {
     'evidence:read',
   ]),
   supervisor: new Set([
+    'graph:review',
     'case:read',
     'ingest:write',
     'indicator:read',
@@ -123,5 +120,6 @@ export function canBulkVerifyBenign(riskScore: number): boolean {
 
 export function isRecentAuth(user: AuthUser | null, maxAgeSeconds = 300): boolean {
   if (!user) return false;
-  return Math.floor(Date.now() / 1000) - user.authTime <= maxAgeSeconds;
+  const age = Math.floor(Date.now() / 1000) - user.authTime;
+  return Number.isInteger(user.authTime) && user.authTime > 0 && age >= 0 && age <= maxAgeSeconds;
 }

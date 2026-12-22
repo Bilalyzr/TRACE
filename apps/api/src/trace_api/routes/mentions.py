@@ -7,7 +7,7 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -26,12 +26,75 @@ from trace_agents import (
 from trace_api.audit import AuditService
 from trace_api.auth import OPAClient, get_current_user, get_opa_client
 from trace_api.config import get_settings
-from trace_api.db.crypto import encrypt_pii
+from trace_api.db.crypto import decrypt_pii, encrypt_pii
 from trace_api.db.models import Complaint, ConfigVersion, Indicator, Mention
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_domain import IndicatorType, MentionRole, RegistryStatus, UserPrincipal
 
 router = APIRouter(prefix="/v1/complaints", tags=["attribution"])
+
+
+class ComplaintSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reference: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/search")
+async def search_complaints(
+    payload: ComplaintSearch,
+    response: Response,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, object]:
+    response.headers["Cache-Control"] = "no-store"
+    scope = {"unit": user.unit, "district": user.district}
+    if not await opa.check_allow(action="case:read", user=user, resource=scope):
+        raise HTTPException(403, "Case search denied")
+    match = (Complaint.ncrp_id == payload.reference) | (Complaint.external_ref == payload.reference)
+    try:
+        opaque_id = UUID(payload.reference)
+    except ValueError:
+        pass
+    else:
+        match = match | (Complaint.id == opaque_id)
+    query = select(
+        Complaint.id,
+        Complaint.unit,
+        Complaint.district,
+        Complaint.fraud_category,
+        Complaint.reported_at,
+    ).where(match)
+    if (user.unit, user.district) != ("hq", "statewide"):
+        query = query.where(Complaint.unit == user.unit, Complaint.district == user.district)
+    rows = (
+        await session.execute(query.order_by(Complaint.reported_at.desc(), Complaint.id).limit(51))
+    ).all()
+    items = []
+    for row in rows[:50]:
+        ids = await session.scalars(
+            select(Indicator.id)
+            .join(Mention, Mention.indicator_id == Indicator.id)
+            .where(
+                Mention.complaint_id == row.id,
+                Mention.is_victim_pii.is_(False),
+                Mention.mention_role != "victim",
+                Indicator.unit == row.unit,
+                Indicator.district == row.district,
+            )
+            .distinct()
+            .order_by(Indicator.id)
+            .limit(100)
+        )
+        items.append(
+            {
+                "id": row.id,
+                "category": row.fraud_category,
+                "reported_at": row.reported_at,
+                "indicator_ids": list(ids),
+            }
+        )
+    return {"items": items, "truncated": len(rows) > 50}
 
 
 class MentionCorrectionItem(BaseModel):
@@ -254,3 +317,32 @@ async def correct_complaint_mentions(
             details={"updated_count": updated_count},
         )
     return {"complaint_id": str(complaint.id), "updated_count": updated_count}
+
+
+@router.get("/{complaint_id}/victim-pii")
+async def read_victim_pii(
+    response: Response,
+    complaint_id: UUID,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, str | None]:
+    complaint = await session.get(Complaint, complaint_id)
+    if complaint is None or not await opa.check_allow(
+        action="complaint:decrypt",
+        user=user,
+        resource={"unit": complaint.unit, "district": complaint.district},
+    ):
+        raise HTTPException(status_code=403, detail="Access denied")
+    response.headers["Cache-Control"] = "no-store"
+    data = complaint.victim_pii_enc
+    value = await decrypt_pii(session, data) if data else None
+    async with get_audit_sessionmaker()() as audit:
+        await AuditService.append_event(
+            audit,
+            actor=user.user_id,
+            action="complaint:decrypt",
+            object_ref=f"complaint:{complaint.id}",
+            details={"available": bool(data)},
+        )
+    return {"victim_pii": value}

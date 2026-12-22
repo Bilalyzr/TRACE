@@ -13,11 +13,12 @@ import logging
 import os
 import signal
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 import nats
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from trace_evidence.signing import sign_nats_envelope
+from trace_evidence.signing import EnvelopeSignatureError, sign_nats_envelope
 
 from trace_domain import CollectResult, EnrichResult, FailureCode
 from trace_worker_enclave.collector import collect_url
@@ -58,6 +59,7 @@ async def process_collect_message(
         quarantine_scanner=scanner,
         signing_key=signing_key,
     )
+    manifest_entry = next(a for a in out.artefacts if a.artifact_type == "manifest")
     result = CollectResult(
         job_id=req.job_id,
         url=req.url,
@@ -65,7 +67,8 @@ async def process_collect_message(
         http_status=out.http_status,
         failure_code=out.failure_code,
         final_url=out.final_url,
-        manifest_sha256=(out.manifest.artefacts[-1].sha256 if out.manifest.artefacts else None),
+        manifest_sha256=manifest_entry.sha256,
+        manifest_uri=manifest_entry.storage_key,
         artefacts=[a.model_dump(mode="json") for a in out.artefacts],
         page_flags=out.page_flags,
         guardrail_blocks=list(out.guardrail_blocks),
@@ -107,21 +110,23 @@ async def process_enrich_message(
     return env.model_dump_json().encode("utf-8")
 
 
-async def _ensure_streams(js: Any) -> None:
-    for stream_name, subjects in (
-        ("TRACE_COLLECT", ["collect.request", "collect.result"]),
-        ("TRACE_ENRICH", ["enrich.request", "enrich.result"]),
-    ):
-        with contextlib.suppress(Exception):
-            await js.add_stream(name=stream_name, subjects=subjects)
-
-
 async def run_enclave_worker() -> None:
     """Connect to NATS JetStream and service `collect.request` and `enrich.request`."""
     nats_url = os.environ.get("TRACE_NATS_URL", "nats://nats:4222")
+    if (
+        not _trusted_core_keys()
+        or not os.getenv("TRACE_ENCLAVE_ED25519_PRIVATE_KEY_HEX", "").strip()
+    ):
+        raise RuntimeError("Deployment requires pinned core signers and an enclave signing key")
     signing_key = _load_or_generate_signing_key()
     trusted_keys = _trusted_core_keys()
-    enricher = DomainEnricher(valkey_url=os.environ.get("TRACE_VALKEY_URL"))
+    if not trusted_keys or not all(len(bytes.fromhex(k)) == 32 for k in trusted_keys):
+        raise RuntimeError("Invalid pinned core signer")
+    if os.environ.get("TRACE_MITMPROXY_URL") != "http://mitmproxy-guard:8888":
+        raise RuntimeError("Approved proxy is required")
+    from trace_worker_enclave.enricher import GuardedEnricher
+
+    enricher = GuardedEnricher()
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -131,7 +136,6 @@ async def run_enclave_worker() -> None:
 
     nc = await nats.connect(nats_url)
     js = nc.jetstream()
-    await _ensure_streams(js)
 
     async def _on_collect(msg: Any) -> None:
         try:
@@ -140,9 +144,12 @@ async def run_enclave_worker() -> None:
             )
             await js.publish("collect.result", payload)
             await msg.ack()
+        except (EnvelopeSignatureError, ValueError):
+            logger.warning("Rejected invalid collect request")
+            await msg.term()
         except Exception as exc:
-            logger.exception("collect.request handling failed: %s", exc)
-            await msg.nak()
+            logger.error("collect.request failed: %s", type(exc).__name__)
+            await msg.nak(delay=5)
 
     async def _on_enrich(msg: Any) -> None:
         try:
@@ -154,20 +161,35 @@ async def run_enclave_worker() -> None:
             )
             await js.publish("enrich.result", payload)
             await msg.ack()
+        except (EnvelopeSignatureError, ValueError):
+            logger.warning("Rejected invalid enrich request")
+            await msg.term()
         except Exception as exc:
-            logger.exception("enrich.request handling failed: %s", exc)
-            await msg.nak()
+            logger.error("enrich.request failed: %s", type(exc).__name__)
+            await msg.nak(delay=5)
 
     sub_collect = await js.subscribe(
-        "collect.request", durable="enclave_collect", cb=_on_collect, manual_ack=True
+        "collect.request",
+        stream="COLLECT_REQUEST",
+        queue="enclave_collect",
+        cb=_on_collect,
+        manual_ack=True,
     )
     sub_enrich = await js.subscribe(
-        "enrich.request", durable="enclave_enrich", cb=_on_enrich, manual_ack=True
+        "enrich.request",
+        stream="ENRICH_REQUEST",
+        queue="enclave_enrich",
+        cb=_on_enrich,
+        manual_ack=True,
     )
-    logger.info("worker-enclave connected to %s and listening on JetStream", nats_url)
+    logger.info("worker-enclave connected and listening on JetStream")
 
     try:
-        await stop_event.wait()
+        while not stop_event.is_set():
+            if nc.is_connected:
+                Path("/tmp/trace-ready").touch()  # noqa: S108 - private pod filesystem
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop_event.wait(), timeout=5)
     finally:
         await sub_collect.unsubscribe()
         await sub_enrich.unsubscribe()

@@ -1,0 +1,89 @@
+{{ if not .Values.global.district }}
+{{ if or (ne (int .Values.global.nodes) 3) (not .Values.global.gpu) (eq .Values.global.storageClass "local-path") }}
+{{ fail "State requires three PostgreSQL instances, GPU services and durable storage" }}
+{{ end }}
+{{ range $name := list "nats" "valkey" "openbao" "prometheus" "loki" "tempo" }}
+{{ if or (not (hasKey $.Values.global.bundled $name)) (index $.Values.global.bundled $name) }}
+{{ fail (printf "State requires an externally managed HA %s service" $name) }}
+{{ end }}
+{{ end }}
+{{ end }}
+{{ $g := .Values.global }}
+{{ range $ns := list $g.core $g.enclave }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  annotations: {argocd.argoproj.io/sync-wave: "-5", helm.sh/resource-policy: keep}
+{{ end }}
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: gvisor, annotations: {argocd.argoproj.io/sync-wave: "-4"}}
+handler: runsc
+scheduling:
+  nodeSelector: {trace.runsc: verified}
+  {{- if not $g.district }}
+  tolerations: [{key: trace.zone, operator: Equal, value: enclave, effect: NoSchedule}]
+  {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: core-isolation, namespace: {{ $g.core }}}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: postgres-operator}}
+  egress:
+    - to: [{podSelector: {}}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{ipBlock: {cidr: {{ $g.rgwCIDR }}}}]
+      ports: [{port: 443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nats-bridge, namespace: {{ $g.core }}}
+spec:
+  podSelector: {matchLabels: {app: nats}}
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $g.enclave }}}}
+          podSelector: {matchLabels: {app: worker-enclave}}
+      ports: [{port: 4222}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: traefik-ingress, namespace: {{ $g.core }}}
+spec:
+  podSelector: {matchExpressions: [{key: app, operator: In, values: [api, keycloak]}]}
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: traefik}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+      ports: [{port: 8000}, {port: 8080}]
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: patroni-api, namespace: {{ $g.core }}}
+spec:
+  podSelector: {matchLabels: {postgres-operator.crunchydata.com/cluster: trace-db}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{ipBlock: {cidr: {{ $g.apiServerCIDR }}}}]
+      ports: [{port: 443}, {port: 6443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: offsite, namespace: {{ $g.core }}}
+spec:
+  podSelector: {matchLabels: {app: restic}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{ipBlock: {cidr: {{ $g.offsiteCIDR }}}}]
+      ports: [{port: 443}]

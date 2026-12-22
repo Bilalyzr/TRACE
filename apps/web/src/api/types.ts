@@ -25,11 +25,7 @@ export const FRD_FRAUD_CATEGORIES: readonly string[] = [
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
 
 export type VerificationStatus =
-  | 'pending'
-  | 'confirmed'
-  | 'rejected'
-  | 'requires_further_examination'
-  | 'benign_false_positive';
+  'pending' | 'confirmed' | 'rejected' | 'requires_further_examination' | 'benign_false_positive';
 
 export function getRiskLevel(score: number): RiskLevel {
   if (score >= 75) return 'critical';
@@ -41,13 +37,13 @@ export function getRiskLevel(score: number): RiskLevel {
 export function getRiskBadgeClass(level: RiskLevel | string): string {
   switch (level.toLowerCase()) {
     case 'critical':
-      return 'bg-red-500/20 text-red-300 border-red-500/40';
+      return 'critical risk-red';
     case 'high':
-      return 'bg-orange-500/20 text-orange-300 border-orange-500/40';
+      return 'high risk-orange';
     case 'medium':
-      return 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+      return 'medium risk-amber';
     default:
-      return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+      return 'low risk-emerald';
   }
 }
 
@@ -95,6 +91,10 @@ export interface IndicatorConsolidated {
   evidence_available: boolean;
   evidence_artefact_count: number;
   human_verification_status: VerificationStatus;
+  verification_id?: string | null;
+  assessment_revision?: string | null;
+  override_id?: number | null;
+  blockers?: string[];
   verified_by?: string | null;
   reviewer_remarks: string;
   action_recommended: string;
@@ -122,7 +122,7 @@ export interface GraphEdge {
     source: string;
     target: string;
     edge_type: string;
-    strength: 'exact' | 'weak';
+    strength: 'exact' | 'weak' | 'similarity';
     weight: number;
     evidence?: string;
   };
@@ -134,6 +134,11 @@ export interface WeakEdgeHypothesis {
   dst: string;
   reason: string;
   evidence_ids: string[];
+  evidence_ref?: Record<string, unknown>;
+  version?: string;
+  reviewer?: string;
+  rationale?: string;
+  decided_at?: string;
   confidence: number;
   status: 'pending' | 'approved' | 'rejected';
 }

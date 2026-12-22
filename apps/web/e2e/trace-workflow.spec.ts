@@ -54,6 +54,10 @@ for (const lang of ['en', 'ta'] as const) {
       lang === 'en' ? 'Finalized' : 'இறுதிசெய்யப்பட்டது',
     );
 
+    // Audit is a separate read-only role.
+    await page.evaluate(() => window.sessionStorage.clear());
+    await page.goto('/');
+    await page.getByTestId('login-persona-auditor').click();
     // 6. Verify Audit Chain in Auditor Console
     await page.getByRole('link', { name: lang === 'en' ? 'Auditor Console' : 'தணிக்கை பணியகம்' }).click();
     await page.getByTestId('verify-chain-btn').click();

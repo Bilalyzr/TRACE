@@ -82,6 +82,11 @@ def verify_nats_envelope[ModelT: BaseModel](
     ):
         raise EnvelopeSignatureError(f"Untrusted signer public key: {envelope.public_key_hex}")
 
+    if (
+        envelope.signed_at.tzinfo is None
+        or not -30 <= (datetime.now(UTC) - envelope.signed_at).total_seconds() <= 300
+    ):
+        raise EnvelopeSignatureError("Envelope outside replay window")
     pub_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(envelope.public_key_hex))
     canonical = canonical_envelope_bytes(envelope.subject, envelope.payload, envelope.signed_at)
     try:

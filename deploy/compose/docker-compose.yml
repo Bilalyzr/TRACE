@@ -6,6 +6,9 @@ networks:
     internal: true
   enclave-net:
     driver: bridge
+    internal: true
+  range-net:
+    internal: true
 
 volumes:
   postgres-data:
@@ -13,6 +16,7 @@ volumes:
   valkey-data:
   clamav-db:
   evidence-data:
+  enclave-evidence:
   enclave-guard:
   prometheus-data:
   loki-data:
@@ -198,6 +202,7 @@ services:
     restart: unless-stopped
 
   api:
+    image: registry.trace.lan/trace/api:0.10.0
     build:
       context: ../..
       dockerfile: apps/api/Dockerfile
@@ -215,7 +220,9 @@ services:
       TRACE_VALKEY_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
       TRACE_TEMPORAL_ADDR: temporal:7233
       TRACE_EVIDENCE_DIR: /var/lib/trace/evidence
+      TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX: ${TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX:-}
       TRACE_RUN_INTEGRATION_TESTS: "1"
+      TRACE_SYNTHETIC_RANGE: "1"
     volumes:
       - evidence-data:/var/lib/trace/evidence
     depends_on:
@@ -233,6 +240,7 @@ services:
     restart: unless-stopped
 
   worker-core:
+    image: registry.trace.lan/trace/worker-core:0.10.0
     build:
       context: ../..
       dockerfile: apps/api/Dockerfile
@@ -240,6 +248,8 @@ services:
     environment:
       TRACE_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       TRACE_TEMPORAL_ADDR: temporal:7233
+      TRACE_CORE_ED25519_PRIVATE_KEY_HEX: ${TRACE_CORE_ED25519_PRIVATE_KEY_HEX:-}
+      TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX: ${TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX:-}
       TRACE_NATS_URL: nats://core_worker:${NATS_CORE_PASSWORD}@nats:4222
       TRACE_OPA_AGENT_TOOLS_URL: http://opa:8181/v1/data/trace/agents/allow_tool
       TRACE_VALKEY_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
@@ -411,11 +421,13 @@ services:
 
   # ============================================================================
   # COLLECTION ENCLAVE (enclave-net ONLY — controlled egress DMZ)
-  # Set ENCLAVE_RUNTIME=runsc in production on Linux hosts with gVisor installed.
+  # Both the worker and proxy require registered gVisor.
   # ============================================================================
   mitmproxy-guard:
     image: mitmproxy/mitmproxy:11.0.0
-    runtime: ${ENCLAVE_RUNTIME:-runc}
+    runtime: runsc
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command: ["mitmdump", "--mode", "regular", "--listen-host", "0.0.0.0", "--listen-port", "8888", "-s", "/scripts/egress_guard.py"]
     environment:
       TRACE_GUARDRAIL_LOG: /var/lib/trace/enclave/guardrail.jsonl
@@ -425,10 +437,11 @@ services:
       - enclave-guard:/var/lib/trace/enclave
     networks:
       - enclave-net
+      - range-net
     restart: unless-stopped
 
   clamav:
-    image: clamav/clamav:stable
+    image: clamav/clamav:1.4.2
     volumes:
       - clamav-db:/var/lib/clamav
     networks:
@@ -436,11 +449,13 @@ services:
     restart: unless-stopped
 
   scam-range:
+    image: registry.trace.lan/trace/scam-range:0.10.0
     build:
       context: ../../scam-range
       dockerfile: Dockerfile
     networks:
-      - enclave-net
+      range-net:
+        aliases: [scam-range.test]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/healthz')"]
       interval: 10s
@@ -449,13 +464,18 @@ services:
     restart: unless-stopped
 
   worker-enclave:
+    image: registry.trace.lan/trace/worker-enclave:0.10.0
     build:
       context: ../..
       dockerfile: apps/worker-enclave/Dockerfile
-    runtime: ${ENCLAVE_RUNTIME:-runc}
+    runtime: runsc
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command: ["python", "-m", "trace_worker_enclave.worker"]
     environment:
       TRACE_NATS_URL: nats://enclave_worker:${NATS_ENCLAVE_PASSWORD}@nats:4222
+      TRACE_ENCLAVE_ED25519_PRIVATE_KEY_HEX: ${TRACE_ENCLAVE_ED25519_PRIVATE_KEY_HEX:-}
+      TRACE_CORE_TRUSTED_PUBLIC_KEYS_HEX: ${TRACE_CORE_TRUSTED_PUBLIC_KEYS_HEX:-}
       TRACE_MITMPROXY_URL: http://mitmproxy-guard:8888
       TRACE_CLAMAV_HOST: clamav
       TRACE_CLAMAV_PORT: "3310"
@@ -465,9 +485,11 @@ services:
       TRACE_SCAM_RANGE_URL: http://scam-range:8099
       TRACE_RUN_ENCLAVE_INTEGRATION_TESTS: "1"
     volumes:
-      - evidence-data:/var/lib/trace/evidence
+      - enclave-evidence:/var/lib/trace/evidence
       - enclave-guard:/var/lib/trace/enclave
     depends_on:
+      nats-init:
+        condition: service_completed_successfully
       nats:
         condition: service_healthy
       mitmproxy-guard:

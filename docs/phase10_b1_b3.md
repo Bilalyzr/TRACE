@@ -1,0 +1,24 @@
+# Phase 10 B1–B3 working-tree verification
+
+**Hold promotion.** Tested the modified checkout based on 6686879 on 2026-12-21. The existing tree included uncommitted changes. Repeat on a reviewed clean release and save separate district and state evidence. No infrastructure was applied, disks initialized, cluster modified or release signed.
+
+## Observed results
+
+| Check | Local observation |
+|---|---|
+| Native Linux validation under WSL Ubuntu | Helm 3.17.3 lint and render passed for state (75 resources) and district (63). OPA 1.3.0 passed 15/15. Chart configuration comparisons and Bash syntax passed |
+| IaC | OpenTofu 1.9.1 verified signed AWS 5.100.0, key ID 0C0AF313E5FD9F80. Lock generated in deploy/tofu. A different archive was rejected. Fresh-cache filesystem mirror validation passed using the verified installation. Mirror install reports unauthenticated because it has no separate signature verification. Lock remained read-only |
+| Host automation | Python 3.12, PyYAML 6.0.2, Ansible Core 2.17.14, ansible-lint 25.4.0 and pinned Galaxy collections. Offline lint passed with zero warnings |
+| Sandbox configuration | Compose config passed with unset lab credential warnings. Helm rejected sandbox=false. No Linux Docker daemon or TRACE cluster pair was available |
+| Broker | Ephemeral loopback NATS 2.10.26 with nats-py 2.10.0 delivered both request types, acknowledged them and accepted result publications. Enclave request publication, core result publication and enclave stream deletion request were denied. Signature checks ran separately |
+| Python regression | 27 passed across tests/security, enclave unit tests, evidence tests and agent runtime/attribution tests. Includes simulated scanner outage, signer rejection, archive traversal, unexpected image repository and modified model. Ruff passed on changed implementation and release tests |
+| Packaging | Two synthetic model tar files compared equal despite different executable bits. Real input validation stopped at missing Qwen3-14B license. No verified full bundle exists |
+
+## Reproduce and close
+
+1. **B1** — Stage Helm, Tofu and OPA with [stage_validation_tools.sh](../scripts/stage_validation_tools.sh) into a new Linux amd64 directory. Verify downloads independently before approving them. Install the versions above and [collections](../deploy/ansible/requirements.yml). On the connected builder initialize from the lock with a fresh TF_DATA_DIR and copy its providers directory as an unpacked mirror. Run `bash scripts/validate_mirror.sh /secure/provider-mirror` on a fresh disconnected host. A local mirror test cannot prove network isolation.
+2. Configure a protected ephemeral runner for [Phase 10 CI](../.github/workflows/phase10.yml). Supply TOOL_DIGESTS with approved SHA256SUMS rows for absolute tool paths listed in [accept_deployment.sh](../scripts/accept_deployment.sh), TF_CLI_CONFIG_FILE pointing only at the mirror, SITE_VALUES with district.yaml and state.yaml, DISTRICT_CONTEXT and STATE_CONTEXT. Preinstall target CRDs, namespaces, secrets and storage classes. Run the workflow on a reviewed branch. Preserve the private log and renders from ARTIFACTS through the site evidence collector. CI uploads only status and hashes. Require successful server validation and image access on both clusters.
+3. **B2** — Complete [site provisioning](../deploy/PHASE10.md) with dedicated hosts and independently checked runsc. Run `python3 scripts/test_broker_acl.py` with nats-server on PATH. Supply exported DEMO_ENV and a digest-pinned PROBE_IMAGE with /bin/true. Run the [demo preflight](demo_script.md) on preloaded images. The lab origin is reachable through the proxy only. On each deployed Kubernetes profile export PROFILE and TEST_CONTEXT and run `bash scripts/check_cluster_sandbox.sh`. Verify handler installation on each node, inspect CNI denials and browser/proxy logs, rehearse scanner loss and restoration, and test RGW prefix restrictions. Stop affected workers on a sandbox failure. Broker streams must exist before worker startup. Rehearse migration from existing consumers on disposable data first.
+4. **B3** — Retired the empty 8B entry. Obtain reviewed files and provenance for all five retained entries including BGE and GLiNER. Use `bash scripts/package_model.sh /approved/ID /secure/input/weights` for each model. Independently verify each tar digest before editing the manifest. Follow the [release contract](../deploy/PHASE10.md#disconnected-release) for licensed assets, signed images and key custody. Build twice from the clean revision, compare bytes, verify offline and reject a corrupted copy before installation. Require successful private image import, wheel installation and live JSON, vision and embedding requests without downloads.
+
+Record results in the [run sheet](phase10_runs.csv). None of these local checks closes a production acceptance row.

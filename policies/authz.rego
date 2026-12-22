@@ -30,6 +30,9 @@ role_permissions := {
 		"audit:read_own",
 	},
 	"supervisor": {
+		"graph:review",
+		"complaint:decrypt",
+		"notice:override",
 		"case:read",
 		"case:ingest",
 		"ingest:read",
@@ -187,4 +190,12 @@ whitelist_cleared if {
 whitelist_cleared if {
 	input.resource.whitelisted_conflict == true
 	input.resource.whitelist_override_approved == true
+}
+
+allow if {
+    input.action == "api:access"
+    some role in input.user.roles
+    role_permissions[role]
+    trim_space(input.user.unit) != ""
+    trim_space(input.user.district) != ""
 }

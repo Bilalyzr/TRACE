@@ -1,0 +1,10 @@
+apiVersion: v2
+name: trace
+version: 0.10.0
+type: application
+description: TRACE isolated investigation platform
+dependencies:
+  - {name: trace-core, version: "0.10.0"}
+  - {name: trace-enclave, version: "0.10.0"}
+  - {name: trace-inference, version: "0.10.0"}
+  - {name: trace-observability, version: "0.10.0"}

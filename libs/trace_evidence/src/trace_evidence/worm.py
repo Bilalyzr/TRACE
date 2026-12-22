@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
 import stat
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
+
+from .rgw import LockedBucket
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,12 @@ class WORMStore:
     def __init__(self, root_dir: str | Path | None = None) -> None:
         base = root_dir or os.environ.get("TRACE_EVIDENCE_DIR") or "./data/evidence"
         self.root = Path(base).resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+        backend = os.getenv("TRACE_EVIDENCE_BACKEND", "local")
+        if backend not in {"local", "rgw"}:
+            raise ValueError("Unknown evidence backend")
+        self.remote = LockedBucket() if backend == "rgw" else None
+        if not self.remote:
+            self.root.mkdir(parents=True, exist_ok=True)
 
     def _key_to_path(self, storage_key: str) -> Path:
         return (self.root / storage_key).resolve()
@@ -66,14 +73,28 @@ class WORMStore:
     ) -> StoredEvidence:
         """Hash bytes with SHA-256 and persist immutably at <root>/<sha256[:2]>/<sha256>."""
         digest = hashlib.sha256(data).hexdigest()
+        if (
+            Path(namespace).is_absolute()
+            or ".." in Path(namespace).parts
+            or (ext and not ext.lstrip(".").isalnum())
+        ):
+            raise ValueError("Invalid evidence path")
         suffix = f".{ext.lstrip('.')}" if ext else ""
         # EVD-1 layout: <root>/<sha256[:2]>/<sha256> (with optional namespace prefix)
         rel_dir = Path(digest[:2]) if namespace == "evidence" else Path(namespace) / digest[:2]
         shard_dir = self.root / rel_dir
-        shard_dir.mkdir(parents=True, exist_ok=True)
+
         filename = f"{digest}{suffix}"
         target = shard_dir / filename
         storage_key = str(rel_dir / filename).replace("\\", "/")
+        if self.remote:
+            if any(c in storage_key for c in "?#%"):
+                raise ValueError("Invalid object key")
+            uri = self.remote.put(storage_key, data, retention_days, legal_hold)
+            return StoredEvidence(
+                sha256=digest, storage_uri=uri, storage_key=uri, size_bytes=len(data), created=True
+            )
+        shard_dir.mkdir(parents=True, exist_ok=True)
         meta_path = shard_dir / f"{filename}.meta.json"
 
         if target.exists():
@@ -88,11 +109,28 @@ class WORMStore:
                 created=False,
             )
 
-        tmp_target = shard_dir / f".{digest}.tmp"
-        tmp_target.write_bytes(data)
-        tmp_target.replace(target)
-        with contextlib.suppress(OSError):
-            target.chmod(stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
+        # Atomic no-replace publication even when writers race.
+        with tempfile.NamedTemporaryFile(dir=shard_dir, delete=False) as handle:
+            tmp_target = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            try:
+                os.link(tmp_target, target)
+            except FileExistsError:
+                if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+                    raise OSError("Concurrent evidence integrity failure") from None
+                return StoredEvidence(
+                    sha256=digest,
+                    storage_uri=target.as_uri(),
+                    storage_key=storage_key,
+                    size_bytes=len(data),
+                    created=False,
+                )
+        finally:
+            tmp_target.unlink()
+        target.chmod(stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
 
         retention_until = (datetime.now(UTC) + timedelta(days=retention_days)).isoformat()
         meta_path.write_text(
@@ -134,6 +172,8 @@ class WORMStore:
 
     def read_verified(self, storage_uri_or_key: str | Path, expected_sha256: str) -> bytes:
         """Read bytes from WORM store and verify SHA-256 digest."""
+        if self.remote:
+            return self.remote.read(str(storage_uri_or_key), expected_sha256)
         path = self._resolve_path(storage_uri_or_key)
         data = path.read_bytes()
         actual = hashlib.sha256(data).hexdigest()
@@ -145,6 +185,8 @@ class WORMStore:
         self, storage_uri_or_key: str, *, legal_hold: bool, retention_days: int = 365
     ) -> dict[str, object]:
         """Update retention and legal_hold metadata flag without mutating artefact bytes."""
+        if self.remote:
+            return self.remote.hold(storage_uri_or_key, legal_hold, retention_days)
         path = self._resolve_path(storage_uri_or_key)
         meta_path = Path(f"{path}.meta.json")
         meta: dict[str, object] = {}

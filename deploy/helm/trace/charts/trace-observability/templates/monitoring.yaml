@@ -1,0 +1,23 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: trace-observation, namespace: {{ .Values.global.core }}}
+data:
+{{ (.Files.Glob "files/*.yaml").AsConfig | indent 2 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: grafana-provisioning, namespace: {{ .Values.global.core }}}
+data:
+  sources.yaml: |
+    apiVersion: 1
+    datasources:
+      - {name: Prometheus, uid: prom, type: prometheus, url: "http://prometheus:9090", isDefault: true}
+      - {name: Loki, type: loki, url: "http://loki:3100"}
+      - {name: Tempo, type: tempo, url: "http://tempo:3200"}
+  providers.yaml: |
+    apiVersion: 1
+    providers:
+      - {name: TRACE, type: file, options: {path: /etc/grafana/provisioning/boards}}
+  pipeline.json: |
+    {"title": "TRACE pipeline", "uid": "trace-kpi", "schemaVersion": 39, "refresh": "30s", "panels": [{"id": 1, "type": "timeseries", "title": "Repeat indicator ratio", "datasource": {"uid": "prom", "type": "prometheus"}, "targets": [{"refId": "A", "expr": "trace_kpi{name=\"repeat_ratio\"}"}], "gridPos": {"x": 0, "y": 0, "w": 12, "h": 9}}, {"id": 2, "type": "timeseries", "title": "First capture p95 (seconds, last 24h)", "datasource": {"uid": "prom", "type": "prometheus"}, "targets": [{"refId": "A", "expr": "trace_kpi{name=\"first_capture_p95\"}"}], "gridPos": {"x": 12, "y": 0, "w": 12, "h": 9}}, {"id": 3, "type": "timeseries", "title": "Alerts per hour", "datasource": {"uid": "prom", "type": "prometheus"}, "targets": [{"refId": "A", "expr": "trace_kpi{name=\"alerts_1h\"}"}], "gridPos": {"x": 0, "y": 9, "w": 12, "h": 9}}, {"id": 4, "type": "timeseries", "title": "Scrape availability", "datasource": {"uid": "prom", "type": "prometheus"}, "targets": [{"refId": "A", "expr": "up"}], "gridPos": {"x": 12, "y": 9, "w": 12, "h": 9}}]}

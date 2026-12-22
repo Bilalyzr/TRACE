@@ -7,8 +7,6 @@ import hashlib
 import io
 import os
 import re
-import socket
-import ssl
 import tempfile
 import time
 from dataclasses import dataclass
@@ -19,7 +17,6 @@ from urllib.parse import urljoin, urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from playwright.async_api import BrowserContext, Page, Request, Route, async_playwright
 from warcio.statusandheaders import StatusAndHeaders
@@ -257,42 +254,6 @@ def classify_failure(
     return None
 
 
-def _resolve_host_ip(url: str) -> str | None:
-    host = urlsplit(url).hostname
-    if not host:
-        return None
-    try:
-        return socket.gethostbyname(host)
-    except OSError:
-        return None
-
-
-def _inspect_tls_cert(url: str) -> dict[str, Any] | None:
-    parts = urlsplit(url)
-    if parts.scheme.lower() != "https" or not parts.hostname:
-        return None
-    port = parts.port or 443
-    try:
-        ctx = ssl.create_default_context()
-        with (
-            socket.create_connection((parts.hostname, port), timeout=3.0) as sock,
-            ctx.wrap_socket(sock, server_hostname=parts.hostname) as ssock,
-        ):
-            der = ssock.getpeercert(binary_form=True)
-            if not der:
-                return None
-            cert = x509.load_der_x509_certificate(der)
-            return {
-                "subject": cert.subject.rfc4514_string(),
-                "issuer": cert.issuer.rfc4514_string(),
-                "not_before": cert.not_valid_before_utc.isoformat(),
-                "not_after": cert.not_valid_after_utc.isoformat(),
-                "serial_number": format(cert.serial_number, "x"),
-            }
-    except Exception:
-        return None
-
-
 def _build_warc_bytes(url: str, status: int, headers: dict[str, str], html: str) -> bytes:
     buf = io.BytesIO()
     writer = WARCWriter(buf, gzip=True)
@@ -319,7 +280,7 @@ async def _setup_context_guardrails(
 
     async def _route_handler(route: Route, request: Request) -> None:
         method = request.method.upper()
-        has_body = bool(request.post_data)
+        has_body = bool(request.post_data_buffer)
         if method not in ALLOWED_METHODS or has_body:
             guardrail_blocks.append(
                 {
@@ -358,6 +319,8 @@ async def collect_url(
     priv_key = signing_key or Ed25519PrivateKey.generate()
     effective_proxy = proxy_url if proxy_url is not None else os.environ.get("TRACE_MITMPROXY_URL")
 
+    if effective_proxy != "http://mitmproxy-guard:8888":
+        raise ValueError("Collection requires the TRACE egress guard")
     primary_spec = EGRESS_PROFILES.get(egress_profile, EGRESS_PROFILES["in-mobile"])
     guardrail_blocks: list[dict[str, Any]] = []
     redirect_chain: list[dict[str, Any]] = []
@@ -385,7 +348,8 @@ async def collect_url(
     meta_tags: list[dict[str, str]] = []
     resp_headers: dict[str, str] = {}
     nav_error: str | None = None
-    resolved_ip = _resolve_host_ip(url)
+    resolved_ip = None
+    intercepted: set[str] = set()
 
     with tempfile.TemporaryDirectory() as tmpdir:
         har_path = Path(tmpdir) / "network.har"
@@ -408,19 +372,23 @@ async def collect_url(
                     "has_touch": primary_spec.is_mobile,
                     "extra_http_headers": {"Accept-Language": primary_spec.accept_language},
                     "record_har_path": str(har_path),
-                    "accept_downloads": True,
+                    "accept_downloads": False,
+                    "service_workers": "block",
                 }
                 context = await browser.new_context(**ctx_args)
                 await _setup_context_guardrails(context, guardrail_blocks)
                 page: Page = await context.new_page()
 
                 def _on_response(resp: Any) -> None:
+                    digest = resp.headers.get("x-trace-quarantine")
+                    if digest:
+                        intercepted.add(digest)
                     if resp.request.is_navigation_request():
                         redirect_chain.append(
                             {
                                 "url": resp.url,
                                 "status": resp.status,
-                                "resolved_ip": _resolve_host_ip(resp.url),
+                                "resolved_ip": resp.headers.get("x-trace-ip"),
                                 "ts": datetime.now(UTC).isoformat(),
                             }
                         )
@@ -518,7 +486,9 @@ async def collect_url(
         for dl_url in page_flags.get("download_links", []):
             try:
                 r = await client.get(dl_url)
-                if r.status_code == 200 and r.content:
+                if digest := r.headers.get("x-trace-quarantine"):
+                    intercepted.add(digest)
+                elif r.status_code == 200 and r.content:
                     fname = urlsplit(dl_url).path.rsplit("/", 1)[-1] or "download.bin"
                     qres = scanner.scan_and_quarantine(r.content, filename=fname)
                     quarantine_results.append(qres)
@@ -548,9 +518,18 @@ async def collect_url(
         warc_bytes = _build_warc_bytes(final_url, http_status or 200, resp_headers, dom_html)
         _store_artefact("warc", "capture.warc.gz", warc_bytes)
 
-    tls_info = _inspect_tls_cert(final_url)
-    if tls_info is not None:
-        page_flags["tls_cert"] = tls_info
+    resolved_ip = resp_headers.get("x-trace-ip")
+    if cert := resp_headers.get("x-trace-cert-sha256"):
+        page_flags["tls_cert"] = {"sha256": cert}
+    for digest in intercepted:
+        if not re.fullmatch("[a-f0-9]{64}", digest):
+            raise ValueError("Invalid proxy quarantine reference")
+        blob = (scanner.quarantine_dir / f"{digest}.quarantine").read_bytes()
+        if hashlib.sha256(blob).hexdigest() != digest:
+            raise ValueError("Quarantine integrity failure")
+        quarantine_results.append(scanner.scan_and_quarantine(blob, filename=f"{digest}.bin"))
+    if any(not result.clamav_scanned for result in quarantine_results):
+        raise RuntimeError("Download quarantined: ClamAV scan incomplete")
 
     failure_code = classify_failure(
         http_status=http_status,

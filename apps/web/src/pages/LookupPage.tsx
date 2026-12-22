@@ -1,84 +1,95 @@
+import { ComplaintSearch } from '@/components/ComplaintSearch';
+import { WorkflowProgress } from '@/components/WorkflowProgress';
+import { usePermissions } from '@/auth/access';
 import { useState } from 'react';
-import { CheckCircle2, Loader2, Search } from 'lucide-react';
+import { useSearchParams, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { useMutation } from '@tanstack/react-query';
+import { Search } from 'lucide-react';
+import { request, traceApi } from '@/api/client';
+import { useAuth } from '@/auth/auth';
+import { demo } from '@/lib/mode';
+import { lookupSchema } from '@/lib/validation';
 import { Button, Card, Input } from '@/components/ui';
-
-const STAGES = [
-  'lookup.stageResolve',
-  'lookup.stageCollect',
-  'lookup.stageAnalyze',
-  'lookup.stageScore',
-  'lookup.stageReview',
-];
+import { State } from '@/components/Shared';
 
 export function LookupPage() {
   const { t } = useTranslation();
-  const [query, setQuery] = useState('');
-  const [activeStage, setActiveStage] = useState<number>(-1);
-  const [workflowId, setWorkflowId] = useState<string | null>(null);
-
-  const runLookup = () => {
-    if (!query.trim()) return;
-    setWorkflowId(`manual-lookup-${Date.now()}`);
-    setActiveStage(0);
-    STAGES.forEach((_, idx) => {
-      window.setTimeout(() => setActiveStage(idx + 1), (idx + 1) * 350);
-    });
-  };
-
+  const { user } = useAuth();
+  const token = user!.accessToken;
+  const [params, setParams] = useSearchParams();
+  const job = params.get('job');
+  const { can } = usePermissions();
+  const [query, setQuery] = useState<string>('');
+  const parsed = lookupSchema.safeParse(query);
+  const valid = parsed.success && (demo || ['url', 'domain'].includes(parsed.data.indicator_type));
+  const lookup = useMutation({
+    onSuccess: (data) => {
+      if (!demo && data.job_id) setParams({ job: data.job_id }, { replace: true });
+    },
+    mutationFn: async () => {
+      const data = lookupSchema.parse(query);
+      if (demo) {
+        const item = (await traceApi.listIndicators({}, token)).find(
+          (r) => r.canonical_value.toLowerCase() === data.value.toLowerCase(),
+        );
+        return { indicator_id: item?.id, job_id: '' };
+      }
+      return (await (await request('/v1/indicators/lookup', token, 'POST', data)).json()) as {
+        indicator_id: string;
+        job_id: string;
+      };
+    },
+  });
+  const id = lookup.data?.indicator_id;
   return (
-    <div className="space-y-6">
+    <div className="stack">
       <div>
-        <h1 className="text-2xl font-bold text-slate-100">{t('lookup.title')}</h1>
-        <p className="text-sm text-slate-400">{t('lookup.subtitle')}</p>
+        <h1>{t('lookup.title')}</h1>
+        <p>{t('lookup.subtitle')}</p>
       </div>
-
-      <Card className="p-6">
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('lookup.placeholder')}
-            onKeyDown={(e) => e.key === 'Enter' && runLookup()}
-          />
-          <Button onClick={runLookup}>
-            <Search className="h-4 w-4" />
-            {t('lookup.submit')}
-          </Button>
-        </div>
-      </Card>
-
-      {workflowId && (
-        <Card className="p-6">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-100">{t('lookup.workflowProgress')}</h2>
-            <span className="trace-mono text-xs text-sky-300">{workflowId}</span>
-          </div>
-          <div className="space-y-3">
-            {STAGES.map((stageKey, idx) => {
-              const done = activeStage > idx;
-              const current = activeStage === idx;
-              return (
-                <div
-                  key={stageKey}
-                  className="flex items-center gap-3 rounded border border-trace-border bg-trace-bg px-4 py-3 text-sm"
-                >
-                  {done ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                  ) : current ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-                  ) : (
-                    <div className="h-4 w-4 rounded-full border border-slate-600" />
-                  )}
-                  <span className={done ? 'text-emerald-300' : 'text-slate-200'}>
-                    {t(stageKey)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+      {!demo && can('case:read') && (
+        <Card className="pad stack">
+          <h2>{t('lookup.complaint')}</h2>
+          <ComplaintSearch />
         </Card>
       )}
+      <Card className="pad stack">
+        <form
+          className="actions"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (valid) {
+              setParams({}, { replace: true });
+              lookup.mutate();
+            }
+          }}
+        >
+          <Search size={18} />
+          <Input
+            className="trace-mono flex-1 min-w-[180px]"
+            maxLength={2048}
+            placeholder={t('lookup.placeholder')}
+            aria-label={t('lookup.title')}
+            value={query}
+            disabled={lookup.isPending}
+            onChange={(e) => {
+              lookup.reset();
+              setQuery(e.target.value);
+            }}
+          />
+          {parsed.success && <span className="pill info">{parsed.data.indicator_type}</span>}
+          <Button disabled={!valid || lookup.isPending}>{t('lookup.submit')}</Button>
+        </form>
+        {query && !valid && <p>{t('desk.invalid')}</p>}
+        <State error={lookup.error} loading={lookup.isPending} empty={lookup.isSuccess && !id} />
+        {!demo && job && <WorkflowProgress job={job} />}
+        {demo && id && (
+          <Link className="textlink" to={'/indicators/' + id}>
+            {t('desk.full')}
+          </Link>
+        )}
+      </Card>
     </div>
   );
 }

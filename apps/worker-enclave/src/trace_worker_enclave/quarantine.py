@@ -85,7 +85,7 @@ def scan_bytes_clamav(
             if reply.endswith("FOUND"):
                 sig = reply.split(":", 1)[-1].removesuffix("FOUND").strip()
                 return True, True, sig
-            return True, False, None
+            return reply == "stream: OK", False, None
     except OSError:
         return False, False, None
 
@@ -121,7 +121,11 @@ class QuarantineScanner:
             data, host=self.clamav_host, port=self.clamav_port
         )
         malicious = clam_inf or bool(yara_hits)
-        status = "quarantined_malicious" if malicious else "clean"
+        status = (
+            "quarantined_malicious"
+            if malicious
+            else ("clean" if clam_ok else "quarantined_unscanned")
+        )
 
         return QuarantineResult(
             sha256=digest,

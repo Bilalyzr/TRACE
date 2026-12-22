@@ -1,0 +1,37 @@
+name: Phase 10 deployment acceptance
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  validate:
+    environment: trace-acceptance
+    runs-on: [self-hosted, linux, x64, trace-acceptance]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate isolated acceptance profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACTS=$(mktemp -d)
+          export ARTIFACTS
+          mkdir -p "$RUNNER_TEMP/trace-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          report="$RUNNER_TEMP/trace-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "$GITHUB_SHA" > "$report/revision"
+          if bash scripts/accept_deployment.sh >"$ARTIFACTS/native.log" 2>&1; then
+            echo PASS > "$report/status"
+          else
+            code=$?
+            echo "FAIL $code" > "$report/status"
+            exit "$code"
+          fi
+          cp "$ARTIFACTS/tools.sha256" "$report/"
+          (cd "$ARTIFACTS" && sha256sum state.yaml district.yaml native.log) > "$report/results.sha256"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deployment-validation
+          path: ${{ runner.temp }}/trace-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error

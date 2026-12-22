@@ -15,11 +15,6 @@ from trace_worker_enclave.quarantine import QuarantineScanner
 from trace_domain import FailureCode
 from trace_evidence import WORMStore, verify_manifest_and_artefacts
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TRACE_RUN_ENCLAVE_INTEGRATION_TESTS") != "1",
-    reason="Requires live Enclave containers: mitmproxy-guard, clamav, scam-range",
-)
-
 
 def _scam_range_base() -> str:
     return os.environ.get("TRACE_SCAM_RANGE_URL", "http://scam-range:8099").rstrip("/")

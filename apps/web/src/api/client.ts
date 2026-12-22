@@ -1,3 +1,4 @@
+import { demo as USE_MOCK } from '@/lib/mode';
 import {
   INITIAL_INDICATORS,
   MOCK_ALERTS,
@@ -25,8 +26,6 @@ import type {
   WeakEdgeHypothesis,
 } from './types';
 
-const USE_MOCK = import.meta.env.VITE_USE_MOCK_API !== 'false';
-
 // Mutable in-memory store for interactive local demo & Playwright E2E flows
 let indicatorsStore: IndicatorSummary[] = INITIAL_INDICATORS.map((x) => ({ ...x }));
 const consolidatedStore: Record<string, IndicatorConsolidated> = structuredClone(MOCK_CONSOLIDATED);
@@ -44,18 +43,36 @@ function makeHeaders(token?: string): HeadersInit {
   return h;
 }
 
+function failure(status = 0): never {
+  window.dispatchEvent(new Event(status === 401 ? 'trace-expired' : 'trace-error'));
+  throw new Error(status === 403 ? 'Forbidden' : 'Request failed');
+}
+export async function request(url: string, token: string, method = 'GET', body?: unknown) {
+  if (USE_MOCK || !token) return failure();
+  const response = await fetch(url, {
+    method,
+    headers: makeHeaders(token),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(() => failure());
+  if (!response.ok) failure(response.status);
+  return response;
+}
 async function tryFetch<T>(url: string, init?: RequestInit): Promise<T | null> {
   if (USE_MOCK) return null;
-  try {
-    const res = await fetch(url, init);
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
+  const response = await fetch(url, init).catch(() => failure());
+  if (!response.ok) failure(response.status);
+  const data = await response.json().catch(() => failure());
+  if (!data) failure();
+  return data as T;
 }
 
 export const traceApi = {
+  async pending(
+    token: string,
+    offset = 0,
+  ): Promise<{ count: number; items: { action_id: string; indicator_id: string; version: string }[] }> {
+    return (await request('/v1/notices/pending?offset=' + offset, token)).json();
+  },
   async getKpis(token?: string): Promise<KPIMetrics> {
     const live = await tryFetch<KPIMetrics>('/v1/metrics/kpi', { headers: makeHeaders(token) });
     if (live) return live;
@@ -111,8 +128,7 @@ export const traceApi = {
       final_url: summary.canonical_value,
       domain: summary.canonical_value.replace(/^https?:\/\//, '').split('/')[0],
       website_type_ai: 'other_cyber_fraud',
-      website_type_verified:
-        summary.verification_status === 'confirmed' ? 'other_cyber_fraud' : null,
+      website_type_verified: summary.verification_status === 'confirmed' ? 'other_cyber_fraud' : null,
       blacklist_status: summary.registry_status,
       blacklist_source: 'internal_ccw',
       domain_created_at: summary.first_seen_at,
@@ -141,15 +157,34 @@ export const traceApi = {
     };
   },
 
-  async getExplainFlags(_assessmentId: string, token?: string): Promise<{
+  async getExplainFlags(
+    _assessmentId: string,
+    token?: string,
+  ): Promise<{
     ruleset_version: string;
     flags: ExplainFlag[];
+    overrides_applied?: unknown[];
+    notice_blocked?: boolean;
   }> {
     const live = await tryFetch<{ ruleset_version: string; flags: ExplainFlag[] }>(
       `/v1/assessments/${_assessmentId}/explain`,
       { headers: makeHeaders(token) },
     );
-    if (live) return live;
+    if (live) {
+      const raw = live as typeof live & {
+        overall?: { flags?: ExplainFlag[] };
+        payment?: { flags?: ExplainFlag[] };
+        overrides_applied?: unknown[];
+      };
+      const flags = raw.flags ?? [...(raw.payment?.flags ?? []), ...(raw.overall?.flags ?? [])];
+      return {
+        ...raw,
+        flags: flags.map((f: ExplainFlag & { explanation?: string; title?: string }) => ({
+          ...f,
+          description: f.description ?? f.explanation ?? f.title ?? f.id,
+        })),
+      };
+    }
     return { ruleset_version: 'tn-ccw-default-v1', flags: MOCK_EXPLAIN_FLAGS };
   },
 
@@ -212,9 +247,7 @@ export const traceApi = {
     );
     if (live) return live;
     indicatorsStore = indicatorsStore.map((item) =>
-      item.id === payload.indicator_id
-        ? { ...item, verification_status: payload.decision }
-        : item,
+      item.id === payload.indicator_id ? { ...item, verification_status: payload.decision } : item,
     );
     const existing = consolidatedStore[payload.indicator_id];
     if (existing) {
@@ -235,7 +268,10 @@ export const traceApi = {
         action: 'verification:submit',
         object_ref: `assessment:${payload.assessment_id}`,
         prev_hash: auditStore[auditStore.length - 1]?.hash || '0'.repeat(64),
-        hash: `${payload.indicator_id.replace(/[^a-f0-9]/g, 'a').slice(0, 8)}${Date.now().toString(16)}`.padEnd(64, 'f'),
+        hash: `${payload.indicator_id.replace(/[^a-f0-9]/g, 'a').slice(0, 8)}${Date.now().toString(16)}`.padEnd(
+          64,
+          'f',
+        ),
         details: { decision: payload.decision, category: payload.final_category },
       },
       ...auditStore,
@@ -271,27 +307,91 @@ export const traceApi = {
     return ids.length;
   },
 
-  async getGraph(indicatorId: string, token?: string): Promise<{
+  async getGraph(
+    indicatorId: string,
+    token?: string,
+    depth = 2,
+  ): Promise<{
     nodes: GraphNode[];
     edges: GraphEdge[];
     hypotheses: WeakEdgeHypothesis[];
+    suppression?: { suppressed_cdn_ip_edges: number; evaluated_at: string } | null;
   }> {
-    const live = await tryFetch<{ elements: { nodes: GraphNode[]; edges: GraphEdge[] } }>(
-      `/v1/indicators/${indicatorId}/graph?depth=2`,
-      { headers: makeHeaders(token) },
-    );
+    const live = await tryFetch<{
+      elements: { nodes: GraphNode[]; edges: GraphEdge[] };
+      hypotheses: WeakEdgeHypothesis[];
+      suppression?: { suppressed_cdn_ip_edges: number; evaluated_at: string } | null;
+    }>(`/v1/indicators/${indicatorId}/graph?depth=${depth}`, { headers: makeHeaders(token) });
     if (live?.elements) {
-      return { ...live.elements, hypotheses: hypothesesStore };
+      return { ...live.elements, hypotheses: live.hypotheses, suppression: live.suppression };
     }
+    if (live) return { ...(live as unknown as typeof MOCK_GRAPH_ELEMENTS), hypotheses: [] };
     return { ...MOCK_GRAPH_ELEMENTS, hypotheses: hypothesesStore };
   },
 
-  async decideHypothesis(id: string, status: 'approved' | 'rejected'): Promise<WeakEdgeHypothesis[]> {
+  async decideHypothesis(
+    id: string,
+    status: 'approved' | 'rejected',
+    version?: string,
+    rationale?: string,
+    token?: string,
+  ): Promise<WeakEdgeHypothesis[]> {
+    if (!USE_MOCK) {
+      await request('/v1/graph/hypotheses/' + id + '/decision', token!, 'POST', {
+        version,
+        decision: status,
+        rationale,
+      });
+      return [];
+    }
     hypothesesStore = hypothesesStore.map((h) => (h.id === id ? { ...h, status } : h));
     return [...hypothesesStore];
   },
 
-  async uploadBatch(file: File, actor: string): Promise<BatchSummary> {
+  async uploadBatch(
+    file: File,
+    actor: string,
+    token?: string,
+    profile?: string,
+    onProgress?: (n: number) => void,
+  ): Promise<BatchSummary> {
+    if (!USE_MOCK) {
+      const body = new FormData();
+      body.set('file', file);
+      if (profile) {
+        body.set('confirm_schema', 'true');
+        body.set('profile_id', profile);
+      }
+      return new Promise<BatchSummary>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/v1/ingest/batches');
+        xhr.responseType = 'json';
+        xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) onProgress?.(Math.round((e.loaded / e.total) * 100));
+        };
+        xhr.onload = () => {
+          const b = xhr.response;
+          if (xhr.status < 200 || xhr.status >= 300 || !b?.batch_id) {
+            window.dispatchEvent(new Event(xhr.status === 401 ? 'trace-expired' : 'trace-error'));
+            reject(new Error('Upload failed'));
+            return;
+          }
+          resolve({
+            ...b,
+            filename: file.name,
+            profile_name: b.mapping_profile,
+            detected_columns: b.column_map ?? {},
+            rejections: [],
+            valid_rows: b.accepted_count,
+            rejected_rows: b.rejected_count,
+            duplicate_rows: b.duplicate_count,
+          });
+        };
+        xhr.onerror = () => reject(new Error('Upload failed'));
+        xhr.send(body);
+      });
+    }
     const batch: BatchSummary = {
       ...MOCK_BATCH,
       batch_id: `batch-${Date.now()}`,
@@ -316,7 +416,13 @@ export const traceApi = {
 
   async draftNotice(
     indicatorId: string,
-    payload: { language: string; justification_facts: string; actor: string },
+    payload: {
+      language: string;
+      justification_facts: string;
+      actor: string;
+      addressee_kind?: string;
+      include_bsa_certificate?: boolean;
+    },
     token?: string,
   ): Promise<{
     action_id: string;
@@ -334,7 +440,8 @@ export const traceApi = {
       body: JSON.stringify({
         language: payload.language,
         justification_facts: payload.justification_facts,
-        include_bsa_certificate: true,
+        include_bsa_certificate: payload.include_bsa_certificate ?? true,
+        addressee_kind: payload.addressee_kind ?? 'registrar',
       }),
     });
     if (live) return live;
@@ -364,6 +471,8 @@ export const traceApi = {
   async approveNotice(
     actionId: string,
     approverId: string,
+    version: string | undefined,
+    reason: string,
     token?: string,
   ): Promise<{
     action_id: string;
@@ -379,7 +488,7 @@ export const traceApi = {
     }>(`/v1/actions/${actionId}/approve`, {
       method: 'POST',
       headers: makeHeaders(token),
-      body: JSON.stringify({ final_remarks: 'Approved via TRACE Four-Eyes Workbench' }),
+      body: JSON.stringify({ version, final_remarks: reason }),
     });
     if (live) return live;
     const record = {
@@ -409,12 +518,24 @@ export const traceApi = {
     const live = await tryFetch<{ items: AlertItem[] }>('/v1/alerts', {
       headers: makeHeaders(token),
     });
-    if (live?.items) return live.items;
+    if (live) {
+      const rows = (Array.isArray(live) ? live : live.items) as Array<
+        AlertItem & { acknowledged_by?: string; details?: Partial<AlertItem> }
+      >;
+      return rows.map((a) => ({
+        ...a,
+        acknowledged: !!a.acknowledged_by || a.acknowledged,
+        diff_summary: a.details?.diff_summary ?? a.diff_summary ?? {},
+        triage_summary: a.details?.triage_summary ?? a.triage_summary,
+        recommended_action: a.details?.recommended_action ?? a.recommended_action,
+      }));
+    }
     return [...alertsStore];
   },
 
   async ackAlert(id: string, token?: string): Promise<AlertItem[]> {
     await tryFetch(`/v1/alerts/${id}/ack`, { method: 'POST', headers: makeHeaders(token) });
+    if (!USE_MOCK) return this.listAlerts(token);
     alertsStore = alertsStore.map((a) => (a.id === id ? { ...a, acknowledged: true } : a));
     return [...alertsStore];
   },
@@ -423,40 +544,73 @@ export const traceApi = {
     const live = await tryFetch<{ items: AuditLogItem[] }>('/v1/audit', {
       headers: makeHeaders(token),
     });
-    if (live?.items) return live.items;
+    if (live) {
+      const rows = (Array.isArray(live) ? live : live.items) as Array<
+        AuditLogItem & { seq_no: number; event_hash: string }
+      >;
+      return rows.map((a) => ({ ...a, id: a.id ?? a.seq_no, hash: a.hash ?? a.event_hash }));
+    }
     return [...auditStore];
   },
 
-  async verifyAuditChain(token?: string): Promise<{ valid: boolean; checked: number }> {
+  async verifyAuditChain(
+    token?: string,
+  ): Promise<{ valid: boolean; checked: number; first_broken_seq?: number | null }> {
     const live = await tryFetch<{ valid: boolean; checked_count: number }>('/v1/audit/verify-chain', {
       headers: makeHeaders(token),
     });
-    if (live) return { valid: live.valid, checked: live.checked_count };
+    if (live) return { ...live, checked: live.checked_count };
     return { valid: true, checked: auditStore.length };
   },
 
-  async verifyEvidenceCapture(captureId: string, token?: string): Promise<{
+  async verifyEvidenceCapture(
+    captureId: string,
+    token?: string,
+  ): Promise<{
     capture_id: string;
     valid: boolean;
     artefacts_checked: number;
   }> {
-    const live = await tryFetch<{ capture_id: string; valid: boolean; artefacts_checked: number }>(
-      `/v1/evidence/${captureId}/verify`,
-      { headers: makeHeaders(token) },
-    );
-    if (live) return live;
+    const live = await tryFetch<{
+      capture_id: string;
+      valid: boolean;
+      checked_artefacts: number;
+      first_broken_seq?: number | null;
+    }>(`/v1/evidence/${captureId}/verify`, { headers: makeHeaders(token) });
+    if (live) return { ...live, artefacts_checked: live.checked_artefacts };
     return { capture_id: captureId, valid: true, artefacts_checked: 6 };
   },
 
-  async dryRunRuleset(yamlContent: string, token?: string): Promise<{
+  async dryRunRuleset(
+    yamlContent: string,
+    token?: string,
+  ): Promise<{
     total_replayed: number;
     upgraded_count: number;
     downgraded_count: number;
+    candidate_ruleset_version?: string;
+    deltas?: Array<{
+      assessment_id: string;
+      old_percentage: number;
+      new_percentage: number;
+      old_level: string;
+      new_level: string;
+      notice_blocked_changed: boolean;
+    }>;
   }> {
     const live = await tryFetch<{
       total_replayed: number;
       upgraded_count: number;
       downgraded_count: number;
+      candidate_ruleset_version?: string;
+      deltas?: Array<{
+        assessment_id: string;
+        old_percentage: number;
+        new_percentage: number;
+        old_level: string;
+        new_level: string;
+        notice_blocked_changed: boolean;
+      }>;
     }>('/v1/config/rulesets/dry-run', {
       method: 'POST',
       headers: makeHeaders(token),

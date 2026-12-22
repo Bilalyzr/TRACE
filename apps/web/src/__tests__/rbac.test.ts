@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEMO_PERSONAS } from '@/auth/auth';
-import { canApproveNotice, canBulkVerifyBenign, hasPermission } from '@/auth/rbac';
+import { isRecentAuth, canApproveNotice, canBulkVerifyBenign, hasPermission } from '@/auth/rbac';
 
 describe('RBAC & Four-Eyes UI gating', () => {
   it('enforces config_admin cannot verify or read evidence', () => {
@@ -41,4 +41,12 @@ describe('RBAC & Four-Eyes UI gating', () => {
     expect(canBulkVerifyBenign(25)).toBe(false);
     expect(canBulkVerifyBenign(82)).toBe(false);
   });
+});
+
+it('rejects stale, absent and future authentication times', () => {
+  const now = Math.floor(Date.now() / 1000);
+  for (const authTime of [0, now - 301, now + 60, Number.NaN]) {
+    expect(isRecentAuth({ ...DEMO_PERSONAS.supervisor, authTime })).toBe(false);
+  }
+  expect(isRecentAuth({ ...DEMO_PERSONAS.supervisor, authTime: now })).toBe(true);
 });

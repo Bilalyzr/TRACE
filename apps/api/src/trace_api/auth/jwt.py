@@ -102,7 +102,12 @@ def decode_oidc_token(
             detail="No recognized TRACE role in token",
         )
 
-    auth_time = int(claims.get("auth_time") or claims.get("iat") or 0)
+    for key in ("unit", "district"):
+        if not isinstance(claims.get(key), str) or not claims[key].strip():
+            raise HTTPException(status_code=403, detail="Missing TRACE scope")
+    auth_time = claims.get("auth_time")
+    if type(auth_time) is not int:
+        auth_time = 0
     amr_raw = claims.get("amr", [])
     amr = tuple(str(x) for x in amr_raw) if isinstance(amr_raw, list) else ()
 
@@ -110,8 +115,8 @@ def decode_oidc_token(
         user_id=str(claims["sub"]),
         username=str(claims.get("preferred_username") or claims["sub"]),
         roles=tuple(valid_roles),
-        unit=str(claims.get("unit") or "hq"),
-        district=str(claims.get("district") or "statewide"),
+        unit=claims["unit"].strip(),
+        district=claims["district"].strip(),
         auth_time=auth_time,
         amr=amr,
     )
@@ -144,7 +149,7 @@ async def get_current_user(
 def is_recent_auth(user: UserPrincipal, max_age_seconds: int | None = None) -> bool:
     """Return True if user's auth_time is within the allowed re-auth window (AUTH-3)."""
     max_age = max_age_seconds or get_settings().recent_auth_max_age_seconds
-    return user.auth_time > 0 and (int(time.time()) - user.auth_time) <= max_age
+    return user.auth_time > 0 and 0 <= (int(time.time()) - user.auth_time) <= max_age
 
 
 async def require_recent_auth(

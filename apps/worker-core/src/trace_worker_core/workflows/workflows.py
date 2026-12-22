@@ -60,6 +60,38 @@ class IndicatorWorkflow:
 
     @workflow.run
     async def run(self, inp: IndicatorWorkflowInput) -> IndicatorWorkflowResult:
+        if inp.operation_id:
+            stage = "acquire_verified"
+            try:
+                await workflow.execute_activity(
+                    stage, inp, retry_policy=_ACT_RETRY, start_to_close_timeout=_ACT_TIMEOUT
+                )
+                stage = "persist_verified"
+                state = await workflow.execute_activity(
+                    stage,
+                    inp,
+                    result_type=str,
+                    retry_policy=_ACT_RETRY,
+                    start_to_close_timeout=timedelta(minutes=5),
+                )
+                if state != "completed":
+                    await workflow.wait_condition(lambda: self._verification is not None)
+                    stage = "finish_review"
+                    state = await workflow.execute_activity(
+                        stage,
+                        args=[inp, self._verification],
+                        result_type=str,
+                        retry_policy=_ACT_RETRY,
+                        start_to_close_timeout=_ACT_TIMEOUT,
+                    )
+                return IndicatorWorkflowResult(inp.indicator_id, inp.provenance, state, "", "")
+            except Exception:
+                await workflow.execute_activity(
+                    "mark_failed",
+                    args=[inp.operation_id, stage],
+                    start_to_close_timeout=_ACT_TIMEOUT,
+                )
+                raise
         # 1. Resolve registry & guard whitelisted domains
         reg: RegistryResolution = await workflow.execute_activity(
             "resolve_registry",

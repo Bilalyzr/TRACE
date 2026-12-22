@@ -6,7 +6,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from trace_worker_core import MAX_INGEST_BYTES, format_rejection_report_csv
 
@@ -106,6 +106,18 @@ async def get_ingest_batch(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
     return {
+        "operations": [
+            dict(r)
+            for r in (
+                await session.execute(
+                    text(
+                        """SELECT id,indicator_id,state,error_code FROM workflow_operation
+            WHERE batch_id=:bid ORDER BY created_at,id"""
+                    ),
+                    {"bid": batch.id},
+                )
+            ).mappings()
+        ],
         "batch_id": str(batch.id),
         "source_name": batch.source_name,
         "unit": batch.unit,

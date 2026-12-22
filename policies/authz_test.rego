@@ -329,3 +329,14 @@ test_correlation_agent_cannot_create_exact_edges if {
 		"tool_name": "create_exact_edge",
 	}
 }
+
+test_decryption_scope if {
+    every role in ["analyst","supervisor","legal_reviewer","config_admin","system_admin","auditor"] {
+        user := {"roles":[role],"unit":"u","district":"d"}
+        decision := data.trace.authz.allow with input as {"user":user,"resource":{"unit":"u","district":"d"},"action":"complaint:decrypt"}
+        decision == (role == "supervisor")
+        not data.trace.authz.allow with input as {"user":user,"resource":{"unit":"u","district":"x"},"action":"complaint:decrypt"}
+        data.trace.authz.allow with input as {"user":user,"action":"api:access"}
+        not data.trace.authz.allow with input as {"user":{"roles":[role]},"action":"api:access"}
+    }
+}

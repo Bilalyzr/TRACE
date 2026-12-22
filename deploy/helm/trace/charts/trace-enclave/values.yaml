@@ -1,0 +1,28 @@
+services:
+  worker-enclave:
+    replicas: 2
+    sandbox: true
+    quarantine: true
+    evidence: true
+    secret: trace-enclave
+    command: [python, -m, trace_worker_enclave.worker]
+    env:
+      TRACE_MITMPROXY_URL: http://mitmproxy-guard:8888
+      TRACE_CLAMAV_HOST: clamav
+      TRACE_QUARANTINE_DIR: /quarantine
+  mitmproxy-guard:
+    sandbox: true
+    image: mitmproxy/mitmproxy:11.0.0
+    command: [mitmdump, --mode, regular, --listen-host, 0.0.0.0, --listen-port, "8888", -s, /scripts/egress_guard.py]
+    config: trace-guard
+    path: /scripts
+    env: {TRACE_QUARANTINE_DIR: /quarantine, TRACE_GUARDRAIL_LOG: /quarantine/events.jsonl}
+    port: 8888
+    quarantine: true
+    replicas: 2
+  clamav:
+    replicas: 2
+    image: clamav/clamav:1.4.2
+    port: 3310
+    memory: 2Gi
+    disk: /var/lib/clamav

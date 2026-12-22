@@ -1,0 +1,48 @@
+{{ $g := .Values.global }}
+{{ range $name,$glob := dict "trace-nats" "files/*.conf" "trace-realm" "files/*.json" "trace-policies" "files/*.rego" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ $name }}, namespace: {{ $g.core }}}
+data:
+{{ ($.Files.Glob $glob).AsConfig | indent 2 }}
+{{ end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: trace
+  namespace: {{ $g.core }}
+  annotations: {traefik.ingress.kubernetes.io/router.entrypoints: websecure, traefik.ingress.kubernetes.io/router.tls: "true"}
+spec:
+  ingressClassName: {{ $g.ingressClass }}
+  tls:
+    - hosts: [{{ $g.host }}, {{ (urlParse $g.oidc).host }}]
+      secretName: trace-tls
+  rules:
+    {{ range $host,$service := dict $g.host "api" (urlParse $g.oidc).host "keycloak" }}
+    - host: {{ $host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ $service }}, port: {name: main}}}
+    {{ end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: trace-migrate-{{ $g.tag | replace "." "-" }}
+  namespace: {{ $g.core }}
+  annotations: {argocd.argoproj.io/sync-wave: "1"}
+spec:
+  backoffLimit: 8
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: {{ $g.registry }}/api:{{ $g.tag }}
+          command: [alembic, upgrade, head]
+          envFrom: [{secretRef: {name: trace-migration}}]

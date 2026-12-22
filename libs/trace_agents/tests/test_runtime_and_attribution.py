@@ -188,7 +188,9 @@ def test_opa_tool_guard_and_constrained_payload_formats() -> None:
 
 def test_span_grounding_merge_policy_victim_segregation_and_registries() -> None:
     manifest = load_model_manifest()
-    assert any(m.id == "qwen3-8b-instruct-gguf" for m in manifest)
+    assert {"Qwen3-14B", "Qwen3-32B", "Qwen2.5-VL-7B-Instruct", "bge-m3"} <= {
+        m.id for m in manifest
+    }
 
     tpl = PromptRegistry().load("extraction_attribution", "v1")
     assert len(tpl.prompt_hash) == 64
