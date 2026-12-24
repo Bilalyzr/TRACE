@@ -12,7 +12,13 @@ from urllib.parse import urljoin, urlsplit
 from playwright.async_api import Page
 from pydantic import BaseModel, ConfigDict, Field
 
-from trace_agents import AgentRunConfig, AgentRuntime, LLMClientProtocol, OPAToolGuard
+from trace_agents import (
+    AgentRunConfig,
+    AgentRuntime,
+    KillSwitchProtocol,
+    LLMClientProtocol,
+    OPAToolGuard,
+)
 from trace_domain import FailureCode
 from trace_worker_enclave.collector import classify_failure
 
@@ -77,19 +83,28 @@ class BoundedNavigationAgent:
         llm_client: LLMClientProtocol,
         vlm_client: LLMClientProtocol | None = None,
         opa_guard: OPAToolGuard | None = None,
+        kill_switch: KillSwitchProtocol | None = None,
         max_steps: int = MAX_NAV_STEPS,
         max_seconds: float = MAX_NAV_SECONDS,
     ) -> None:
         self.llm_client = llm_client
         self.vlm_client = vlm_client
         self.opa_guard = opa_guard or OPAToolGuard()
-        self.runtime = AgentRuntime(llm_client=llm_client, opa_guard=self.opa_guard)
+        self.kill_switch = kill_switch
+        self.runtime = AgentRuntime(
+            llm_client=llm_client, opa_guard=self.opa_guard, kill_switch=kill_switch
+        )
         self.max_steps = min(max_steps, MAX_NAV_STEPS)
         self.max_seconds = min(max_seconds, MAX_NAV_SECONDS)
 
     async def navigate(self, page: Page, *, start_url: str) -> NavResult:
         t0 = time.monotonic()
-        start_host = (urlsplit(start_url).hostname or "").lower()
+        _start_parts = urlsplit(start_url)
+        _start_origin = (
+            _start_parts.scheme.lower(),
+            (_start_parts.hostname or "").lower(),
+            _start_parts.port or (443 if _start_parts.scheme.lower() == "https" else 80),
+        )
         steps: list[NavStepLog] = []
         halt_reason = "completed"
         failure_code: FailureCode | None = None
@@ -130,7 +145,11 @@ class BoundedNavigationAgent:
             active_runtime = self.runtime
             used_vlm = False
             if opaque_dom and self.vlm_client is not None:
-                active_runtime = AgentRuntime(llm_client=self.vlm_client, opa_guard=self.opa_guard)
+                active_runtime = AgentRuntime(
+                    llm_client=self.vlm_client,
+                    opa_guard=self.opa_guard,
+                    kill_switch=self.kill_switch,
+                )
                 used_vlm = True
 
             prompt_payload = {
@@ -186,21 +205,35 @@ class BoundedNavigationAgent:
 
             if decision.action == "goto_same_site" and decision.target:
                 next_url = urljoin(page.url, decision.target)
-                if (urlsplit(next_url).hostname or "").lower() != start_host:
+                _np = urlsplit(next_url)
+                _next_origin = (
+                    _np.scheme.lower(),
+                    (_np.hostname or "").lower(),
+                    _np.port or (443 if _np.scheme.lower() == "https" else 80),
+                )
+                if _next_origin != _start_origin:
                     halt_reason = "cross_origin_blocked"
                     break
                 await page.goto(next_url, wait_until="domcontentloaded", timeout=10000)
-            elif decision.action == "click_nonsubmit" and decision.target:
+            elif decision.action in ("click_nonsubmit", "open_modal") and decision.target:
                 loc = page.locator(decision.target).first
-                el_type = (await loc.get_attribute("type") or "").lower()
-                if el_type == "submit":
+                is_submit_ctrl = await loc.evaluate(
+                    """el => {
+                        const t = (el.getAttribute('type') || '').toLowerCase();
+                        const tag = el.tagName.toLowerCase();
+                        if (t === 'submit' || (tag === 'input' && t === 'image')) return true;
+                        if (tag === 'button' && (!t || t === 'submit') && el.closest('form')) {
+                            return true;
+                        }
+                        return false;
+                    }"""
+                )
+                if is_submit_ctrl:
                     halt_reason = "submit_button_guardrail_halt"
                     break
                 await loc.click(timeout=5000)
             elif decision.action == "scroll":
                 await page.evaluate("window.scrollBy(0, 600)")
-            elif decision.action == "open_modal" and decision.target:
-                await page.locator(decision.target).first.click(timeout=5000)
             elif decision.action == "read_dom":
                 await page.content()
             elif decision.action == "screenshot":

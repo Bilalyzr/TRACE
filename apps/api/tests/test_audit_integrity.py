@@ -170,3 +170,6 @@ async def test_audit_chain_permissions_tamper_detection_and_pgcrypto() -> None:
             assert broken["first_broken_id"] == target_id
     finally:
         app.dependency_overrides.clear()
+        async with app_sm() as cleanup:
+            await cleanup.execute(text("TRUNCATE TABLE audit_event RESTART IDENTITY"))
+            await cleanup.commit()

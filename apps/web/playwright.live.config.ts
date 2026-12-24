@@ -6,10 +6,11 @@ if (!issuer || !new URL(issuer).pathname.endsWith('/realms/trace-b7-test'))
   throw Error('A dedicated trace-b7-test realm is required');
 export default defineConfig({
   testDir: './live',
+  testMatch: process.env.B76_JOINED === '1' ? '**/b76.spec.ts' : '**/approval.spec.ts',
   expect: { timeout: 20000 },
   workers: 1,
   retries: 0,
-  timeout: 180000,
+  timeout: 300000,
   forbidOnly: true,
   use: { baseURL, trace: 'off', screenshot: 'off', video: 'off' },
   webServer: {

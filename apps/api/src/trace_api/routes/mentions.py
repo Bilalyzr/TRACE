@@ -28,7 +28,7 @@ from trace_api.auth import OPAClient, get_current_user, get_opa_client
 from trace_api.config import get_settings
 from trace_api.db.crypto import decrypt_pii, encrypt_pii
 from trace_api.db.models import Complaint, ConfigVersion, Indicator, Mention
-from trace_api.db.session import get_audit_sessionmaker, get_db_session
+from trace_api.db.session import get_app_sessionmaker, get_audit_sessionmaker, get_db_session
 from trace_domain import IndicatorType, MentionRole, RegistryStatus, UserPrincipal
 
 router = APIRouter(prefix="/v1/complaints", tags=["attribution"])
@@ -142,10 +142,28 @@ def _build_default_runtime() -> AgentRuntime:
         public_key=settings.langfuse_public_key,
         secret_key=settings.langfuse_secret_key,
     )
+
+    async def _db_kill_switch(agent_name: str) -> bool:
+        async with get_app_sessionmaker()() as sess:
+            rec = (
+                await sess.execute(
+                    select(ConfigVersion)
+                    .where(
+                        ConfigVersion.config_type == "agent_kill_switch",
+                        ConfigVersion.version_tag == agent_name,
+                    )
+                    .order_by(ConfigVersion.published_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if rec is None:
+                return True
+            return bool((rec.payload or {}).get("enabled", True))
+
     return AgentRuntime(
         llm_client=llm,
         opa_guard=opa_guard,
-        kill_switch=ValkeyKillSwitch(settings.valkey_url),
+        kill_switch=ValkeyKillSwitch(settings.valkey_url, db_fallback=_db_kill_switch),
         trace_logger=TraceLogger(audit_callback=_audit_sink, langfuse=langfuse),
     )
 
@@ -182,8 +200,9 @@ async def run_complaint_attribution(
     for m in res.merged_mentions:
         indicator_id: UUID | None = None
         encrypted_val: bytes | None = None
+        is_victim = bool(m.is_victim_pii or m.role == MentionRole.VICTIM)
 
-        if m.is_victim_pii or m.role == MentionRole.VICTIM:
+        if is_victim:
             # EXT-7: Strictly segregate victim PII; NEVER promote to indicator table
             encrypted_val = await encrypt_pii(session, m.value)
         elif m.promote_to_indicator:
@@ -207,15 +226,19 @@ async def run_complaint_attribution(
             complaint_id=complaint.id,
             indicator_id=indicator_id,
             mention_role=m.role.value,
-            is_victim_pii=m.is_victim_pii,
+            is_victim_pii=is_victim,
             encrypted_value=encrypted_val,
-            context_snippet=f"{m.source}:{m.confidence_tier}:{m.value}"[:200],
+            context_snippet=(
+                "[VICTIM_PII_ENCRYPTED]"
+                if is_victim
+                else f"{m.source}:{m.confidence_tier}:{m.value}"[:200]
+            ),
         )
         session.add(mention_row)
         persisted_mentions.append(
             {
                 "mention_id": str(mention_row.id),
-                "value": "[VICTIM_PII_ENCRYPTED]" if m.is_victim_pii else m.canonical_value,
+                "value": "[VICTIM_PII_ENCRYPTED]" if is_victim else m.canonical_value,
                 "type": m.indicator_type.value,
                 "role": m.role.value,
                 "confidence_tier": m.confidence_tier,

@@ -106,6 +106,28 @@ def validate(docs, profile, context=None):
     require(len(index) == len(docs), "Duplicate resource")
     core, dmz = "trace-core", "trace-enclave"
     require(any(k == "PostgresCluster" and ns == core for k, ns, _ in index), "Missing database")
+    pg = index["PostgresCluster", core, "trace-db"]["spec"]
+    backrest = pg["backups"]["pgbackrest"]
+    repository = backrest["repos"][0]
+    require(repository["name"] == "repo1" and repository.get("s3"), "Missing S3 backup repo")
+    require(set(repository["schedules"]) >= {"full", "diff"}, "Missing full or differential backup")
+    require(
+        pg["patroni"]["dynamicConfiguration"]["postgresql"]["parameters"]["archive_timeout"]
+        == "300s",
+        "WAL archival cadence changed",
+    )
+    offsite = index["CronJob", core, "offsite"]["spec"]
+    require(offsite["concurrencyPolicy"] == "Forbid", "Concurrent offsite backups")
+    offsite_pod = offsite["jobTemplate"]["spec"]["template"]["spec"]
+    restic = offsite_pod["containers"][0]
+    require(
+        any(m["mountPath"] == "/backup" and m.get("readOnly") for m in restic["volumeMounts"]),
+        "Offsite mirror must be read-only",
+    )
+    require(
+        "restic backup" in restic["args"][0] and "restic check" in restic["args"][0],
+        "Offsite snapshot or verification missing",
+    )
     runtime = index["RuntimeClass", None, "gvisor"]
     require(runtime["handler"] == "runsc", "Unexpected runtime")
     require(
@@ -115,6 +137,12 @@ def validate(docs, profile, context=None):
     for name in ("worker-enclave", "mitmproxy-guard"):
         pod = index["Deployment", dmz, name]["spec"]["template"]["spec"]
         require(pod.get("runtimeClassName") == "gvisor", name)
+        require(pod["securityContext"].get("fsGroup") == 1000, f"{name} quarantine group")
+        if name == "mitmproxy-guard":
+            require(
+                pod["containers"][0]["securityContext"].get("runAsUser") == 1000,
+                "Proxy must run as its unprivileged quarantine user",
+            )
         if profile == "state":
             require(pod["nodeSelector"]["trace.zone"] == "enclave", name)
     require(

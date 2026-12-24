@@ -36,6 +36,9 @@ class AddresseeContact:
 
 
 def default_addressees_path() -> Path:
+    configured = os.environ.get("TRACE_ADDRESSEES_PATH")
+    if configured:
+        return Path(configured)
     candidates = [
         Path("config/addressees.yaml"),
         Path(__file__).resolve().parents[5] / "config" / "addressees.yaml",
@@ -138,7 +141,7 @@ def render_docx_from_template(
         )
 
     tpl = DocxTemplate(str(template_path))
-    tpl.render(context)
+    tpl.render(context, autoescape=True)
     buf = io.BytesIO()
     tpl.save(buf)
     rendered_bytes = buf.getvalue()

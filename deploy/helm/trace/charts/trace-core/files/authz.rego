@@ -13,6 +13,7 @@ role_permissions := {
 		"ingest:read",
 		"ingest:write",
 		"indicator:read",
+		"indicator:collect",
 		"lookalike:read",
 		"whitelist:read",
 		"model:read",
@@ -38,6 +39,7 @@ role_permissions := {
 		"ingest:read",
 		"ingest:write",
 		"indicator:read",
+		"indicator:collect",
 		"indicator:verify",
 		"registry:seed",
 		"lookalike:read",
@@ -120,6 +122,7 @@ global_actions := {
 	"config:read",
 	"config:write",
 	"indicator:read",
+	"indicator:collect",
 	"lookalike:read",
 	"lookalike:scan",
 	"registry:seed",
@@ -140,6 +143,9 @@ global_actions := {
 # Unit / District ABAC row-scoping (REQ-RBAC-2)
 same_scope if {
 	input.action in global_actions
+	# Collection-level permission does not authorize a concrete out-of-scope row.
+	object.get(input.resource, "unit", null) == null
+	object.get(input.resource, "district", null) == null
 }
 
 same_scope if {

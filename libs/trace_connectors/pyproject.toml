@@ -14,6 +14,8 @@ dependencies = [
 
 [project.entry-points."trace.connectors"]
 internal_ccw = "trace_connectors.builtin:InternalCCWConnector"
+mock_domain_intel = "trace_connectors.mock_domain:MockDomainConnector"
+mock_blacklist = "trace_connectors.mock_blacklist:MockBlacklistConnector"
 abusech_urlhaus = "trace_connectors.builtin:URLhausConnector"
 abusech_threatfox = "trace_connectors.builtin:ThreatFoxConnector"
 openphish_community = "trace_connectors.builtin:OpenPhishConnector"

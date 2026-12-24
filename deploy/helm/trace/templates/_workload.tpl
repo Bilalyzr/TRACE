@@ -28,7 +28,12 @@ spec:
       annotations: {trace/config: {{ .checksum | default "" | quote }}}
     spec:
       automountServiceAccountToken: false
-      securityContext: {seccompProfile: {type: RuntimeDefault}}
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+        {{- if $s.quarantine }}
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        {{- end }}
       {{- if and (has $name (list "worker-enclave" "mitmproxy-guard")) (not $s.sandbox) }}
       {{- fail "Enclave worker and proxy require gVisor" }}
       {{- end }}
@@ -58,6 +63,11 @@ spec:
           image: {{ default (printf "%s/%s:%s" $g.registry $name $g.tag) $s.image | quote }}
           securityContext:
             allowPrivilegeEscalation: false
+            {{- if eq $name "mitmproxy-guard" }}
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            {{- end }}
             {{- if $s.sandbox }}
             capabilities: {drop: ["ALL"]}
             {{- end }}

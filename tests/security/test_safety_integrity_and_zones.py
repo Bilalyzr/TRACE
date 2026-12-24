@@ -195,3 +195,52 @@ def test_zone_isolation_compose_enforces_internal_core_and_nats_bridge() -> None
         (REPO_ROOT / "deploy" / "compose" / "keycloak" / "trace-realm.json").read_text("utf-8")
     )
     assert realm["ssoSessionIdleTimeout"] == 1800
+
+
+def test_worm_traversal_ssrf_formula_and_docx_escape_controls(tmp_path: Path) -> None:
+    """Regression checks for WORM containment, Enclave SSRF, CSV formulas, and DOCX escaping."""
+    import pytest
+    from trace_api.documents import (
+        ensure_default_templates,
+        extract_docx_text,
+        render_docx_from_template,
+    )
+    from trace_api.documents.templates import REQUIRED_APPENDIX_B_FIELDS
+    from trace_worker_core.ingest import RowRejection, format_rejection_report_csv
+    from trace_worker_enclave.mitmproxy_guard import GuardrailPolicyEngine
+
+    store = WORMStore(root_dir=tmp_path / "worm")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("topsecret", encoding="utf-8")
+    outside_sha = hashlib.sha256(b"topsecret").hexdigest()
+    for bad_ref in ("../secret.txt", str(outside), outside.as_uri()):
+        with pytest.raises(ValueError, match="WORM root"):
+            store.read_verified(bad_ref, outside_sha)
+        with pytest.raises(ValueError, match="WORM root"):
+            store.set_legal_hold(bad_ref, legal_hold=True)
+
+    engine = GuardrailPolicyEngine(
+        log_path=tmp_path / "guard.jsonl",
+        quarantine_dir=tmp_path / "quarantine",
+    )
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://nats:8222/varz",
+        "file:///etc/passwd",
+    ):
+        code, _ = engine.evaluate_request(method="GET", url=bad_url, body=b"")
+        assert code == 403
+
+    csv_out = format_rejection_report_csv(
+        [RowRejection(sheet="=1+1", row_number=2, complaint_id="@evil", reason='=CMD|"/c calc"!A0')]
+    )
+    assert "'=1+1" in csv_out
+    assert "'@evil" in csv_out
+    assert "'=CMD" in csv_out
+
+    tpl_paths = ensure_default_templates(tmp_path / "tpls")
+    ctx = dict.fromkeys(REQUIRED_APPENDIX_B_FIELDS, "verified-value")
+    ctx["addressee_name"] = "Grievance Officer <abuse@registrar.example>"
+    rendered = render_docx_from_template(tpl_paths["sec79_en"], ctx)
+    text = extract_docx_text(rendered)
+    assert "<abuse@registrar.example>" in text

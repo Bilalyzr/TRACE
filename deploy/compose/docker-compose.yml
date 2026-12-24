@@ -423,12 +423,24 @@ services:
   # COLLECTION ENCLAVE (enclave-net ONLY — controlled egress DMZ)
   # Both the worker and proxy require registered gVisor.
   # ============================================================================
+  enclave-guard-init:
+    image: mitmproxy/mitmproxy:11.0.0
+    user: "0:0"
+    entrypoint: ["sh", "-ec"]
+    command: ["mkdir -p /guard/quarantine && chown 0:1000 /guard /guard/quarantine && chmod 2770 /guard /guard/quarantine"]
+    network_mode: none
+    volumes:
+      - enclave-guard:/guard
+    restart: "no"
+
   mitmproxy-guard:
     image: mitmproxy/mitmproxy:11.0.0
     runtime: runsc
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    command: ["mitmdump", "--mode", "regular", "--listen-host", "0.0.0.0", "--listen-port", "8888", "-s", "/scripts/egress_guard.py"]
+    user: "1000:1000"
+    entrypoint: ["mitmdump"]
+    command: ["--mode", "regular", "--listen-host", "0.0.0.0", "--listen-port", "8888", "-s", "/scripts/egress_guard.py"]
     environment:
       TRACE_GUARDRAIL_LOG: /var/lib/trace/enclave/guardrail.jsonl
       TRACE_QUARANTINE_DIR: /var/lib/trace/enclave/quarantine
@@ -438,6 +450,9 @@ services:
     networks:
       - enclave-net
       - range-net
+    depends_on:
+      enclave-guard-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   clamav:
@@ -470,6 +485,7 @@ services:
       dockerfile: apps/worker-enclave/Dockerfile
     runtime: runsc
     cap_drop: [ALL]
+    group_add: ["1000"]
     security_opt: ["no-new-privileges:true"]
     command: ["python", "-m", "trace_worker_enclave.worker"]
     environment:

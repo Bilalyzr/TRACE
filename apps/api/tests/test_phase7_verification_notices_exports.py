@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import io
 import json
+import shutil
+import subprocess
 import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -32,11 +37,24 @@ from trace_api.db import (
     get_app_sessionmaker,
 )
 from trace_api.db.crypto import encrypt_pii
-from trace_api.db.models import Complaint, Mention
+from trace_api.db.models import Complaint, IngestBatch, Mention, Verification
 from trace_api.main import app
 from trace_api.routes.evidence import capture_index
+from trace_connectors.mock_blacklist import MockBlacklistConnector
+from trace_connectors.mock_domain import MockDomainConnector
 
+from trace_domain import IndicatorType
 from trace_evidence import EvidenceArtifactEntry, WORMStore, build_and_sign_manifest
+
+_SEED_SPEC = importlib.util.spec_from_file_location(
+    "seed_syn_fixture",
+    Path(__file__).resolve().parent / "fixtures" / "seed_syn.py",
+)
+assert _SEED_SPEC is not None and _SEED_SPEC.loader is not None
+_SEED_MOD = importlib.util.module_from_spec(_SEED_SPEC)
+_SEED_SPEC.loader.exec_module(_SEED_MOD)
+SYN_001 = _SEED_MOD.SYN_001
+seed_synthetic_fixtures = _SEED_MOD.seed_synthetic_fixtures
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
@@ -411,7 +429,7 @@ async def test_phase7_verification_notices_exports_and_config_gate(
                 f"/v1/indicators/{ind_linked}/recollect",
                 headers={"Authorization": f"Bearer {analyst_tok}"},
             )
-            assert r_recol.status_code == 202
+            assert r_recol.status_code == 202, r_recol.text
             status_path = "/v1/operations/" + r_recol.json()["job_id"]
             tracked = await client.get(status_path, headers=analyst)
             assert tracked.status_code == 200
@@ -631,7 +649,7 @@ async def test_phase7_verification_notices_exports_and_config_gate(
             final_docs = app_json["documents"]
             assert len(final_docs) == 6
 
-            # Verify DOCX + EN & TA PDFs via LibreOffice + pypdf: Tamil script & no placeholders
+            # Verify DOCX + EN & TA PDFs: Tamil script and no placeholders.
             annex_doc = next(d for d in final_docs if d["format"] == "annex_json")
             annex_url = "/v1/documents/" + annex_doc["document_id"]
             annex = await client.get(annex_url, headers=headers)
@@ -661,9 +679,20 @@ async def test_phase7_verification_notices_exports_and_config_gate(
                 headers={"Authorization": f"Bearer {legal_approver_tok}"},
             )
             assert r_pdf_ta.status_code == 200
-            ta_extracted = "\n".join(
-                (p.extract_text() or "") for p in PdfReader(io.BytesIO(r_pdf_ta.content)).pages
-            )
+            # LibreOffice uses PDF ActualText for complex Tamil glyph clusters.
+            # Poppler supports those clusters; keep the reader for local hosts without it.
+            if pdftotext := shutil.which("pdftotext"):
+                ta_extracted = subprocess.run(  # noqa: S603
+                    [pdftotext, "-enc", "UTF-8", "-", "-"],
+                    input=r_pdf_ta.content,
+                    capture_output=True,
+                    check=True,
+                    timeout=30,
+                ).stdout.decode("utf-8")
+            else:
+                ta_extracted = "\n".join(
+                    (p.extract_text() or "") for p in PdfReader(io.BytesIO(r_pdf_ta.content)).pages
+                )
             tamil_chars = [ch for ch in ta_extracted if "\u0b80" <= ch <= "\u0bff"]
             assert len(tamil_chars) >= 50
             assert "தமிழ்" in ta_extracted
@@ -742,6 +771,52 @@ async def test_phase7_verification_notices_exports_and_config_gate(
             )
             assert r_kpi.status_code == 200
             assert "g4_evidence_hashed_rate" in r_kpi.json()
+            assert r_kpi.json()["g1_baseline_minutes"] == 30
+            assert r_kpi.json()["total_indicators"] >= 4
+
+            # Unknown district cannot see the seeded district's inventory or evidence.
+            outside = _token(
+                rsa_priv,
+                user_id="outside-p7",
+                role="analyst",
+                unit="lab",
+                district="outside",
+            )
+            outside_headers = {"Authorization": f"Bearer {outside}"}
+            for path in (f"/v1/indicators/{ind_fraud}", f"/v1/indicators/{ind_fraud}/timeline"):
+                denial = await client.get(path, headers=outside_headers)
+                assert denial.status_code == 403
+            empty_kpi = await client.get("/v1/metrics/kpi", headers=outside_headers)
+            assert empty_kpi.status_code == 200
+            assert empty_kpi.json()["total_indicators"] == 0
+            assert empty_kpi.json()["g3_sla_ratio"] is None
+            assert empty_kpi.json()["g4_evidence_hashed_rate"] is None
+            for fmt in ("csv", "stix", "misp"):
+                export = await client.get(f"/v1/exports?format={fmt}", headers=outside_headers)
+                assert export.status_code == 200
+                assert f"scam-p7-{tag}.in" not in export.text
+            outside_xlsx = await client.get("/v1/exports?format=xlsx", headers=outside_headers)
+            assert outside_xlsx.status_code == 200
+            outside_book = openpyxl.load_workbook(io.BytesIO(outside_xlsx.content))
+            assert outside_book.active.max_row == 1
+
+            config_headers = {"Authorization": f"Bearer {cfg_tok}"}
+            history = await client.get("/v1/config/rulesets", headers=config_headers)
+            assert history.status_code == 200
+            yaml_content = history.json()["default_ruleset"]["yaml_content"]
+            assert yaml_content
+            preview = await client.post(
+                "/v1/config/rulesets/dry-run",
+                json={"yaml_content": yaml_content},
+                headers=config_headers,
+            )
+            assert preview.status_code == 200
+            refused = await client.post(
+                "/v1/config/rulesets/rollback",
+                json={"target_version_tag": history.json()["default_ruleset"]["version"]},
+                headers=config_headers,
+            )
+            assert refused.status_code == 409
 
             # 8. Config management + placeholder validation + rollback (CFG-1..3, NTC-8)
             r_bad_tpl = await client.put(
@@ -827,3 +902,276 @@ async def test_phase7_verification_notices_exports_and_config_gate(
             for row in obs_rows:
                 await cleanup.delete(row)
             await cleanup.commit()
+
+
+@pytest.mark.asyncio
+async def test_b76_kpi_accepted_operations_cohort() -> None:
+    """Only completed human reviews within the rolling cohort meet the SLA."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(key.public_key())
+    scope = "kpi-" + uuid4().hex[:12]
+    token = _token(key, user_id="supervisor-kpi", role="supervisor", unit="lab", district=scope)
+    indicator_id = uuid4()
+    sessions = get_app_sessionmaker()
+    now = datetime.now(UTC)
+    try:
+        async with sessions.begin() as session:
+            session.add(
+                Indicator(
+                    id=indicator_id,
+                    indicator_type="url",
+                    canonical_value=f"https://{scope}.test/",
+                    unit="lab",
+                    district=scope,
+                )
+            )
+            await session.flush()
+            for state, age, minutes in (
+                ("completed", 1, 10),
+                ("completed", 1, 240),
+                ("completed", 1, 241),
+                ("review", 1, None),
+                ("failed", 1, None),
+                ("completed", 31, 5),
+            ):
+                created = now - timedelta(days=age)
+                operation_id, assessment_id = uuid4(), None
+                if minutes is not None:
+                    assessment_id = uuid4()
+                    session.add(
+                        Assessment(
+                            id=assessment_id,
+                            indicator_id=indicator_id,
+                            unit="lab",
+                            district=scope,
+                            fraud_category="other_cyber_fraud",
+                            verification_status="confirmed",
+                        )
+                    )
+                    await session.flush()
+                    session.add(
+                        Verification(
+                            assessment_id=assessment_id,
+                            verifier_id="supervisor-kpi",
+                            decision="confirmed",
+                            verified_at=created + timedelta(minutes=minutes),
+                        )
+                    )
+                await session.execute(
+                    text("""INSERT INTO workflow_operation
+                    (id, logical_key, indicator_id, provenance, state, created_at, assessment_id)
+                    VALUES (:id, :key, :indicator, 'batch', :state, :created, :assessment)"""),
+                    {
+                        "id": operation_id,
+                        "key": str(operation_id),
+                        "indicator": indicator_id,
+                        "state": state,
+                        "created": created,
+                        "assessment": assessment_id,
+                    },
+                )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get(
+                "/v1/metrics/kpi", headers={"Authorization": f"Bearer {token}"}
+            )
+        assert response.status_code == 200
+        kpi = response.json()
+        assert kpi["g3_sla_eligible"] == 5
+        assert kpi["g3_sla_met"] == 2
+        assert kpi["g3_sla_pending"] == 1
+        assert kpi["g3_sla_ratio"] == 0.4
+        assert kpi["g1_completed_investigations"] == 3
+        assert kpi["g1_estimated_minutes_saved"] == -401
+    finally:
+        app.dependency_overrides.clear()
+        async with sessions.begin() as cleanup:
+            await cleanup.execute(
+                text("DELETE FROM workflow_operation WHERE indicator_id=:id"), {"id": indicator_id}
+            )
+            indicator = await cleanup.get(Indicator, indicator_id)
+            if indicator is not None:
+                await cleanup.delete(indicator)
+
+
+@pytest.mark.asyncio
+async def test_en01_mock_domain_connector_and_consolidated_fields() -> None:
+    """EN-01: MockDomainConnector returns syn001 fixture & GET /indicators/{id} exposes age."""
+    conn = MockDomainConnector()
+    obs = await conn.lookup(IndicatorType.DOMAIN, "syn001.example.in")
+    assert obs.matched is True
+    assert isinstance(obs.details["domain_age_days"], int)
+    assert len(obs.details["ips"]) > 0
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(key.public_key())
+    tok = _token(key, user_id="usr-anl-en01", role="analyst", unit="cyber-chennai")
+
+    sessions = get_app_sessionmaker()
+    ids: dict[str, Any] = {}
+    try:
+        async with sessions.begin() as sess:
+            ids = await seed_synthetic_fixtures(sess, unit="cyber-chennai", district="chennai")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            resp = await client.get(
+                f"/v1/indicators/{ids['syn001_indicator_id']}",
+                headers={"Authorization": f"Bearer {tok}"},
+            )
+        assert resp.status_code == 200
+        rec = resp.json()
+        assert isinstance(rec["domain_age_days"], int)
+        assert len(rec["hosting_ips"]) > 0
+        assert rec["fraud_type_ai"] == SYN_001["fraud_category"]
+        assert rec["website_type_ai"] == "job_portal"
+        assert rec["website_type_ai"] != rec["fraud_type_ai"]
+        assert isinstance(rec["payment_gateway"], str)
+        assert rec["payment_gateway"] == "Not Identified"
+        assert rec["blacklist_source"] == "internal_ccw"
+    finally:
+        app.dependency_overrides.clear()
+        if ids:
+            async with sessions.begin() as cleanup:
+                for k in ("syn001_indicator_id", "syn002_indicator_id", "shared_reported_id"):
+                    row = await cleanup.get(Indicator, ids[k])
+                    if row is not None:
+                        await cleanup.delete(row)
+                await cleanup.execute(
+                    text("DELETE FROM complaint WHERE batch_id = :bid"), {"bid": ids["batch_id"]}
+                )
+                batch = await cleanup.get(IngestBatch, ids["batch_id"])
+                if batch is not None:
+                    await cleanup.delete(batch)
+
+
+@pytest.mark.asyncio
+async def test_ti01_five_blacklist_states_and_source_lookup() -> None:
+    """TI-01: all 5 MockBlacklistConnector states map cleanly to status & source."""
+    bl = MockBlacklistConnector()
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(key.public_key())
+    tok = _token(key, user_id="usr-anl-ti01", role="analyst", unit="cyber-chennai")
+
+    cases = [
+        ("pay-scam-confirmed.in", "confirmed_blacklisted", "mock_ccw"),
+        ("pay-scam-reported.in", "reported", "mock_ccw"),
+        ("pay-scam-suspected.in", "suspected", "mock_urlhaus"),
+        ("legitimate-business.in", "not_found", "mock_ccw"),
+        ("unresolvable-404-domain.in", "unknown", None),
+    ]
+    sessions = get_app_sessionmaker()
+    seeded_ids: list[Any] = []
+    try:
+        async with sessions.begin() as sess:
+            for domain, exp_state, exp_src in cases:
+                obs_res = await bl.lookup(IndicatorType.DOMAIN, domain)
+                assert obs_res.details["blacklist_state"] == exp_state
+                iid = uuid4()
+                seeded_ids.append((iid, exp_state, exp_src))
+                sess.add(
+                    Indicator(
+                        id=iid,
+                        indicator_type="domain",
+                        canonical_value=f"{iid.hex[:6]}-{domain}",
+                        blacklist_status=exp_state,
+                        unit="cyber-chennai",
+                        district="chennai",
+                    )
+                )
+                await sess.flush()
+                if exp_state != "unknown":
+                    sess.add(
+                        Observation(
+                            indicator_id=iid,
+                            source=obs_res.source_name,
+                            observation_type="blacklist",
+                            payload=obs_res.details,
+                        )
+                    )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            for iid, exp_state, exp_src in seeded_ids:
+                resp = await client.get(
+                    f"/v1/indicators/{iid}",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                assert resp.status_code == 200
+                body = resp.json()
+                assert body["blacklist_status"] == exp_state
+                assert body["blacklist_source"] == exp_src
+    finally:
+        app.dependency_overrides.clear()
+        async with sessions.begin() as cleanup:
+            for iid, _, _ in seeded_ids:
+                row = await cleanup.get(Indicator, iid)
+                if row is not None:
+                    await cleanup.delete(row)
+
+
+@pytest.mark.asyncio
+async def test_no02_blocked_notice_states_return_non_200() -> None:
+    """NO-02: pending, rejected, benign, no-evidence, and unauthorized notice requests fail."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(key.public_key())
+    analyst_tok = _token(key, user_id="usr-anl-no02", role="analyst", unit="cyber-chennai")
+    unauth_tok = _token(key, user_id="usr-cfg-no02", role="config_admin", unit="cyber-chennai")
+
+    sessions = get_app_sessionmaker()
+    created_ids: list[Any] = []
+    try:
+        async with sessions.begin() as sess:
+            for idx, vstatus in enumerate(
+                ("pending", "rejected", "benign_false_positive", "confirmed")
+            ):
+                iid = uuid4()
+                created_ids.append(iid)
+                sess.add(
+                    Indicator(
+                        id=iid,
+                        indicator_type="url",
+                        canonical_value=f"https://no02-{idx}-{iid.hex[:6]}.in/",
+                        unit="cyber-chennai",
+                        district="chennai",
+                    )
+                )
+                await sess.flush()
+                sess.add(
+                    Assessment(
+                        indicator_id=iid,
+                        fraud_category="job_offer_fraud",
+                        risk_score=75.0,
+                        verification_status=vstatus,
+                        verified_by="usr-sup-no02" if vstatus == "confirmed" else None,
+                        unit="cyber-chennai",
+                        district="chennai",
+                    )
+                )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            for iid in created_ids:
+                resp = await client.post(
+                    f"/v1/actions/{iid}/notice",
+                    json={"language": "en", "addressee_kind": "registrar"},
+                    headers={"Authorization": f"Bearer {analyst_tok}"},
+                )
+                assert resp.status_code not in (200, 201)
+
+            unauth_resp = await client.post(
+                f"/v1/actions/{created_ids[-1]}/notice",
+                json={"language": "en", "addressee_kind": "registrar"},
+                headers={"Authorization": f"Bearer {unauth_tok}"},
+            )
+            assert unauth_resp.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+        async with sessions.begin() as cleanup:
+            for iid in created_ids:
+                row = await cleanup.get(Indicator, iid)
+                if row is not None:
+                    await cleanup.delete(row)

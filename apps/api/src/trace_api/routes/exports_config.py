@@ -17,7 +17,7 @@ import stix2
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from pymisp import MISPEvent
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trace_api.audit import AuditService
@@ -26,9 +26,11 @@ from trace_api.db.models import (
     Action,
     Artifact,
     Assessment,
+    Capture,
     Cluster,
     ConfigVersion,
     Indicator,
+    IngestBatch,
 )
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_api.documents import (
@@ -124,7 +126,12 @@ async def export_indicators_and_ti(
             (
                 await session.execute(
                     select(Assessment)
-                    .where(Assessment.indicator_id.in_(ind_ids))
+                    .join(Indicator, Assessment.indicator_id == Indicator.id)
+                    .where(
+                        Assessment.indicator_id.in_(ind_ids),
+                        Assessment.unit == Indicator.unit,
+                        Assessment.district == Indicator.district,
+                    )
                     .order_by(Assessment.created_at.desc())
                 )
             )
@@ -235,6 +242,11 @@ async def export_indicators_and_ti(
         "first_seen_at",
         "last_seen_at",
     ]
+
+    def _safe_cell(val: object) -> str:
+        s = "" if val is None else str(val)
+        return f"'{s}" if s.startswith(("=", "+", "-", "@", "\t", "\r")) else s
+
     if format == "xlsx":
         wb = openpyxl.Workbook()
         ws = wb.active
@@ -242,7 +254,7 @@ async def export_indicators_and_ti(
         ws.title = "FRD_C_Export"
         ws.append(cols)
         for r in records:
-            ws.append([r.get(c, "") for c in cols])
+            ws.append([_safe_cell(r.get(c, "")) for c in cols])
         out_buf = io.BytesIO()
         wb.save(out_buf)
         return Response(
@@ -255,7 +267,7 @@ async def export_indicators_and_ti(
     writer = csv.DictWriter(csv_buf, fieldnames=cols)
     writer.writeheader()
     for r in records:
-        writer.writerow({c: r.get(c, "") for c in cols})
+        writer.writerow({c: _safe_cell(r.get(c, "")) for c in cols})
     return Response(
         content=csv_buf.getvalue().encode("utf-8"),
         media_type="text/csv; charset=utf-8",
@@ -265,22 +277,26 @@ async def export_indicators_and_ti(
 
 @router.get("/reports/daily")
 async def generate_daily_batch_report(
-    _user: Annotated[UserPrincipal, Depends(require_policy("export:read"))],
+    user: Annotated[UserPrincipal, Depends(require_policy("export:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     format: Annotated[str, Query(pattern="^(json|pdf)$")] = "json",
 ) -> Response:
     """Daily Batch Report covering volumes, repeats, high-risk, clusters, and actions (RPT-3)."""
     since = datetime.now(UTC) - timedelta(days=1)
-    inds = (await session.execute(select(Indicator))).scalars().all()
+    statewide = (user.unit, user.district) == ("hq", "statewide")
+
+    def scoped(model: Any) -> Any:
+        stmt = select(model)
+        if not statewide:
+            stmt = stmt.where(model.unit == user.unit, model.district == user.district)
+        return stmt
+
+    inds = (await session.scalars(scoped(Indicator))).all()
     recent_ass = (
-        (await session.execute(select(Assessment).where(Assessment.created_at >= since)))
-        .scalars()
-        .all()
-    )
-    clusters = (await session.execute(select(Cluster))).scalars().all()
-    actions = (
-        (await session.execute(select(Action).where(Action.created_at >= since))).scalars().all()
-    )
+        await session.scalars(scoped(Assessment).where(Assessment.created_at >= since))
+    ).all()
+    clusters = (await session.scalars(scoped(Cluster))).all()
+    actions = (await session.scalars(scoped(Action).where(Action.created_at >= since))).all()
 
     repeat_count = sum(1 for i in inds if i.complaint_count > 1)
     high_or_crit = sum(1 for a in recent_ass if a.risk_score >= 50.0)
@@ -316,36 +332,114 @@ async def generate_daily_batch_report(
 
 @router.get("/metrics/kpi")
 async def get_unit_kpis(
-    _user: Annotated[UserPrincipal, Depends(require_policy("kpi:read"))],
+    user: Annotated[UserPrincipal, Depends(require_policy("kpi:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, object]:
-    """Compute PRD Section 1.3 G1-G6 pilot KPI metrics (RPT-5)."""
-    inds = (await session.execute(select(Indicator))).scalars().all()
-    ass_rows = (await session.execute(select(Assessment))).scalars().all()
-    arts = (await session.execute(select(Artifact))).scalars().all()
-    clusters = (await session.execute(select(Cluster))).scalars().all()
-    actions = (await session.execute(select(Action))).scalars().all()
+    """Scoped inventory and a rolling 30-day investigation cohort."""
+    statewide = (user.unit, user.district) == ("hq", "statewide")
 
-    total_inds = len(inds)
-    repeat_inds = sum(1 for i in inds if i.complaint_count > 1)
-    hashed_arts = sum(1 for a in arts if len(a.sha256) == 64)
-    confirmed = sum(
-        1 for a in ass_rows if a.verification_status == VerificationStatus.CONFIRMED.value
+    def scoped(model: Any) -> Any:
+        stmt = select(model)
+        return (
+            stmt
+            if statewide
+            else stmt.where(model.unit == user.unit, model.district == user.district)
+        )
+
+    inds = (await session.scalars(scoped(Indicator))).all()
+    ass_rows = (await session.scalars(scoped(Assessment))).all()
+    clusters = (await session.scalars(scoped(Cluster))).all()
+    actions = (await session.scalars(scoped(Action))).all()
+    art_query = (
+        select(Artifact)
+        .join(Capture, Artifact.capture_id == Capture.id)
+        .join(Indicator, Capture.indicator_id == Indicator.id)
     )
-    wl_blocked = sum(1 for a in ass_rows if a.whitelisted_conflict)
-    clustered_members = sum(1 for i in inds if i.cluster_id is not None)
-    cluster_count = max(1, len(clusters))
-
+    if not statewide:
+        art_query = art_query.where(
+            Indicator.unit == user.unit, Indicator.district == user.district
+        )
+    arts = (await session.scalars(art_query)).all()
+    now = datetime.now(UTC)
+    since = now - timedelta(days=30)
+    params = {
+        "statewide": statewide,
+        "unit": user.unit,
+        "district": user.district,
+        "since": since,
+        "now": now,
+    }
+    cohort = (
+        (
+            await session.execute(
+                text("""SELECT o.created_at,o.state,
+        (SELECT min(v.verified_at) FROM verification v WHERE v.assessment_id=o.assessment_id
+          AND v.verified_at>=o.created_at AND v.verified_at<=:now) AS verified_at
+        FROM workflow_operation o JOIN indicator i ON i.id=o.indicator_id
+        WHERE o.monitor_id IS NULL AND o.created_at>=:since AND o.created_at<=:now
+        AND (:statewide OR (i.unit=:unit AND i.district=:district))"""),
+                params,
+            )
+        )
+        .mappings()
+        .all()
+    )
+    elapsed = [
+        (r.verified_at - r.created_at).total_seconds() / 60
+        for r in cohort
+        if r.state == "completed" and r.verified_at is not None
+    ]
+    within = sum(v <= 240 for v in elapsed)
+    batch_rows = (
+        await session.scalars(
+            scoped(IngestBatch)
+            .where(IngestBatch.schema_confirmed.is_(True))
+            .order_by(IngestBatch.created_at.desc(), IngestBatch.id)
+            .limit(10)
+        )
+    ).all()
+    total_inds = len(inds)
+    repeat_inds = sum(i.complaint_count > 1 for i in inds)
+    hashed = sum(len(a.sha256) == 64 for a in arts)
+    member_count = sum(i.cluster_id is not None for i in inds)
+    baseline = 30
     return {
+        "g1_baseline_minutes": baseline,
+        "g1_estimated_minutes_saved": round(sum(baseline - v for v in elapsed), 2)
+        if elapsed
+        else None,
+        "g1_completed_investigations": len(elapsed),
         "g2_repeat_indicator_count": repeat_inds,
-        "g2_repeat_recognition_ratio": round(repeat_inds / total_inds, 4) if total_inds else 0.0,
-        "g4_evidence_hashed_rate": round(hashed_arts / len(arts), 4) if arts else 1.0,
-        "g5_whitelist_conflicts_guarded": wl_blocked,
-        "g6_avg_indicators_per_cluster": round(clustered_members / cluster_count, 2),
+        "g2_repeat_recognition_ratio": round(repeat_inds / total_inds, 4) if total_inds else None,
+        "g3_sla_eligible": len(cohort),
+        "g3_sla_met": within,
+        "g3_sla_pending": sum(r.state not in ("completed", "blocked", "failed") for r in cohort),
+        "g3_sla_ratio": round(within / len(cohort), 4) if cohort else None,
+        "window_start": since.isoformat(),
+        "window_end": now.isoformat(),
+        "g4_evidence_hashed_rate": round(hashed / len(arts), 4) if arts else None,
+        "g5_whitelist_conflicts_guarded": sum(a.whitelisted_conflict for a in ass_rows),
+        "g6_avg_indicators_per_cluster": round(member_count / len(clusters), 2)
+        if clusters
+        else None,
         "total_indicators": total_inds,
-        "confirmed_assessments": confirmed,
+        "confirmed_assessments": sum(
+            a.verification_status == VerificationStatus.CONFIRMED.value for a in ass_rows
+        ),
         "total_actions": len(actions),
-        "final_notices_issued": sum(1 for a in actions if a.status == "final"),
+        "final_notices_issued": sum(a.status == "final" for a in actions),
+        "recent_batches": [
+            {
+                "batch_id": str(b.id),
+                "created_at": b.created_at.isoformat(),
+                "file_sha256": b.file_sha256,
+                "total_rows": b.record_count,
+                "valid_rows": b.accepted_count,
+                "rejected_rows": b.rejected_count,
+                "duplicate_rows": b.duplicate_count,
+            }
+            for b in batch_rows
+        ],
     }
 
 
@@ -434,15 +528,10 @@ async def update_config_kind(
     if not await opa.check_allow(action="config:write", user=user, resource={}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
+    if kind == "rulesets":
+        raise HTTPException(409, "Use the dedicated ruleset publish endpoint")
     if kind == "notice_templates":
         _validate_notice_template_payload(body.payload)
-    elif kind == "rulesets" and "yaml_content" in body.payload:
-        try:
-            parse_ruleset_yaml(str(body.payload["yaml_content"]))
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid ruleset: {exc}"
-            ) from exc
 
     canonical_json = json.dumps(body.payload, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
@@ -532,6 +621,9 @@ async def rollback_config_kind(
         )
     if not await opa.check_allow(action="config:write", user=user, resource={}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
+
+    if kind == "rulesets":
+        raise HTTPException(409, "Ruleset rollback requires coordinated runtime activation")
 
     target = (
         (

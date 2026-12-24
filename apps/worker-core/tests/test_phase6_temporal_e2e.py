@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 from scam_range.assets import generate_cluster_favicon_png
 from scam_range.pages import CLUSTER_MERCHANT_ID, CLUSTER_VPA, render_site_14_cluster
+from temporalio.client import Client
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 from trace_worker_core.monitoring import (
@@ -112,9 +114,15 @@ async def test_temporal_e2e_cluster14_and_monitoring_mutation() -> None:
         is_whitelisted=True,
     )
     acts = CoreWorkflowActivities(enclave_bridge=bridge, state=state)
+    address = os.getenv("TRACE_TEST_TEMPORAL_ADDRESS")
+    environment = (
+        WorkflowEnvironment.from_client(await Client.connect(address))
+        if address
+        else await WorkflowEnvironment.start_time_skipping()
+    )
 
     async with (
-        await WorkflowEnvironment.start_time_skipping() as env,
+        environment as env,
         Worker(
             env.client,
             task_queue=TASK_QUEUE,

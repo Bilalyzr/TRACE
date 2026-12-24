@@ -62,7 +62,11 @@ class ValkeyKillSwitch:
 
         if self._db_fallback is not None:
             return await self._db_fallback(agent_name)
-        return True
+        logger.error(
+            "Valkey kill-switch unavailable for %s and no DB fallback; failing closed",
+            agent_name,
+        )
+        return False
 
     async def set_enabled(self, agent_name: str, enabled: bool) -> None:
         key = f"trace:kill_switch:{agent_name}"

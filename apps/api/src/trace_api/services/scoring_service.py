@@ -67,19 +67,13 @@ async def promote_payment_indicators(
                 )
 
         for cid in complaint_ids or []:
-            mention_stmt = (
-                pg_insert(Mention)
-                .values(
-                    id=uuid4(),
-                    complaint_id=cid,
-                    indicator_id=ind_id,
-                    role=MentionRole.SUSPECT.value,
-                    extraction_method="payment_intel",
-                    confidence=0.95,
-                    span_start=0,
-                    span_end=0,
-                )
-                .on_conflict_do_nothing(index_elements=["complaint_id", "indicator_id", "role"])
+            mention_stmt = pg_insert(Mention).values(
+                id=uuid4(),
+                complaint_id=cid,
+                indicator_id=ind_id,
+                mention_role=MentionRole.SUSPECT.value,
+                is_victim_pii=False,
+                context_snippet="payment_intel",
             )
             await session.execute(mention_stmt)
 

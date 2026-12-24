@@ -19,6 +19,7 @@ from trace_api.audit import AuditService
 from trace_api.auth import OPAClient, get_current_user, get_opa_client, require_policy
 from trace_api.db.models import Alert, Cluster, Edge, Indicator
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
+from trace_api.services.ingest_service import _load_effective_whitelist, is_domain_whitelisted
 from trace_domain import IndicatorType, RegistryStatus, UserPrincipal
 from trace_extract import canonicalize_indicator
 from trace_graph import build_cytoscape_neighborhood
@@ -276,18 +277,27 @@ async def decide_graph_hypothesis(
 @router.post("/indicators/lookup", status_code=status.HTTP_202_ACCEPTED)
 async def adhoc_indicator_lookup(
     payload: AdHocLookupRequest,
-    user: Annotated[UserPrincipal, Depends(require_policy("indicator:read"))],
+    user: Annotated[UserPrincipal, Depends(require_policy("indicator:collect"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, object]:
     """Ad-hoc lookup entering IndicatorWorkflow with provenance='manual' (W3)."""
     canonical = (
         canonicalize_indicator(payload.indicator_type, payload.value) or payload.value.strip()
     )
+    suffixes, domains = await _load_effective_whitelist(session)
+    whitelisted = (
+        is_domain_whitelisted(canonical, suffixes=suffixes, domains=domains)
+        if payload.indicator_type in (IndicatorType.DOMAIN, IndicatorType.URL)
+        else False
+    )
+    if whitelisted:
+        raise HTTPException(403, "Lookup target is whitelisted")
     ins = pg_insert(Indicator).values(
         id=uuid4(),
         indicator_type=payload.indicator_type.value,
         canonical_value=canonical,
         registry_status=RegistryStatus.NEW.value,
+        is_whitelisted=False,
         unit=user.unit,
         district=user.district,
         complaint_count=1,

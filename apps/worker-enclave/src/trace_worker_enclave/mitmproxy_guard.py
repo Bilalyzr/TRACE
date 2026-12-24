@@ -19,6 +19,50 @@ from urllib.parse import urlsplit
 
 ALLOWED_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 DOWNLOAD_EXTENSIONS = (".apk", ".exe", ".msi", ".bat", ".scr", ".zip", ".rar")
+_INTERNAL_SSRF_HOSTS = frozenset(
+    {
+        "nats",
+        "clamav",
+        "mitmproxy-guard",
+        "postgres",
+        "opa",
+        "keycloak",
+        "openbao",
+        "valkey",
+        "temporal",
+        "temporal-ui",
+        "api",
+        "worker-core",
+        "worker-enclave",
+        "traefik",
+        "langfuse",
+        "prometheus",
+        "grafana",
+        "loki",
+        "metadata.google.internal",
+    }
+)
+_INTERNAL_SSRF_PORTS = frozenset({4222, 8222, 5432, 6379, 8181, 8200, 7233, 3310})
+
+
+def _is_blocked_ssrf_target(url: str) -> bool:
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return True
+    host = (parsed.hostname or "").lower()
+    if not host or host in _INTERNAL_SSRF_HOSTS:
+        return True
+    if host.startswith("169.254.") or host in {"::", "::1"}:
+        return True
+    try:
+        import ipaddress
+
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_unspecified or ip_obj.is_link_local:
+            return True
+    except ValueError:
+        pass
+    return bool(parsed.port in _INTERNAL_SSRF_PORTS)
 
 
 class GuardrailPolicyEngine:
@@ -75,6 +119,10 @@ class GuardrailPolicyEngine:
             reason = f"TRACE_EGRESS_GUARD_BLOCKED: forbidden method={upper} has_body={has_body}"
             self._log_block(event_type="GUARDRAIL_BLOCKED", method=upper, url=url, reason=reason)
             return 403, reason
+        if _is_blocked_ssrf_target(url):
+            reason = "TRACE_EGRESS_GUARD_BLOCKED: internal/metadata SSRF target forbidden"
+            self._log_block(event_type="GUARDRAIL_BLOCKED", method=upper, url=url, reason=reason)
+            return 403, reason
 
         self._total_requests += 1
         if self._total_requests > self.max_crawl_budget:
@@ -103,7 +151,7 @@ class GuardrailPolicyEngine:
         headers: dict[str, str],
         content: bytes,
         duration_ms: float = 0.0,
-    ) -> None:
+    ) -> str | None:
         self.har_entries.append(
             {
                 "startedDateTime": datetime.now(UTC).isoformat(),
@@ -120,6 +168,7 @@ class GuardrailPolicyEngine:
         ctype = headers.get("content-type", "").lower()
         is_download = (
             "attachment" in disp
+            or "application/octet-stream" in ctype
             or "application/vnd.android.package-archive" in ctype
             or urlsplit(url).path.lower().endswith(DOWNLOAD_EXTENSIONS)
         )
@@ -135,6 +184,8 @@ class GuardrailPolicyEngine:
                     "quarantine_path": str(q_file),
                 }
             )
+            return digest
+        return None
 
 
 _POLICY = GuardrailPolicyEngine()
@@ -158,14 +209,23 @@ try:
     def response(flow: http.HTTPFlow) -> None:  # pragma: no cover
         if flow.response is None:
             return
+        for key in ("x-trace-quarantine", "x-trace-ip", "x-trace-cert-sha256"):
+            flow.response.headers.pop(key, None)
         headers = {k.lower(): v for k, v in flow.response.headers.items()}
-        _POLICY.record_response(
+        content = flow.response.content or flow.response.raw_content or b""
+        digest = _POLICY.record_response(
             method=flow.request.method,
             url=flow.request.pretty_url,
             status_code=flow.response.status_code,
             headers=headers,
-            content=flow.response.raw_content or b"",
+            content=content,
         )
+        if digest is not None:
+            flow.response = http.Response.make(
+                403,
+                b"TRACE download quarantined",
+                {"Content-Type": "text/plain; charset=utf-8", "x-trace-quarantine": digest},
+            )
 
 except ImportError:
     # mitmproxy package is installed inside the mitmproxy-guard container

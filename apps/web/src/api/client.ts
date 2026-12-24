@@ -520,12 +520,25 @@ export const traceApi = {
     });
     if (live) {
       const rows = (Array.isArray(live) ? live : live.items) as Array<
-        AlertItem & { acknowledged_by?: string; details?: Partial<AlertItem> }
+        AlertItem & {
+          acknowledged_by?: string;
+          details?: Partial<AlertItem> & {
+            diff?: Record<string, { old: unknown; new: unknown }>;
+          };
+        }
       >;
       return rows.map((a) => ({
         ...a,
         acknowledged: !!a.acknowledged_by || a.acknowledged,
-        diff_summary: a.details?.diff_summary ?? a.diff_summary ?? {},
+        diff_summary:
+          a.details?.diff_summary ??
+          a.diff_summary ??
+          Object.fromEntries(
+            Object.entries(a.details?.diff ?? {}).map(([key, diff]) => [
+              key,
+              { before: JSON.stringify(diff.old), after: JSON.stringify(diff.new) },
+            ]),
+          ),
         triage_summary: a.details?.triage_summary ?? a.triage_summary,
         recommended_action: a.details?.recommended_action ?? a.recommended_action,
       }));

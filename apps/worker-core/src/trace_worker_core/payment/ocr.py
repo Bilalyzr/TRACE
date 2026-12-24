@@ -80,6 +80,20 @@ def _try_tesseract_ocr(img_arr: np.ndarray[tuple[int, ...], np.dtype[np.uint8]])
                 config="--psm 6",
             )
             if isinstance(text, str) and text.strip():
+                # Mixed-script recognition can mistake Latin bank codes for digits.
+                # Recover only well-formed IFSC candidates from an English OCR pass.
+                if (
+                    lang == "eng+tam"
+                    and "ifsc" in text.casefold()
+                    and not _IFSC_OCR_RE.search(text)
+                ):
+                    with contextlib.suppress(Exception):
+                        english = pytesseract.image_to_string(
+                            Image.fromarray(img_arr), lang="eng", config="--psm 6"
+                        )
+                        candidates = _IFSC_OCR_RE.findall(english)
+                        if candidates:
+                            text += "\n" + "\n".join(candidates)
                 return text.strip()
     return None
 

@@ -10,6 +10,8 @@ from trace_connectors.builtin import (
     URLhausConnector,
     WebRiskStubConnector,
 )
+from trace_connectors.mock_blacklist import MockBlacklistConnector
+from trace_connectors.mock_domain import MockDomainConnector
 from trace_connectors.sdk import (
     BaseConnector,
     ConnectorMetadata,
@@ -24,6 +26,8 @@ __all__ = [
     "ConnectorMetadata",
     "ConnectorObservation",
     "InternalCCWConnector",
+    "MockBlacklistConnector",
+    "MockDomainConnector",
     "OpenPhishConnector",
     "PassiveDNSStubConnector",
     "PhishTankStubConnector",

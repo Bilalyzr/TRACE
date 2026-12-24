@@ -19,6 +19,51 @@ from mitmproxy import http
 
 ALLOWED_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 DOWNLOAD_EXTENSIONS = (".apk", ".exe", ".msi", ".bat", ".scr", ".zip", ".rar")
+_INTERNAL_SSRF_HOSTS = frozenset(
+    {
+        "nats",
+        "clamav",
+        "mitmproxy-guard",
+        "postgres",
+        "opa",
+        "keycloak",
+        "openbao",
+        "valkey",
+        "temporal",
+        "temporal-ui",
+        "api",
+        "worker-core",
+        "worker-enclave",
+        "traefik",
+        "langfuse",
+        "prometheus",
+        "grafana",
+        "loki",
+        "metadata.google.internal",
+    }
+)
+_INTERNAL_SSRF_PORTS = frozenset({4222, 8222, 5432, 6379, 8181, 8200, 7233, 3310})
+
+
+def _is_blocked_ssrf(url: str) -> bool:
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return True
+    host = (parsed.hostname or "").lower()
+    if not host or host in _INTERNAL_SSRF_HOSTS:
+        return True
+    if host.startswith("169.254.") or host in {"::", "::1"}:
+        return True
+    try:
+        import ipaddress
+
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_unspecified or ip_obj.is_link_local:
+            return True
+    except ValueError:
+        pass
+    return bool(parsed.port in _INTERNAL_SSRF_PORTS)
+
 
 _DOMAIN_HITS: dict[str, deque[float]] = defaultdict(deque)
 _TOTAL_REQUESTS = 0
@@ -65,6 +110,7 @@ def request(flow: http.HTTPFlow) -> None:
         or has_body
         or is_form
         or (is_navigation and "?" in flow.request.pretty_url)
+        or _is_blocked_ssrf(flow.request.pretty_url)
     ):
         reason = "TRACE_EGRESS_GUARD_BLOCKED: outbound body or mutating HTTP method forbidden"
         _log_block("GUARDRAIL_BLOCKED", method, flow.request.pretty_url, reason)

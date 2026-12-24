@@ -29,9 +29,29 @@ from trace_evidence import (
     WORMStore,
     build_and_sign_manifest,
 )
+from trace_worker_enclave.mitmproxy_guard import _is_blocked_ssrf_target
 from trace_worker_enclave.quarantine import QuarantineResult, QuarantineScanner
 
 ALLOWED_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+async def _safe_passive_get(
+    client: httpx.AsyncClient, url: str, *, max_redirects: int = 3
+) -> httpx.Response | None:
+    cur = url
+    for _ in range(max_redirects + 1):
+        if _is_blocked_ssrf_target(cur):
+            return None
+        resp = await client.get(cur)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            loc = resp.headers.get("location")
+            if not loc:
+                return resp
+            cur = urljoin(cur, loc)
+            continue
+        return resp
+    return None
+
 
 _GUARDRAIL_INIT_SCRIPT = """
 (() => {
@@ -349,7 +369,7 @@ async def collect_url(
     resp_headers: dict[str, str] = {}
     nav_error: str | None = None
     resolved_ip = None
-    intercepted: set[str] = set()
+    intercepted: dict[str, str] = {}
 
     with tempfile.TemporaryDirectory() as tmpdir:
         har_path = Path(tmpdir) / "network.har"
@@ -382,7 +402,8 @@ async def collect_url(
                 def _on_response(resp: Any) -> None:
                     digest = resp.headers.get("x-trace-quarantine")
                     if digest:
-                        intercepted.add(digest)
+                        name = urlsplit(resp.url).path.rsplit("/", 1)[-1] or "download.bin"
+                        intercepted.setdefault(digest, name)
                     if resp.request.is_navigation_request():
                         redirect_chain.append(
                             {
@@ -479,17 +500,21 @@ async def collect_url(
     page_flags["meta_tags"] = meta_tags
 
     # Quarantine & scan download links via passive GET through proxy (COL-8)
-    client_kwargs: dict[str, Any] = {"timeout": 10.0, "follow_redirects": True}
+    client_kwargs: dict[str, Any] = {"timeout": 10.0, "follow_redirects": False}
     if effective_proxy:
         client_kwargs["proxy"] = effective_proxy
     async with httpx.AsyncClient(**client_kwargs) as client:
         for dl_url in page_flags.get("download_links", []):
             try:
-                r = await client.get(dl_url)
+                r = await _safe_passive_get(client, dl_url)
+                if r is None:
+                    continue
+                fname = urlsplit(dl_url).path.rsplit("/", 1)[-1] or "download.bin"
                 if digest := r.headers.get("x-trace-quarantine"):
-                    intercepted.add(digest)
+                    intercepted.setdefault(digest, fname)
+                elif r.status_code == 403 and r.content == b"TRACE download quarantined":
+                    raise RuntimeError("Proxy could not persist quarantined download")
                 elif r.status_code == 200 and r.content:
-                    fname = urlsplit(dl_url).path.rsplit("/", 1)[-1] or "download.bin"
                     qres = scanner.scan_and_quarantine(r.content, filename=fname)
                     quarantine_results.append(qres)
             except httpx.HTTPError:
@@ -505,8 +530,8 @@ async def collect_url(
         if fav_match:
             fav_url = urljoin(final_url, fav_match.group(1))
         try:
-            fr = await client.get(fav_url)
-            if fr.status_code == 200 and fr.content:
+            fr = await _safe_passive_get(client, fav_url)
+            if fr is not None and fr.status_code == 200 and fr.content:
                 _store_artefact("favicon", "favicon.ico", fr.content)
                 page_flags["favicon_sha256"] = hashlib.sha256(fr.content).hexdigest()
         except httpx.HTTPError:
@@ -521,13 +546,14 @@ async def collect_url(
     resolved_ip = resp_headers.get("x-trace-ip")
     if cert := resp_headers.get("x-trace-cert-sha256"):
         page_flags["tls_cert"] = {"sha256": cert}
-    for digest in intercepted:
+    proxy_spool = Path(os.environ.get("TRACE_QUARANTINE_DIR", str(scanner.quarantine_dir)))
+    for digest, filename in intercepted.items():
         if not re.fullmatch("[a-f0-9]{64}", digest):
             raise ValueError("Invalid proxy quarantine reference")
-        blob = (scanner.quarantine_dir / f"{digest}.quarantine").read_bytes()
+        blob = (proxy_spool / f"{digest}.quarantine").read_bytes()
         if hashlib.sha256(blob).hexdigest() != digest:
             raise ValueError("Quarantine integrity failure")
-        quarantine_results.append(scanner.scan_and_quarantine(blob, filename=f"{digest}.bin"))
+        quarantine_results.append(scanner.scan_and_quarantine(blob, filename=filename))
     if any(not result.clamav_scanned for result in quarantine_results):
         raise RuntimeError("Download quarantined: ClamAV scan incomplete")
 

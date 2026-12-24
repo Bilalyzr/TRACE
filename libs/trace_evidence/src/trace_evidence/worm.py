@@ -60,7 +60,13 @@ class WORMStore:
             self.root.mkdir(parents=True, exist_ok=True)
 
     def _key_to_path(self, storage_key: str) -> Path:
-        return (self.root / storage_key).resolve()
+        raw = Path(storage_key)
+        if raw.is_absolute() or ".." in raw.parts:
+            raise ValueError(f"Evidence path escapes WORM root: {storage_key}")
+        candidate = (self.root / raw).resolve()
+        if not candidate.is_relative_to(self.root):
+            raise ValueError(f"Evidence path escapes WORM root: {storage_key}")
+        return candidate
 
     def write_bytes(
         self,
@@ -164,11 +170,26 @@ class WORMStore:
             raw_path = unquote(parsed.path)
             if os.name == "nt" and raw_path.startswith("/"):
                 raw_path = raw_path[1:]
-            return Path(raw_path)
-        candidate = Path(path_str)
-        if candidate.is_absolute():
-            return candidate
-        return self._key_to_path(path_str)
+            candidate = Path(raw_path)
+        else:
+            candidate = Path(path_str)
+            if not candidate.is_absolute():
+                resolved = self._key_to_path(path_str)
+                self._reject_symlinks(resolved)
+                return resolved
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(self.root):
+            raise ValueError(f"Evidence path escapes WORM root: {path_str}")
+        self._reject_symlinks(candidate)
+        return resolved
+
+    def _reject_symlinks(self, path: Path) -> None:
+        rel = path.resolve().relative_to(self.root)
+        cur = self.root
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"Symlink disallowed in WORM path: {cur}")
 
     def read_verified(self, storage_uri_or_key: str | Path, expected_sha256: str) -> bytes:
         """Read bytes from WORM store and verify SHA-256 digest."""

@@ -242,6 +242,11 @@ def compute_monitor_diff(
     )
 
 
+def _safe_export_cell(val: object) -> str:
+    s = "" if val is None else str(val)
+    return f"'{s}" if s.startswith(("=", "+", "-", "@", "\t", "\r")) else s
+
+
 def export_alerts_csv(rows: list[dict[str, Any]]) -> bytes:
     """Export monitoring alerts as UTF-8 CSV (MON-6)."""
     buf = io.StringIO()
@@ -249,20 +254,20 @@ def export_alerts_csv(rows: list[dict[str, Any]]) -> bytes:
     writer = csv.DictWriter(buf, fieldnames=cols)
     writer.writeheader()
     for row in rows:
-        writer.writerow({k: row.get(k, "") for k in cols})
+        writer.writerow({k: _safe_export_cell(row.get(k, "")) for k in cols})
     return buf.getvalue().encode("utf-8")
 
 
 def export_alerts_xlsx(rows: list[dict[str, Any]]) -> bytes:
     """Export monitoring alerts as XLSX workbook (MON-6)."""
     buf = io.BytesIO()
-    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True, "strings_to_formulas": False})
     ws = wb.add_worksheet("MonitoringAlerts")
     cols = ["id", "indicator_id", "severity", "title", "acknowledged_by", "created_at", "details"]
     for c_idx, col in enumerate(cols):
         ws.write(0, c_idx, col)
     for r_idx, row in enumerate(rows, start=1):
         for c_idx, col in enumerate(cols):
-            ws.write(r_idx, c_idx, str(row.get(col, "")))
+            ws.write(r_idx, c_idx, _safe_export_cell(row.get(col, "")))
     wb.close()
     return buf.getvalue()

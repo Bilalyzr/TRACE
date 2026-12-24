@@ -227,13 +227,18 @@ async def mutate_whitelist_endpoint(
 @router.post("/lookalikes/check")
 async def check_lookalike_domain(
     payload: LookalikeCheckRequest,
-    _user: Annotated[UserPrincipal, Depends(require_policy("lookalike:read"))],
+    user: Annotated[UserPrincipal, Depends(require_policy("lookalike:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, object]:
     engine = LookalikeEngine()
     homo = inspect_homoglyphs(payload.domain)
     watchlist_matches = engine.check_domain(payload.domain, threshold=payload.threshold)
-    db_fuzzy = await find_pg_trgm_lookalikes(session, domain=payload.domain)
+    db_fuzzy = await find_pg_trgm_lookalikes(
+        session,
+        domain=payload.domain,
+        unit=user.unit,
+        district=user.district,
+    )
     return {
         "domain": payload.domain,
         "homoglyph": {
@@ -259,4 +264,6 @@ async def run_watchlist_scan(
     user: Annotated[UserPrincipal, Depends(require_policy("lookalike:scan"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, object]:
-    return await scan_watchlist_against_registry(session, actor=user.user_id)
+    return await scan_watchlist_against_registry(
+        session, actor=user.user_id, unit=user.unit, district=user.district
+    )

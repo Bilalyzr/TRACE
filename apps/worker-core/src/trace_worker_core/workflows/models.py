@@ -130,6 +130,8 @@ class ClassificationSummary:
     rationale: str = ""
     evidence_ids: list[str] = field(default_factory=list)
     recommendation_only: bool = True
+    website_type: str = ""
+    fraud_type: str = ""
 
 
 @dataclass

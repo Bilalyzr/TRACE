@@ -6,6 +6,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import yaml
@@ -52,12 +53,23 @@ def _load_static_whitelist() -> tuple[set[str], set[str]]:
 
 
 def is_domain_whitelisted(domain_or_url: str, *, suffixes: set[str], domains: set[str]) -> bool:
+    raw = str(domain_or_url or "").strip().lower()
+    host = (urlsplit(raw).hostname or raw) if "://" in raw else raw.split("/")[0].split(":")[0]
+    host = host.strip(".")
+    candidates: set[str] = set()
+    if host:
+        candidates.add(host)
     canon = canonicalize_indicator(IndicatorType.DOMAIN, domain_or_url)
-    if canon is None:
+    if canon is not None:
+        candidates.add(canon)
+    if not candidates:
         return False
-    if canon in domains:
-        return True
-    return any(canon == suf or canon.endswith(f".{suf}") for suf in suffixes)
+    for c in candidates:
+        if c in domains or any(c.endswith(f".{d}") for d in domains):
+            return True
+        if any(c == suf or c.endswith(f".{suf}") for suf in suffixes):
+            return True
+    return False
 
 
 async def _get_known_schema_fingerprints(session: AsyncSession) -> set[str]:
@@ -224,6 +236,10 @@ async def ingest_batch_file(
     }
 
     valid_list = list(prepared.valid_rows)
+    if (unit, district) != ("hq", "statewide"):
+        from dataclasses import replace as _dc_replace
+
+        valid_list = [_dc_replace(r, unit=unit, district=district) for r in valid_list]
     if valid_list:
         c_stmt = text(
             """

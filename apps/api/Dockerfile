@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tesseract-ocr-tam \
         libzbar0 \
         libreoffice-writer \
+        poppler-utils \
         fonts-noto-core \
         fonts-lohit-taml \
     && rm -rf /var/lib/apt/lists/*

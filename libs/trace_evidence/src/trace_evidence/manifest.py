@@ -163,8 +163,20 @@ def build_and_sign_manifest(
 def verify_manifest_and_artefacts(
     manifest: CaptureManifest,
     store: WORMStore,
+    *,
+    trusted_public_keys_hex: set[str] | None = None,
 ) -> ManifestVerificationResult:
     """Recompute SHA-256 of every stored artefact and verify Ed25519 manifest signature (EVD-3)."""
+    if trusted_public_keys_hex is not None and (
+        manifest.public_key_hex.lower() not in {k.lower() for k in trusted_public_keys_hex}
+    ):
+        return ManifestVerificationResult(
+            valid=False,
+            capture_id=manifest.capture_id,
+            checked_artefacts=0,
+            signature_valid=False,
+            reason="Manifest signer public key not pinned in trusted set",
+        )
     canonical = _canonical_manifest_body(
         capture_id=manifest.capture_id,
         job_id=manifest.job_id,

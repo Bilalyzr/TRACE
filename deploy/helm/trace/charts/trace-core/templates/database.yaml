@@ -37,6 +37,9 @@ spec:
         repo1-s3-uri-style: path
         repo1-retention-full: "4"
         repo1-path: /trace/pg16
+      manual:
+        repoName: repo1
+        options: [--type=full]
       repos:
         - name: repo1
           schedules: {full: "0 1 * * 0", diff: "0 1 * * 1-6"}
@@ -61,7 +64,13 @@ spec:
           containers:
             - name: restic
               image: restic/restic:0.17.3
-              args: [backup, --tag, trace-pgbackrest, /backup]
+              command: [/bin/sh, -ec]
+              args:
+                - |
+                  test -s /backup/backup/db/backup.info
+                  test -s /backup/archive/db/archive.info
+                  restic backup --tag trace-pgbackrest /backup
+                  restic check --read-data-subset=5%
               envFrom: [{secretRef: {name: restic-offsite}}]
               volumeMounts: [{name: repository, mountPath: /backup, readOnly: true}]
           volumes:

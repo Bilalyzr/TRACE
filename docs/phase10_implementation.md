@@ -157,6 +157,8 @@ Follow the [frontend implementation checklist](phase10_implementation.mf). Compl
 
 Use [database and backup manifests](../deploy/helm/trace/charts/trace-core/templates/database.yaml), the [RGW verification script](../scripts/verify_rgw_lock.py), [operational runbooks](runbooks/phase10.md) and [demo script](demo_script.md).
 
+The [B4 acceptance record](phase10_b4.md) contains measured local recovery and retention results and outstanding deployment gates.
+
 - [ ] **Storage.** Use a dedicated bucket ending in -acceptance with Object Lock enabled at creation. Set TRACE_EVIDENCE_BACKEND=rgw, endpoint, bucket, approved retention and test credentials. Run `python scripts/verify_rgw_lock.py`. It creates a retained test object and attempts deletion of that version. Confirm the test principal has version-delete permission so an IAM denial cannot masquerade as retention enforcement. Verify old versions remain readable after a new write.
 - [ ] **Recovery.** Check pgBackRest full and differential backups, continuous WAL arrival, the read-only repository mirror, encrypted restic offsite snapshots and evidence replication. Restore into a separate cluster following the runbook. Record UTC outage time T0, newest recovered acknowledged commit Tc and verified service restoration T1. Require T0 − Tc ≤ 900 seconds and T1 − T0 ≤ 14,400 seconds. Measure both. A configured archive interval does not prove either target.
 - [ ] **Security.** Exercise all six roles, district isolation, MFA enrollment, fresh approval authentication, self-approval rejection, whitelist override history, audit writer restrictions and tamper detection. Confirm the restored system can still decrypt authorized records and verify historical signatures.

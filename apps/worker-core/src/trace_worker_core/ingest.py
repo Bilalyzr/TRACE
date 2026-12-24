@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -268,9 +270,16 @@ def prepare_ingest_batch(
     )
 
 
+def _safe_csv_cell(val: object) -> str:
+    s = "" if val is None else str(val)
+    return f"'{s}" if s.startswith(("=", "+", "-", "@", "\t", "\r")) else s
+
+
 def format_rejection_report_csv(rejections: list[dict[str, Any]] | tuple[RowRejection, ...]) -> str:
     """Render downloadable CSV rejection report (ING-5)."""
-    lines = ["sheet,row_number,complaint_id,reason"]
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["sheet", "row_number", "complaint_id", "reason"])
     for item in rejections:
         if isinstance(item, RowRejection):
             sheet, row_num, cid, reason = (
@@ -284,6 +293,7 @@ def format_rejection_report_csv(rejections: list[dict[str, Any]] | tuple[RowReje
             row_num = int(item.get("row_number", 0))
             cid = str(item.get("complaint_id", ""))
             reason = str(item.get("reason", ""))
-        escaped_reason = reason.replace('"', '""')
-        lines.append(f'"{sheet}",{row_num},"{cid}","{escaped_reason}"')
-    return "\n".join(lines) + "\n"
+        writer.writerow(
+            [_safe_csv_cell(sheet), row_num, _safe_csv_cell(cid), _safe_csv_cell(reason)]
+        )
+    return buf.getvalue()

@@ -55,6 +55,31 @@ class EnclaveBridgeProtocol(Protocol):
     async def enrich(self, indicator_id: str, domain: str) -> EnrichmentOutcome: ...
 
 
+_FRAUD_CATEGORY_TO_WEBSITE_TYPE: dict[str, str] = {
+    "investment_trading_scam": "investment_portal",
+    "job_recruitment_scam": "job_portal",
+    "instant_loan_app_scam": "loan_website",
+    "customer_care_impersonation": "fake_customer_care_website",
+    "digital_arrest_extortion": "scam_fraud_landing_page",
+    "govt_scheme_impersonation": "fake_govt_portal",
+    "kyc_banking_phishing": "phishing_website",
+    "upi_qr_payment_scam": "fraudulent_payment_website",
+    "ecommerce_marketplace_fraud": "fake_ecommerce_website",
+    "crypto_ponzi_fraud": "cryptocurrency_scam_website",
+    "apk_malware_dropper": "malware_malicious_download_website",
+    "parcel_customs_scam": "fake_courier_customs_portal",
+    "sextortion_blackmail": "extortion_scam_landing_page",
+    "romance_matrimonial_scam": "fake_matrimonial_dating_site",
+    "otp_card_vishing": "card_otp_phishing_site",
+    "utility_bill_scam": "fake_utility_billing_portal",
+    "lottery_prize_scam": "fake_lottery_prize_portal",
+    "remote_access_tech_support": "tech_support_scam_website",
+    "illegal_betting_gaming": "illegal_betting_gaming_site",
+    "mule_payment_infrastructure": "mule_payment_gateway_site",
+    "other_cyber_fraud": "suspicious_website",
+}
+
+
 class InMemoryGraphState:
     """Thread/async-safe stateful store used by activities & Temporal E2E test runner."""
 
@@ -131,7 +156,18 @@ class CoreWorkflowActivities:
         if self.enclave_bridge is not None:
             enr = await self.enclave_bridge.enrich(inp.indicator_id, host)
         else:
-            enr = EnrichmentOutcome(domain=host)
+            from trace_connectors.mock_domain import MockDomainConnector
+
+            dom_obs = await MockDomainConnector().lookup(IndicatorType.DOMAIN, host)
+            det = dom_obs.details if dom_obs.matched else {}
+            enr = EnrichmentOutcome(
+                domain=host,
+                ips=list(det.get("ips", [])),
+                nameservers=list(det.get("nameservers", [])),
+                hosting_provider=str(det.get("hosting_provider", "")),
+                registrar=str(det.get("registrar", "")),
+                created_at=det.get("created_at"),
+            )
         self.state.enrichments[inp.indicator_id] = enr
         return enr
 
@@ -140,17 +176,20 @@ class CoreWorkflowActivities:
         host = urlsplit(inp.url_or_value).hostname or inp.url_or_value
         connectors = discover_connectors()
         matched_sources: list[str] = []
+        blacklist_state: str | None = None
         for name, conn in sorted(connectors.items()):
-            if not conn.is_enabled():
+            if not conn.is_enabled() or name == "mock_domain_intel":
                 continue
             obs = await conn.lookup(IndicatorType.DOMAIN, host)
+            if "blacklist_state" in obs.details:
+                blacklist_state = str(obs.details["blacklist_state"])
             if obs.matched:
                 matched_sources.append(name)
         return ThreatIntelOutcome(
             checked=True,
             matched=bool(matched_sources),
             sources=matched_sources,
-            blacklist_status="reported" if matched_sources else "not_found",
+            blacklist_status=blacklist_state or ("reported" if matched_sources else "not_found"),
         )
 
     @activity.defn
@@ -313,15 +352,16 @@ class CoreWorkflowActivities:
     ) -> ClassificationSummary:
         ev_ids = cap.evidence_ids or [f"evd-{inp.indicator_id}"]
         if self.classification_llm is None:
+            _primary = "investment_trading_scam" if "C03" in cnt.red_flags else "other_cyber_fraud"
             return ClassificationSummary(
-                primary_category="investment_trading_scam"
-                if "C03" in cnt.red_flags
-                else "other_cyber_fraud",
+                primary_category=_primary,
                 secondary_categories=[],
                 confidence=0.75,
                 rationale="Deterministic rule fallback classification pending human verification.",
                 evidence_ids=ev_ids,
                 recommendation_only=True,
+                website_type=_FRAUD_CATEGORY_TO_WEBSITE_TYPE.get(_primary, "suspicious_website"),
+                fraud_type=_primary,
             )
 
         agent = ClassificationAgent(llm_client=self.classification_llm)
@@ -347,6 +387,8 @@ class CoreWorkflowActivities:
                 rationale="Classification routed to human review.",
                 evidence_ids=ev_ids,
                 recommendation_only=True,
+                website_type="suspicious_website",
+                fraud_type="other_cyber_fraud",
             )
         return ClassificationSummary(
             primary_category=res.output.primary_category,
@@ -355,6 +397,11 @@ class CoreWorkflowActivities:
             rationale=res.output.rationale,
             evidence_ids=list(res.output.evidence_ids),
             recommendation_only=True,
+            website_type=getattr(res.output, "website_type", None)
+            or _FRAUD_CATEGORY_TO_WEBSITE_TYPE.get(
+                res.output.primary_category, "suspicious_website"
+            ),
+            fraud_type=getattr(res.output, "fraud_type", None) or res.output.primary_category,
         )
 
     @activity.defn
@@ -366,11 +413,23 @@ class CoreWorkflowActivities:
         pay: PaymentOutcome,
         cnt: ContentKitOutcome,
     ) -> ScoreSummary:
+        domain_age_days: int | None = None
+        if enr.created_at:
+            try:
+                created_dt = datetime.fromisoformat(enr.created_at.replace("Z", "+00:00"))
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=UTC)
+                domain_age_days = max(0, (datetime.now(UTC) - created_dt).days)
+            except ValueError:
+                domain_age_days = None
+
         snapshot = {
             "indicator": {"is_whitelisted": reg.is_whitelisted},
             "payment": pay.scoring_context,
             "domain": {
                 "created_at": enr.created_at,
+                "domain_age_days": domain_age_days,
+                "ips": list(enr.ips),
                 "rdap_checked": enr.rdap_checked,
                 "whois_privacy_or_unavailable": enr.whois_privacy_or_unavailable,
                 "dns_checked": enr.dns_checked,
@@ -519,11 +578,11 @@ class CoreWorkflowActivities:
             curr = MonitorSnapshot(
                 indicator_id=iid,
                 domain=prev.domain,
-                ips=list(enr.ips) or list(prev.ips),
-                dns_records={"A": list(enr.ips) or list(prev.ips), "NS": list(enr.nameservers)},
-                hosting_provider=enr.hosting_provider or prev.hosting_provider,
-                registrar=enr.registrar or prev.registrar,
-                tls_fingerprint=enr.tls_fingerprint or prev.tls_fingerprint,
+                ips=list(enr.ips),
+                dns_records={"A": list(enr.ips), "NS": list(enr.nameservers)},
+                hosting_provider=enr.hosting_provider or "",
+                registrar=enr.registrar or "",
+                tls_fingerprint=enr.tls_fingerprint or "",
                 content_sha256=hashlib.sha256(cap.dom_html.encode("utf-8")).hexdigest()
                 if cap.dom_html
                 else "",
@@ -531,7 +590,9 @@ class CoreWorkflowActivities:
                     {v.vpa for v in pay.vpas} | set(pay.bank_accounts) | set(pay.crypto_addresses)
                 ),
                 http_status=cap.http_status,
-                available=(cap.http_status is not None and cap.http_status < 500),
+                available=(
+                    bool(cap.success) and cap.http_status is not None and cap.http_status < 400
+                ),
                 favicon_mmh3=prev.favicon_mmh3,
                 dom_simhash=prev.dom_simhash,
             )

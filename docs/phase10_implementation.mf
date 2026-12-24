@@ -57,6 +57,8 @@ Local implementation and validation passed. See [B7.5 implementation and validat
 
 **Owners** QA, security and SRE. Complete before the B4 rehearsal.
 
+See the [B7.6 local acceptance record](phase10_b76.md) for the implemented scope, test results and outstanding deployment gates.
+
 - [ ] Exercise analyst, supervisor, legal reviewer, config admin, system admin and auditor access through navigation, direct URLs and API requests. Test missing scope, wrong district, MFA, idle expiry, logout, 401 and 403 handling.
 - [ ] Run [the demo script](demo_script.md) in English and Tamil against live services. Include upload, mapping, rejection download, lookup, capture, QR/OCR, graph review, human verification, bilingual approval, monitoring diff, acknowledgement and chain verification.
 - [ ] Check the ruleset dry-run table against server deltas. Reconcile the dedicated ruleset history and generic rollback contracts before enabling rollback for those versions. Verify registry CSV, XLSX, STIX and MISP exports under the same scope.

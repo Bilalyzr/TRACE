@@ -93,7 +93,7 @@ def _detect_modes(
         if m not in modes:
             modes.append(m)
 
-    if vpas or "upi" in corpus.lower():
+    if vpas or re.search(r"\bupi\b", corpus, re.IGNORECASE):
         _add("upi")
     if upi_qrs:
         _add("upi_qr")
@@ -307,6 +307,7 @@ def analyze_payment(
         "gateway_activity_seen": bool(
             gw_res.gateways or gw_res.checkout_urls or gw_res.merchant_ids
         ),
+        "gateways": list(gw_res.gateways),
         "gateway_identified": bool(gw_res.gateways),
         "gateway_unidentified": gw_res.unidentified_gateway_activity,
         "gateway_unauthorised": bool(gw_res.merchant_ids and gateway_domain_mismatch),

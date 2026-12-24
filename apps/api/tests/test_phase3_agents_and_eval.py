@@ -264,3 +264,85 @@ async def test_attribution_victim_segregation_corrections_and_kill_switch() -> N
                 assert ev is not None
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_in02_victim_mention_never_promoted_to_suspect() -> None:
+    """IN-02: mention_role='victim' stays victim, encrypted PII, never promoted to suspect."""
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(time.time())
+    analyst_tok = jwt.encode(
+        {
+            "sub": "usr-anl-in02",
+            "preferred_username": "analyst.in02",
+            "iss": "http://keycloak:8080/realms/trace",
+            "aud": "trace-api",
+            "exp": now + 600,
+            "iat": now,
+            "auth_time": now,
+            "realm_access": {"roles": ["analyst"]},
+            "unit": "hq",
+            "district": "statewide",
+        },
+        priv,
+        algorithm="RS256",
+        headers={"kid": "test-kid-in02"},
+    )
+
+    comp_id = uuid4()
+    app_sm = get_app_sessionmaker()
+    async with app_sm() as sess:
+        sess.add(
+            Complaint(
+                id=comp_id,
+                external_ref=f"IN02-{comp_id.hex[:8]}",
+                ncrp_id=f"IN02-{comp_id.hex[:8]}",
+                content_sha256="c" * 64,
+                file_sha256="d" * 64,
+                source_sheet="Sheet1",
+                source_row_number=1,
+                language="english",
+                unit="hq",
+                district="statewide",
+                fraud_category="upi_qr_payment_scam",
+                narrative_redacted=(
+                    "Sent Rs 2000 from my UPI victim.trap@oksbi to fraud.mule@okicici."
+                ),
+            )
+        )
+        await sess.commit()
+
+    trap_agent = ExtractionAttributionAgent(runtime=AgentRuntime(llm_client=_TrapLLM()))
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(priv.public_key())
+    app.dependency_overrides[get_attribution_agent] = lambda: trap_agent
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            resp = await client.post(
+                f"/v1/complaints/{comp_id}/attribute",
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert resp.status_code == 200
+
+        async with app_sm() as verify_sess:
+            mentions = (
+                (await verify_sess.execute(select(Mention).where(Mention.complaint_id == comp_id)))
+                .scalars()
+                .all()
+            )
+            victim_rows = [m for m in mentions if m.is_victim_pii]
+            assert len(victim_rows) >= 1
+            for vm in victim_rows:
+                assert vm.mention_role == "victim"
+                assert vm.mention_role != "suspect"
+                assert vm.indicator_id is None
+
+            leaked_ind = (
+                await verify_sess.execute(
+                    select(Indicator).where(Indicator.canonical_value == "victim.trap@oksbi")
+                )
+            ).scalar_one_or_none()
+            assert leaked_ind is None
+    finally:
+        app.dependency_overrides.clear()

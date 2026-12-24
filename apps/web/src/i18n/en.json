@@ -34,6 +34,12 @@
     "cancel": "Cancel"
   },
   "dashboard": {
+    "investigationMetrics": "Investigation metrics",
+    "windowDays": "30 days",
+    "timeSaved": "Estimated minutes saved",
+    "baseline": "Provisional baseline",
+    "sla": "Four-hour verification SLA",
+
     "title": "Command Dashboard & Unit KPIs",
     "subtitle": "Pilot Goals G1–G6, daily volumes, pending verification queue, and critical alerts.",
     "totalIndicators": "Total Indicators",
@@ -223,6 +229,7 @@
     "after": "After"
   },
   "config": {
+    "rulesetActivation": "Published rulesets are candidates. Runtime activation and rollback remain controlled by release deployment.",
     "title": "Configuration & Ruleset Admin Console",
     "subtitle": "YAML ruleset editor with Dry-Run Impact Preview, template validation, and connector toggles.",
     "tabRuleset": "YAML Ruleset",

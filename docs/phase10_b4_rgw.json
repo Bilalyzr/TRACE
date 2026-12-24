@@ -1,0 +1,9 @@
+{
+  "environment": "Ceph Squid 19.2.3, single-host memstore OSD, authenticated HTTPS RGW",
+  "historical_version_read_verified": true,
+  "legal_hold_transition_verified": true,
+  "retained_version_delete_denied": true,
+  "retention_until": "2026-12-24T11:22:18.245432+00:00",
+  "sha256": "4cf266a91c05598b037d9c1d324f7dc23acfd4ea5febaca2dbeb327cabe3f5e9",
+  "version_delete_control": true
+}

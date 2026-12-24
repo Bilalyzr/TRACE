@@ -50,6 +50,7 @@ from trace_api.documents import (
 )
 from trace_api.documents.templates import REQUIRED_APPENDIX_B_FIELDS
 from trace_api.routes.evidence import capture_index, profile_for
+from trace_api.services.ingest_service import _load_effective_whitelist, is_domain_whitelisted
 from trace_domain import UserPrincipal, VerificationStatus
 from trace_evidence import WORMStore
 from trace_scoring import RiskScoringEngine
@@ -223,24 +224,67 @@ async def get_consolidated_indicator_record(
         f["id"] for f in all_flags if f.get("group") != "payment" and f.get("triggered")
     ]
 
+    _bl_obs = next(
+        (
+            o
+            for o in observations
+            if o.observation_type in ("blacklist", "threat_intel")
+            and ((o.payload or {}).get("source") or o.source)
+        ),
+        None,
+    )
+    if _bl_obs is not None and ind.blacklist_status not in ("unknown", None):
+        _blacklist_source = (_bl_obs.payload or {}).get("source") or _bl_obs.source
+    elif ind.blacklist_status not in ("unknown", "not_found", None):
+        _blacklist_source = "internal_ccw"
+    else:
+        _blacklist_source = None
+
+    _dom_obs = next(
+        (o for o in observations if o.observation_type in ("domain_intel", "dns", "rdap")),
+        None,
+    )
+    _dom_obs_payload = (_dom_obs.payload or {}) if _dom_obs else {}
+    _created_at = dom_snap.get("created_at") or _dom_obs_payload.get("created_at")
+    _domain_age_days = dom_snap.get("domain_age_days")
+    if _domain_age_days is None:
+        _domain_age_days = _dom_obs_payload.get("domain_age_days")
+    if _domain_age_days is None and isinstance(_created_at, str) and _created_at.strip():
+        try:
+            _parsed_dt = datetime.fromisoformat(_created_at.replace("Z", "+00:00"))
+            _ref_dt = latest_ass.created_at if latest_ass else datetime.now(UTC)
+            if _parsed_dt.tzinfo is None:
+                _parsed_dt = _parsed_dt.replace(tzinfo=UTC)
+            _domain_age_days = max(0, (_ref_dt - _parsed_dt).days)
+        except ValueError:
+            _domain_age_days = None
+
+    _hosting_ips = list(dom_snap.get("ips") or _dom_obs_payload.get("ips") or [])
+    _gateways = list(pay_snap.get("gateways", []))
+    _gw_identified = bool(_gateways or pay_snap.get("gateway_identified"))
+
     return {
         "indicator_id": str(ind.id),
         "complaint_ids": list(dict.fromkeys(complaints)),
         "url": ind.canonical_value,
         "final_url": latest_cap.final_url if latest_cap else ind.canonical_value,
         "domain": domain_val,
-        "website_type_ai": cls_payload.get("primary_category"),
+        "website_type_ai": cls_payload.get("website_type") or cls_payload.get("primary_category"),
+        "fraud_type_ai": cls_payload.get("fraud_type") or cls_payload.get("primary_category"),
         "website_type_verified": (
             latest_ass.fraud_category
             if latest_ass and latest_ass.verification_status == "confirmed"
             else None
         ),
+        "registry_status": ind.registry_status,
         "blacklist_status": ind.blacklist_status,
-        "blacklist_source": "internal_ccw" if ind.blacklist_status != "unknown" else None,
-        "domain_created_at": dom_snap.get("created_at"),
-        "hosting_ips": dom_snap.get("ips", []),
+        "blacklist_source": _blacklist_source,
+        "domain_age_days": _domain_age_days,
+        "domain_created_at": _created_at,
+        "hosting_ips": _hosting_ips,
         "payment_modes": pay_snap.get("modes", []),
-        "payment_gateway": pay_snap.get("gateways", []),
+        "payment_gateway": "Identified" if _gw_identified else "Not Identified",
+        "payment_gateway_names": _gateways,
         "anonymous_transfer": bool(pay_snap.get("anonymous_transfer", False)),
         "suspicious_payment_indicators": (
             list(pay_snap.get("vpas", [])) + list(pay_snap.get("crypto_addresses", []))
@@ -388,13 +432,18 @@ async def recollect_indicator(
 ) -> dict[str, object]:
     ind = await _load_indicator_or_404(session, indicator_id)
     if not await opa.check_allow(
-        action="indicator:read", user=user, resource={"unit": ind.unit, "district": ind.district}
+        action="indicator:collect", user=user, resource={"unit": ind.unit, "district": ind.district}
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
     if (user.unit, user.district) not in {(ind.unit, ind.district), ("hq", "statewide")}:
         raise HTTPException(403, "Outside scope")
-    if ind.is_whitelisted or ind.indicator_type not in ("url", "domain"):
+    suffixes, wl_domains = await _load_effective_whitelist(session)
+    if (
+        ind.is_whitelisted
+        or ind.indicator_type not in ("url", "domain")
+        or is_domain_whitelisted(ind.canonical_value, suffixes=suffixes, domains=wl_domains)
+    ):
         raise HTTPException(409, "Indicator blocked from collection")
     job_id = await enqueue(session, ind.id, "recollect")
     await session.commit()
@@ -462,7 +511,7 @@ async def _apply_verification(
         else:
             updated_score = recomputed.overall.percentage
             rat["overall"] = overall_dict
-        rat["final_level"] = (
+        threshold_level = (
             "critical"
             if updated_score >= 75
             else "high"
@@ -470,6 +519,13 @@ async def _apply_verification(
             else "medium"
             if updated_score >= 25
             else "low"
+        )
+        _rank = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+        override_level = recomputed.final_level.value if recomputed.overrides_applied else "low"
+        rat["final_level"] = (
+            override_level
+            if _rank.get(override_level, 0) > _rank.get(threshold_level, 0)
+            else threshold_level
         )
 
     rat["supporting_evidence_ids"] = payload.supporting_evidence_ids
@@ -630,12 +686,14 @@ async def bulk_verify_low_risk_benign(
             resource={"unit": ass.unit, "district": ass.district},
         ):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
-        if ass.risk_score >= 25.0:
+        final_lvl = str((ass.rationale or {}).get("final_level") or "low").lower()
+        if ass.risk_score >= 25.0 or ass.whitelisted_conflict or final_lvl != "low":
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
                     f"Bulk verification rejected: assessment {ass.id} "
-                    f"has risk_score={ass.risk_score} (>=25)"
+                    f"has risk_score={ass.risk_score}, final_level={final_lvl}, "
+                    f"whitelisted_conflict={ass.whitelisted_conflict}"
                 ),
             )
 
@@ -690,7 +748,37 @@ async def _resolve_notice(
     version_label: str,
 ) -> dict[str, Any]:
     domain_val = urlsplit(ind.canonical_value).hostname or ind.canonical_value
-    addressee = resolve_addressee(addressee_kind, domain=domain_val, handle=ind.canonical_value)
+    obs_rows = (
+        (
+            await session.execute(
+                select(Observation)
+                .where(Observation.indicator_id == ind.id)
+                .order_by(Observation.observed_at.desc())
+                .limit(20)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    rdap_reg = ""
+    rdap_email = ""
+    asn_val = ""
+    for ob in obs_rows:
+        pl = ob.payload or {}
+        if not rdap_reg and pl.get("registrar"):
+            rdap_reg = str(pl["registrar"])
+        if not rdap_email and pl.get("registrar_abuse_email"):
+            rdap_email = str(pl["registrar_abuse_email"])
+        if not asn_val and pl.get("hosting_asn"):
+            asn_val = str(pl["hosting_asn"])
+    addressee = resolve_addressee(
+        addressee_kind,
+        domain=domain_val,
+        handle=ind.canonical_value,
+        rdap_registrar=rdap_reg,
+        rdap_abuse_email=rdap_email,
+        asn=asn_val,
+    )
 
     complaints = (
         (
@@ -1339,9 +1427,16 @@ async def _state(
     ):
         raise HTTPException(403, "Outside scope")
     domain = (urlsplit(ind.canonical_value).hostname or ind.canonical_value).lower()
+    suffixes, wl_domains = await _load_effective_whitelist(session)
+    static_or_sub_wl = (
+        is_domain_whitelisted(ind.canonical_value, suffixes=suffixes, domains=wl_domains)
+        if ind.indicator_type in ("url", "domain")
+        else False
+    )
     conflict = bool(
         ind.is_whitelisted
         or (assessment and assessment.whitelisted_conflict)
+        or static_or_sub_wl
         or await session.scalar(
             select(WhitelistEntry.id).where(
                 WhitelistEntry.domain == domain, WhitelistEntry.active.is_(True)

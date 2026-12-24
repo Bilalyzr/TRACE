@@ -1,44 +1,12 @@
-import { test, expect, type Page } from '@playwright/test';
-import { createHmac } from 'node:crypto';
-
-function required(key: string) {
-  const value = process.env[key];
-  if (!value) throw Error('Missing isolated acceptance input ' + key);
-  return value;
-}
-
-const usedPeriod = new Map<string, number>();
-
-async function login(page: Page, role: string) {
-  const issuer = new URL(required('VITE_OIDC_ISSUER'));
-  await page.waitForURL(
-    (url) => url.origin === issuer.origin && url.pathname.startsWith(issuer.pathname + '/'),
-  );
-  await page.locator('#username').fill('b7-' + role);
-  await page.locator('#password').fill(required('B7_' + role + '_PASSWORD'));
-  await page.locator('#kc-login').click();
-  await page.locator('#otp').waitFor();
-  // Step-up must use a new TOTP even when sign-in and review are within 30 seconds.
-  const now = Date.now();
-  if (usedPeriod.get(role) === Math.floor(now / 30000) || now % 30000 > 26000) {
-    await new Promise((resolve) => setTimeout(resolve, 31000 - (now % 30000)));
-  }
-  usedPeriod.set(role, Math.floor(Date.now() / 30000));
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
-  const h = createHmac('sha1', required('B7_' + role + '_OTP'))
-    .update(counter)
-    .digest();
-  const code = (h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1000000;
-  await page.locator('#otp').fill(String(code).padStart(6, '0'));
-  await page.locator('#kc-login').click();
-}
-
+import { test, expect } from '@playwright/test';
+import { required, login } from './helpers';
 test.beforeAll(async ({ request }) => {
   const health = await (await request.get('/v1/health')).json();
   expect(health).toMatchObject({ status: 'ok', db: 'ok', opa: 'ok' });
   for (const key of ['TEMPORAL', 'NATS', 'EVIDENCE', 'SCAM_RANGE']) {
-    const response = await request.get(required('B7_' + key + '_HEALTH'), { maxRedirects: 0 });
+    const response = await request.get(required('B7_' + key + '_HEALTH'), {
+      maxRedirects: 0,
+    });
     expect(response.ok(), key + ' health').toBeTruthy();
   }
 });
@@ -121,10 +89,15 @@ test('independent officers review the same saved version with MFA', async ({ bro
       await page.reload();
       await expect(graphApprove).toBeDisabled();
       await expect(
-        page.getByText('Synthetic favicon comparison reviewed', { exact: false }),
+        page.getByText('Synthetic favicon comparison reviewed', {
+          exact: false,
+        }),
       ).toBeVisible();
       await page.goto('/notices?indicator=' + required('B7_INDICATOR'));
-      await page.locator('textarea').first().fill('Synthetic evidence confirms the reported incident.');
+      await page
+        .locator('textarea')
+        .first()
+        .fill('Synthetic evidence confirms the reported incident.');
       const created = page.waitForResponse((r) => r.url().endsWith('/notice'));
       await page.getByTestId('generate-notice-btn').click();
       const response = await created;

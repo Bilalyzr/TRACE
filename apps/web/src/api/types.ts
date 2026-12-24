@@ -167,11 +167,27 @@ export interface AuditLogItem {
 }
 
 export interface KPIMetrics {
+  g1_baseline_minutes?: number;
+  g1_estimated_minutes_saved?: number | null;
+  g1_completed_investigations?: number;
+  g3_sla_eligible?: number;
+  g3_sla_met?: number;
+  g3_sla_pending?: number;
+  g3_sla_ratio?: number | null;
+  window_start?: string;
+  window_end?: string;
+  recent_batches?: Array<
+    Pick<
+      BatchSummary,
+      'batch_id' | 'file_sha256' | 'total_rows' | 'valid_rows' | 'rejected_rows' | 'duplicate_rows'
+    > & { created_at: string }
+  >;
+
   g2_repeat_indicator_count: number;
-  g2_repeat_recognition_ratio: number;
-  g4_evidence_hashed_rate: number;
+  g2_repeat_recognition_ratio: number | null;
+  g4_evidence_hashed_rate: number | null;
   g5_whitelist_conflicts_guarded: number;
-  g6_avg_indicators_per_cluster: number;
+  g6_avg_indicators_per_cluster: number | null;
   total_indicators: number;
   confirmed_assessments: number;
   total_actions: number;

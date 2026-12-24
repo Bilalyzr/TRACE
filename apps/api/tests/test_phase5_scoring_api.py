@@ -203,3 +203,49 @@ rules:
             assert engine.ruleset.version in r_cal.json()["versions"]
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_pa02_p01_weight_three_scores_60_percent() -> None:
+    """PA-02: publish ruleset with P01 weight=3 (vs P02 weight=2), trigger P01 only -> 60.0%."""
+    from trace_scoring import parse_ruleset_yaml
+
+    rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(rsa_priv.public_key())
+    cfg_tok = _token(rsa_priv, user_id="usr-cfg-pa02", role="config_admin")
+
+    pa02_yaml = """
+ruleset: pa02-payment-test
+version: "2027.01.01-pa02"
+rules:
+  - id: P01
+    group: payment
+    title: Individual UPI VPA
+    applicable: "payment.info_found == true"
+    condition: "'upi' in payment.modes"
+    weight: 3
+    explain: "UPI mode detected"
+  - id: P02
+    group: payment
+    title: Gift card / voucher
+    applicable: "payment.info_found == true"
+    condition: "'gift_card' in payment.modes"
+    weight: 2
+    explain: "Gift card detected"
+"""
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            pub = await client.post(
+                "/v1/config/rulesets/publish",
+                json={"yaml_content": pa02_yaml},
+                headers={"Authorization": f"Bearer {cfg_tok}"},
+            )
+            assert pub.status_code == 201
+            parsed = parse_ruleset_yaml(pa02_yaml)
+            pa02_engine = RiskScoringEngine(parsed)
+            score = pa02_engine.score({"payment": {"info_found": True, "modes": ["upi"]}})
+            assert score.payment.percentage == 60.0
+    finally:
+        app.dependency_overrides.clear()

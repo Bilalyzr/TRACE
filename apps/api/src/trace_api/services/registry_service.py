@@ -13,7 +13,11 @@ from trace_worker_core.cli import parse_legacy_seed_rows
 
 from trace_api.audit import AuditService
 from trace_api.db.models import Alert, Indicator, WhitelistEntry
-from trace_api.services.ingest_service import _load_static_whitelist
+from trace_api.services.ingest_service import (
+    _load_effective_whitelist,
+    _load_static_whitelist,
+    is_domain_whitelisted,
+)
 from trace_domain import IndicatorType, RegistryStatus
 from trace_extract import LookalikeEngine, canonicalize_indicator
 
@@ -40,14 +44,23 @@ async def seed_registry_from_bytes(
     if not records:
         return {"imported": 0}
 
+    suffixes, wl_domains = await _load_effective_whitelist(session)
     deduped: dict[tuple[str, str], dict[str, Any]] = {}
     for rec in records:
         key = (rec["indicator_type"], rec["canonical_value"])
+        wl = (
+            is_domain_whitelisted(rec["canonical_value"], suffixes=suffixes, domains=wl_domains)
+            if rec["indicator_type"] in (IndicatorType.DOMAIN.value, IndicatorType.URL.value)
+            else False
+        )
         deduped[key] = {
             "id": uuid4(),
             "indicator_type": rec["indicator_type"],
             "canonical_value": rec["canonical_value"],
-            "registry_status": rec["registry_status"],
+            "registry_status": RegistryStatus.WHITELISTED_BENIGN.value
+            if wl
+            else rec["registry_status"],
+            "is_whitelisted": wl,
             "admiralty_grade": rec["admiralty_grade"],
             "unit": unit,
             "district": district,
@@ -55,6 +68,10 @@ async def seed_registry_from_bytes(
         }
 
     vals = list(deduped.values())
+    is_global = (unit, district) == ("hq", "statewide")
+    where_clause = (
+        None if is_global else ((Indicator.unit == unit) & (Indicator.district == district))
+    )
     for i in range(0, len(vals), 1000):
         chunk = vals[i : i + 1000]
         ins = pg_insert(Indicator).values(chunk)
@@ -62,9 +79,11 @@ async def seed_registry_from_bytes(
             index_elements=["indicator_type", "canonical_value"],
             set_={
                 "registry_status": ins.excluded.registry_status,
+                "is_whitelisted": ins.excluded.is_whitelisted,
                 "admiralty_grade": ins.excluded.admiralty_grade,
                 "last_seen_at": func.now(),
             },
+            where=where_clause,
         )
         await session.execute(stmt)
     await session.commit()
@@ -134,19 +153,32 @@ async def mutate_whitelist(
     ).returning(WhitelistEntry)
     entry = (await session.execute(stmt)).scalar_one()
 
-    # Sync indicator registry flag if domain exists
-    ind = (
-        await session.execute(
-            select(Indicator).where(
-                Indicator.indicator_type == IndicatorType.DOMAIN.value,
-                Indicator.canonical_value == canon,
+    # Sync indicator registry flag for matching domain, subdomain, and URL indicators
+    candidates = (
+        (
+            await session.execute(
+                select(Indicator).where(
+                    Indicator.indicator_type.in_(
+                        [IndicatorType.DOMAIN.value, IndicatorType.URL.value]
+                    ),
+                    Indicator.canonical_value.ilike(f"%{canon}%"),
+                )
             )
         )
-    ).scalar_one_or_none()
-    if ind is not None:
-        ind.is_whitelisted = active
-        if active:
-            ind.registry_status = RegistryStatus.WHITELISTED_BENIGN.value
+        .scalars()
+        .all()
+    )
+    suffixes, wl_domains = await _load_effective_whitelist(session)
+    for ind in candidates:
+        effective = is_domain_whitelisted(
+            ind.canonical_value, suffixes=suffixes, domains=wl_domains
+        )
+        if ind.canonical_value == canon or is_domain_whitelisted(
+            ind.canonical_value, suffixes=set(), domains={canon}
+        ):
+            ind.is_whitelisted = effective if not active else True
+            if active:
+                ind.registry_status = RegistryStatus.WHITELISTED_BENIGN.value
     await session.commit()
 
     if audit_session is not None:
@@ -164,21 +196,32 @@ async def find_pg_trgm_lookalikes(
     session: AsyncSession,
     *,
     domain: str,
+    unit: str = "hq",
+    district: str = "statewide",
     min_similarity: float = 0.45,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Fast PostgreSQL pg_trgm GIN fuzzy lookup against indicator.canonical_value (LKA-5)."""
+    is_global = (unit, district) == ("hq", "statewide")
     res = await session.execute(
         text(
             "SELECT id, canonical_value, registry_status, "
             "similarity(canonical_value, :dom) AS sim "
             "FROM indicator "
             "WHERE indicator_type = 'domain' "
+            "AND (:is_global OR (unit = :unit AND district = :district)) "
             "AND canonical_value % :dom "
             "AND similarity(canonical_value, :dom) >= :min_sim "
             "ORDER BY sim DESC LIMIT :lim"
         ),
-        {"dom": domain.lower(), "min_sim": min_similarity, "lim": limit},
+        {
+            "dom": domain.lower(),
+            "min_sim": min_similarity,
+            "lim": limit,
+            "is_global": is_global,
+            "unit": unit,
+            "district": district,
+        },
     )
     return [
         {
@@ -195,18 +238,19 @@ async def scan_watchlist_against_registry(
     session: AsyncSession,
     *,
     actor: str,
+    unit: str = "hq",
+    district: str = "statewide",
     threshold: float = 78.0,
 ) -> dict[str, Any]:
     """Proactive lookalike job: scan registered domains against Brand Watchlist (LKA-6)."""
     engine = LookalikeEngine()
-    rows = (
-        await session.execute(
-            select(Indicator.id, Indicator.canonical_value).where(
-                Indicator.indicator_type == IndicatorType.DOMAIN.value,
-                Indicator.is_whitelisted.is_(False),
-            )
-        )
-    ).all()
+    stmt = select(Indicator.id, Indicator.canonical_value).where(
+        Indicator.indicator_type == IndicatorType.DOMAIN.value,
+        Indicator.is_whitelisted.is_(False),
+    )
+    if (unit, district) != ("hq", "statewide"):
+        stmt = stmt.where(Indicator.unit == unit, Indicator.district == district)
+    rows = (await session.execute(stmt)).all()
 
     flagged: list[dict[str, Any]] = []
     for iid, dom in rows:

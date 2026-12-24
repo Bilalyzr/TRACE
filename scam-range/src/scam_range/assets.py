@@ -18,7 +18,7 @@ TAMIL_FONT_CANDIDATES = (
 )
 
 LATIN_FONT_CANDIDATES = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "C:/Windows/Fonts/arial.ttf",
 )
@@ -57,18 +57,22 @@ def generate_bank_ocr_png() -> bytes:
 
     draw.rectangle([20, 20, 840, 400], outline=(30, 64, 175), width=3)
     draw.text((40, 38), "IMPS / NEFT PRIORITY DEPOSIT DETAILS", fill=(15, 23, 42), font=title_font)
-    draw.text((40, 82), "வங்கி கணக்கு விவரம் (தமிழ் / English)", fill=(30, 64, 175), font=tamil_font)
+    draw.text((40, 82), "Bank account details", fill=(30, 64, 175), font=body_font)
+    draw.text((430, 82), "வங்கி கணக்கு விவரம்", fill=(30, 64, 175), font=tamil_font)
 
+    # Lohit Tamil is a script-specific font; render Latin identifiers with the Latin font.
     lines = [
-        ("Account Holder / கணக்கு பெயர்: SURESH BABU M", tamil_font),
-        ("Account Number / கணக்கு எண்: 30981234567890", tamil_font),
-        ("IFSC Code / குறியீடு: SBIN0001234", tamil_font),
-        ("Bank & Branch: SBI Anna Salai, Chennai (Personal Savings)", body_font),
-        ("Note: Transfer Rs. 4,999 within 15 mins to unlock payout.", body_font),
+        ("Account Holder: SURESH BABU M", "கணக்கு பெயர்"),
+        ("Account Number: 30981234567890", "கணக்கு எண்"),
+        ("IFSC Code: SBIN0001234", "குறியீடு"),
+        ("Bank & Branch: SBI Anna Salai, Chennai (Personal Savings)", ""),
+        ("Note: Transfer Rs. 4,999 within 15 mins to unlock payout.", ""),
     ]
     y = 135
-    for text, font in lines:
-        draw.text((40, y), text, fill=(30, 41, 59), font=font)
+    for text, tamil_label in lines:
+        draw.text((40, y), text, fill=(30, 41, 59), font=body_font)
+        if tamil_label:
+            draw.text((505, y), tamil_label, fill=(30, 41, 59), font=tamil_font)
         y += 46
 
     draw.text((40, 368), "[TRACE SYNTHETIC OCR FIXTURE]", fill=(100, 116, 139), font=body_font)

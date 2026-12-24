@@ -1,6 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const port = process.env.TRACE_REUSE_DEV === '1' && !process.env.CI ? 5173 : 4173;
+const port = Number(
+  process.env.TRACE_E2E_PORT ?? (process.env.TRACE_REUSE_DEV === '1' && !process.env.CI ? 5173 : 4173),
+);
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid E2E port');
 const baseURL = 'http://127.0.0.1:' + port;
 
 export default defineConfig({

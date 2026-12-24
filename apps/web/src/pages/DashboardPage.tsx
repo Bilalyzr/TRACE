@@ -17,6 +17,7 @@ import { traceApi } from '@/api/client';
 import type { BatchSummary } from '@/api/types';
 import { useAuth } from '@/auth/auth';
 import { usePermissions } from '@/auth/access';
+import { demo } from '@/lib/mode';
 import { defang } from '@/lib/utils';
 import { State } from '@/components/Shared';
 import { Card } from '@/components/ui';
@@ -41,8 +42,14 @@ export function DashboardPage() {
     queryFn: () => traceApi.listAlerts(token),
     enabled: can('alert:read'),
   });
-  const { data: batch } = useQuery<BatchSummary>({ queryKey: ['lastBatch'], enabled: false });
+  const { data: localBatch } = useQuery<BatchSummary>({
+    queryKey: ['lastBatch'],
+    enabled: false,
+  });
   const k = kpi.data;
+  const batch = demo ? localBatch : k?.recent_batches?.[0];
+  const ratio = (v: number | null | undefined) =>
+    v == null ? t('desk.unavailable') : Math.round(v * 100) + '%';
   const rows = (registry.data ?? []).filter((i) => i.verification_status === 'pending').slice(0, 8);
   const inbox = (alerts.data ?? []).filter((a) => !a.acknowledged);
   const metrics = k
@@ -50,16 +57,24 @@ export function DashboardPage() {
         { label: 'totalIndicators', number: k.total_indicators, Icon: Layers },
         {
           label: 'g2Repeat',
-          number: Math.round(k.g2_repeat_recognition_ratio * 100) + '%',
+          number: ratio(k.g2_repeat_recognition_ratio),
           Icon: Repeat2,
         },
         {
           label: 'g4Evidence',
-          number: Math.round(k.g4_evidence_hashed_rate * 100) + '%',
+          number: ratio(k.g4_evidence_hashed_rate),
           Icon: ShieldCheck,
         },
-        { label: 'g5Whitelist', number: k.g5_whitelist_conflicts_guarded, Icon: ShieldCheck },
-        { label: 'g6Cluster', number: k.g6_avg_indicators_per_cluster.toFixed(1), Icon: Network },
+        {
+          label: 'g5Whitelist',
+          number: k.g5_whitelist_conflicts_guarded,
+          Icon: ShieldCheck,
+        },
+        {
+          label: 'g6Cluster',
+          number: k.g6_avg_indicators_per_cluster?.toFixed(1) ?? t('desk.unavailable'),
+          Icon: Network,
+        },
       ]
     : [];
   return (
@@ -120,6 +135,32 @@ export function DashboardPage() {
               </Card>
             ))}
           </div>
+          {!demo && k && (
+            <Card className="pad stack">
+              <h2>{t('dashboard.investigationMetrics')}</h2>
+              <p>
+                {k.window_start?.slice(0, 10)} – {k.window_end?.slice(0, 10)} (
+                {t('dashboard.windowDays')})
+              </p>
+              <dl className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <dt>{t('dashboard.timeSaved')}</dt>
+                  <dd data-testid="time-saved">
+                    {k.g1_estimated_minutes_saved ?? t('desk.unavailable')} ·{' '}
+                    {t('dashboard.baseline')} {k.g1_baseline_minutes} min (
+                    {k.g1_completed_investigations})
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t('dashboard.sla')}</dt>
+                  <dd data-testid="sla-count">
+                    {ratio(k.g3_sla_ratio)} · {k.g3_sla_met}/{k.g3_sla_eligible} ·{' '}
+                    {t('desk.pending')} {k.g3_sla_pending}
+                  </dd>
+                </div>
+              </dl>
+            </Card>
+          )}
           <div className="split">
             <div className="stack">
               <Card>
@@ -222,26 +263,37 @@ export function DashboardPage() {
                   {batch ? (
                     <>
                       <span className="trace-mono">{batch.file_sha256}</span>
-                      {(['total_rows', 'valid_rows', 'rejected_rows', 'duplicate_rows'] as const).map(
-                        (k, i) => (
-                          <div key={k}>
-                            <div className="spread">
-                              <small>
-                                {t(
-                                  'ingest.' +
-                                    ['totalRows', 'validRows', 'rejectedRows', 'duplicates'][i],
-                                )}
-                              </small>
-                              <code>{batch[k]}</code>
-                            </div>
-                            <progress aria-label={k} value={batch[k]} max={batch.total_rows || 1} />
+                      {(
+                        ['total_rows', 'valid_rows', 'rejected_rows', 'duplicate_rows'] as const
+                      ).map((k, i) => (
+                        <div key={k}>
+                          <div className="spread">
+                            <small>
+                              {t(
+                                'ingest.' +
+                                  ['totalRows', 'validRows', 'rejectedRows', 'duplicates'][i],
+                              )}
+                            </small>
+                            <code>{batch[k]}</code>
                           </div>
-                        ),
-                      )}
+                          <progress aria-label={k} value={batch[k]} max={batch.total_rows || 1} />
+                        </div>
+                      ))}
                     </>
                   ) : (
                     <p>{t('desk.noBatch')}</p>
                   )}
+                  {!demo &&
+                    k?.recent_batches?.slice(1).map((b) => (
+                      <div className="lineitem" key={b.batch_id}>
+                        <time>{b.created_at.slice(0, 16)}</time>
+                        <code className="block break-all">{b.file_sha256}</code>
+                        <small>
+                          {b.valid_rows}/{b.total_rows} · {t('ingest.rejectedRows')}{' '}
+                          {b.rejected_rows}
+                        </small>
+                      </div>
+                    ))}
                   <Link className="textlink" to="/ingest">
                     {t('desk.upload')} <ArrowRight size={14} />
                   </Link>

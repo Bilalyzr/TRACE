@@ -1,0 +1,29 @@
+﻿============================= test session starts =============================
+platform win32 -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\moham\Downloads\TRACE
+configfile: pyproject.toml
+plugins: anyio-4.16.0, hypothesis-6.177.1, platformdirs-4.16.0, asyncio-1.5.0, cov-7.1.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 4 items
+
+apps\worker-core\tests\test_phase5_scam_range_intel.py ..                [ 50%]
+apps\worker-core\tests\test_phase6_temporal_e2e.py ..                    [100%]
+
+======================== 4 passed in 234.35s (0:03:54) ========================
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /workspace
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 5 items / 3 deselected / 2 selected
+
+apps/api/tests/test_phase7_verification_notices_exports.py ..            [100%]
+
+=============================== warnings summary ===============================
+apps/api/tests/test_phase7_verification_notices_exports.py::test_phase7_verification_notices_exports_and_config_gate
+  /workspace/apps/api/src/trace_api/routes/exports_config.py:534: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_notice_template_payload(body.payload)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============ 2 passed, 3 deselected, 1 warning in 265.15s (0:04:25) ============

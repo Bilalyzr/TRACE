@@ -20,15 +20,17 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def realm(folder):
+def realm(folder, joined=False):
     data = json.loads((ROOT / "deploy/compose/keycloak/trace-realm.json").read_text())
     data["realm"] = "trace-b7-test"
     client = data["clients"][0]
     client["webOrigins"] = ["http://127.0.0.1:4187"]
     client["redirectUris"] = ["http://127.0.0.1:4187/auth/callback"]
     data["users"] = []
-    for entry in data["roles"]["realm"]:
-        role = entry["name"]
+    roles = [(entry["name"], entry["name"]) for entry in data["roles"]["realm"]]
+    if joined:
+        roles.extend([("analyst_north", "analyst"), ("missing_scope", "analyst")])
+    for role, realm_role in roles:
         user = "b7-" + role
         district = "south" if role == "analyst" else "north"
         password = "B7!a" + secrets.token_hex(20)
@@ -44,8 +46,10 @@ def realm(folder):
                 "lastName": role,
                 "email": user + "@example.invalid",
                 "emailVerified": True,
-                "attributes": {"district": [district], "unit": ["lab"]},
-                "realmRoles": [role],
+                "attributes": {"district": [district], "unit": ["lab"]}
+                if role != "missing_scope"
+                else {"unit": ["lab"]},
+                "realmRoles": [realm_role],
                 "credentials": [
                     {"type": "password", "value": password, "temporary": False},
                     {
@@ -210,9 +214,9 @@ async def seed(users):
         await db.commit()
 
 
-def run(stack, start, docker):
+def run(stack, start, docker, *, joined=False):
     folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-    users = realm(folder)
+    users = realm(folder, joined)
     kc, kport = start(
         8080,
         "-v",
@@ -228,9 +232,28 @@ def run(stack, start, docker):
         TRACE_OIDC_JWKS_URL=issuer + "/protocol/openid-connect/certs",
         POSTGRES_PWD=os.environ["POSTGRES_PASSWORD"],
     )
-    _, np = start(8222, "nats:2.10-alpine", "-js", "-m", "8222")
+    if joined:
+        options = []
+        for role in ("ADMIN", "CORE", "ENCLAVE"):
+            env = f"NATS_{role}_PASSWORD"
+            os.environ[env] = "T" + secrets.token_hex(20)
+            options.extend(["-e", env])
+        nc, nport = start(
+            4222,
+            *options,
+            "-p",
+            "127.0.0.1::8222",
+            "-v",
+            str(ROOT / "deploy/compose/nats/nats-server.conf") + ":/broker.conf:ro",
+            "nats:2.10-alpine",
+            "-c",
+            "/broker.conf",
+        )
+        np = docker("port", nc, "8222").split(":")[-1]
+    else:
+        _, np = start(8222, "nats:2.10-alpine", "-js", "-m", "8222")
     _, sp = start(8099, "trace-scam-range:latest")
-    temporal, _ = start(
+    temporal, tport = start(
         7233,
         "-e",
         "DB=postgres12",
@@ -270,7 +293,90 @@ def run(stack, start, docker):
             "default",
         )
 
+    if joined:
+        directory = folder / "lab-addressees.yaml"
+        directory.write_text(
+            "registrars:\n  default:\n    name: Synthetic Lab Registrar\n"
+            "    role: Lab Registrar\n    email: review@scam-range.test\n",
+            encoding="utf-8",
+        )
+        os.environ["TRACE_ADDRESSEES_PATH"] = str(directory)
+        from b76_worker import run as worker_run
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        key = Ed25519PrivateKey.generate()
+        os.environ["TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX"] += (
+            "," + key.public_key().public_bytes_raw().hex()
+        )
+        os.environ["TRACE_SYNTHETIC_RANGE"] = "1"
+        os.environ["B76_JOINED"] = "1"
+        os.environ["B76_CONTROL_TOKEN"] = secrets.token_hex(24)
+        chromium = subprocess.check_output(  # noqa: S603
+            [
+                shutil.which("node") or "node",
+                "-e",
+                "console.log(require('playwright').chromium.executablePath())",
+            ],
+            cwd=ROOT / "apps/web",
+            text=True,
+        ).strip()
+        for _ in range(80):
+            try:
+                check_temporal()
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(2)
+        else:
+            raise RuntimeError("Temporal not ready")
+        stop, ready, changed = threading.Event(), threading.Event(), threading.Event()
+        errors = []
+
+        def work():
+            try:
+                asyncio.run(worker_run(nport, tport, sp, key, stop, ready, changed, chromium))
+            except Exception as exc:
+                errors.append(exc)
+                ready.set()
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+
+        def finish():
+            stop.set()
+            thread.join(timeout=90)
+            if thread.is_alive() or errors:
+                raise RuntimeError("Acceptance worker failed") from (errors[0] if errors else None)
+
+        stack.callback(finish)
+        if not ready.wait(120) or errors:
+            raise RuntimeError("Acceptance worker failed to start") from (
+                errors[0] if errors else None
+            )
+
     class Probe(BaseHTTPRequestHandler):
+        def do_POST(self):
+            from uuid import UUID
+
+            if (
+                not joined
+                or self.path != "/monitor"
+                or self.headers.get("Authorization")
+                != "Bearer " + os.environ.get("B76_CONTROL_TOKEN", "")
+            ):
+                self.send_response(403)
+                self.end_headers()
+                return
+            try:
+                from b76_worker import due
+
+                value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                changed.clear() if changed.is_set() else changed.set()
+                asyncio.run(due(UUID(value["indicator_id"])))
+                self.send_response(200)
+            except Exception:
+                self.send_response(409)
+            self.end_headers()
+
         def do_GET(self):
             try:
                 if self.path == "/temporal":
@@ -291,7 +397,11 @@ def run(stack, start, docker):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     stack.callback(server.shutdown)
     base = f"http://127.0.0.1:{server.server_port}"
-    os.environ.update(B7_TEMPORAL_HEALTH=base + "/temporal", B7_EVIDENCE_HEALTH=base + "/evidence")
+    os.environ.update(
+        B7_TEMPORAL_HEALTH=base + "/temporal",
+        B7_EVIDENCE_HEALTH=base + "/evidence",
+        B76_CONTROL=base + "/monitor",
+    )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

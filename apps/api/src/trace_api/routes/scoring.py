@@ -24,6 +24,7 @@ from trace_api.db.models import Assessment, ConfigVersion, Verification
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_domain import UserPrincipal
 from trace_scoring import (
+    default_ruleset_path,
     dry_run_ruleset,
     generate_calibration_report,
     load_ruleset,
@@ -56,7 +57,7 @@ async def get_rulesets(
         (
             await session.execute(
                 select(ConfigVersion)
-                .where(ConfigVersion.config_type == "ruleset")
+                .where(ConfigVersion.config_type.in_(("ruleset", "rulesets")))
                 .order_by(ConfigVersion.published_at.desc())
                 .limit(20)
             )
@@ -70,6 +71,7 @@ async def get_rulesets(
             "version": active.version,
             "rule_count": len(active.rules),
             "override_count": len(active.overrides),
+            "yaml_content": default_ruleset_path().read_text(encoding="utf-8"),
         },
         "published_versions": [
             {
@@ -77,6 +79,7 @@ async def get_rulesets(
                 "sha256": row.sha256,
                 "published_by": row.published_by,
                 "published_at": row.published_at.isoformat(),
+                "payload": row.payload,
             }
             for row in history
         ],

@@ -145,6 +145,50 @@ test_auditor_is_strictly_read_only if {
 		},
 		"resource": {"unit": "hq", "district": "statewide"},
 	}
+	not authz.allow with input as {
+		"action": "indicator:collect",
+		"user": {
+			"id": "usr-aud-1",
+			"roles": ["auditor"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "hq", "district": "statewide"},
+	}
+	not authz.allow with input as {
+		"action": "indicator:collect",
+		"user": {
+			"id": "usr-leg-1",
+			"roles": ["legal_reviewer"],
+			"unit": "hq",
+			"district": "statewide",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "hq", "district": "statewide"},
+	}
+	authz.allow with input as {
+		"action": "indicator:collect",
+		"user": {
+			"id": "usr-ana-chn",
+			"roles": ["analyst"],
+			"unit": "cyber-chennai",
+			"district": "chennai",
+			"recent_auth": true,
+		},
+		"resource": {},
+	}
+	not authz.allow with input as {
+		"action": "indicator:collect",
+		"user": {
+			"id": "usr-ana-chn",
+			"roles": ["analyst"],
+			"unit": "cyber-chennai",
+			"district": "chennai",
+			"recent_auth": true,
+		},
+		"resource": {"unit": "cyber-madurai", "district": "madurai"},
+	}
 }
 
 test_abac_unit_district_scoping_blocks_cross_district if {
@@ -170,6 +214,13 @@ test_abac_unit_district_scoping_blocks_cross_district if {
 		},
 		"resource": {"unit": "cyber-madurai", "district": "madurai"},
 	}
+}
+
+test_indicator_list_permission_does_not_allow_cross_district_record if {
+	viewer := {"id": "district-analyst", "roles": ["analyst"], "unit": "lab", "district": "north"}
+	authz.allow with input as {"action": "indicator:read", "user": viewer, "resource": {}}
+	authz.allow with input as {"action": "indicator:read", "user": viewer, "resource": {"unit": "lab", "district": "north"}}
+	not authz.allow with input as {"action": "indicator:read", "user": viewer, "resource": {"unit": "lab", "district": "south"}}
 }
 
 test_whitelist_conflict_blocks_approval_without_override if {

@@ -181,3 +181,72 @@ async def test_10k_ncrp_ingest_benchmark_idempotency_and_lookalikes(tmp_path: Pa
             assert len(lka_body["registry_fuzzy_matches"]) > 0
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_up02_reupload_and_rejection_report() -> None:
+    """UP-02: re-upload yields accepted_count=0 and malformed row appears in rejection report."""
+    app_sm = get_app_sessionmaker()
+    async with app_sm() as admin_sess:
+        await admin_sess.execute(
+            text("DELETE FROM config_version WHERE config_type = 'mapping_profile_confirmed'")
+        )
+        await admin_sess.commit()
+
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(time.time())
+    analyst_token = jwt.encode(
+        {
+            "sub": "usr-ana-up02",
+            "preferred_username": "analyst.up02",
+            "iss": "http://keycloak:8080/realms/trace",
+            "exp": now + 600,
+            "iat": now,
+            "auth_time": now,
+            "realm_access": {"roles": ["analyst"]},
+            "unit": "hq",
+            "district": "statewide",
+        },
+        priv,
+        algorithm="RS256",
+        headers={"kid": "test-kid-up02"},
+    )
+    csv_bytes = (
+        b"Complaint ID,Crime Additional Information,Suspect Details,District,Amount\n"
+        b"UP02-VALID-001,Paid Rs 5000 on https://up02-scam.in,https://up02-scam.in,Chennai,5000\n"
+        b"UP02-BAD-002,,https://up02-bad.in,Chennai,100\n"
+    )
+
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(priv.public_key())
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            first = await client.post(
+                "/v1/ingest/batches",
+                headers={"Authorization": f"Bearer {analyst_token}"},
+                files={"file": ("up02_batch.csv", csv_bytes, "text/csv")},
+                data={"confirm_schema": "true"},
+            )
+            assert first.status_code == 200
+            b1 = first.json()
+            assert b1["accepted_count"] == 1
+            assert b1["rejected_count"] == 1
+
+            rej = await client.get(
+                f"/v1/ingest/batches/{b1['batch_id']}/rejections",
+                headers={"Authorization": f"Bearer {analyst_token}"},
+            )
+            assert rej.status_code == 200
+            assert "UP02-BAD-002" in rej.text or "Missing required" in rej.text
+
+            second = await client.post(
+                "/v1/ingest/batches",
+                headers={"Authorization": f"Bearer {analyst_token}"},
+                files={"file": ("up02_batch.csv", csv_bytes, "text/csv")},
+                data={"confirm_schema": "true"},
+            )
+            assert second.status_code == 200
+            assert second.json()["accepted_count"] == 0
+    finally:
+        app.dependency_overrides.clear()

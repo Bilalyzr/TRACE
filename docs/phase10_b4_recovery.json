@@ -1,0 +1,63 @@
+{
+  "accepted_count": 20,
+  "archived_wal": "000000010000000000000007",
+  "backup_types": [
+    "full",
+    "diff"
+  ],
+  "cadence_seconds": 0.25,
+  "environment": "single-host isolated POSIX repository recovery",
+  "post_target_excluded": true,
+  "read_only_mirror_verified": true,
+  "recovered_count": 20,
+  "restic_full_data_check": true,
+  "restic_snapshot": "1c247ded6140e7565e8e7e2a68079845ee1b3a22a1e05b9bd23a32ec7485849a",
+  "rpo_seconds": 28.353,
+  "rto_seconds": 85.968,
+  "t0_outage": "2026-12-23T06:09:38.690316+00:00",
+  "t1_verified_restoration": "2026-12-23T06:11:04.658369+00:00",
+  "tc_latest_acknowledged_recovered": "2026-12-23T06:09:10.337770+00:00",
+  "validation": {
+    "audit_count": 11,
+    "audit_tamper_detected": true,
+    "audit_valid": true,
+    "audit_writer_mutations_denied": true,
+    "authorized_pii_decryption": true,
+    "document_sha256": [
+      "df6647dbf73f744481232f0eb065a9a3772d8b125319787982694cb5325193f3",
+      "7b4305252f9807617583ba43da9af5202da014000605add26fb828bccb0e9f05",
+      "add9b425c2f742caaa5580d82d6539e9ba3c958672fdf8746183c2d1a03dd735",
+      "9e78dd9bb43532500e12ae4ed7f7f7f4a58b1e2cf5702a38643180e09021a7bd",
+      "0c5f45244e8efc75d651f9385bf6ceda0ee40d32061e1e2a4f9a0a7f46a77c3d",
+      "f63330641c87f108640c3795b9ad0f2e80e8ca2afe5df6ccbcf14fb8a95c39d8"
+    ],
+    "historical_signature_valid": true,
+    "roles": {
+      "analyst": {
+        "config": 403,
+        "registry": 200
+      },
+      "auditor": {
+        "config": 200,
+        "registry": 200
+      },
+      "config_admin": {
+        "config": 200,
+        "registry": 403
+      },
+      "legal_reviewer": {
+        "config": 403,
+        "registry": 200
+      },
+      "supervisor": {
+        "config": 403,
+        "registry": 200
+      },
+      "system_admin": {
+        "config": 200,
+        "registry": 403
+      }
+    },
+    "schema_revision": "0008_graph_review"
+  }
+}

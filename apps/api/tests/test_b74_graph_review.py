@@ -1,7 +1,7 @@
 """Scoped, versioned graph review against disposable PostgreSQL and OPA."""
 
 import asyncio
-from uuid import uuid4, uuid5
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import pytest
@@ -13,6 +13,7 @@ from trace_api.db import Edge, Indicator, get_app_sessionmaker
 from trace_api.main import app
 from trace_worker_core.durable_activities import persist_graph
 
+from trace_domain import RegistryStatus
 from trace_graph import IndicatorSignalBundle
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -175,3 +176,47 @@ async def test_graph_review_scope_revision_refresh_and_suppression() -> None:
                 assert await db.scalar(select(Edge.id).where(Edge.id == stale)) is None
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_gr01_all_six_registry_statuses_returned() -> None:
+    """GR-01: seeding all 6 registry_status values returns each via GET /v1/indicators/{id}."""
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(private.public_key())
+    tok = _token(private, user_id="usr-gr01", role="analyst", unit="cyber-chennai")
+
+    sm = get_app_sessionmaker()
+    seeded: list[tuple[UUID, str]] = []
+    async with sm.begin() as db:
+        for reg_status in RegistryStatus:
+            iid = uuid4()
+            seeded.append((iid, reg_status.value))
+            db.add(
+                Indicator(
+                    id=iid,
+                    indicator_type="url",
+                    canonical_value=f"https://gr01-{reg_status.value}-{iid.hex[:6]}.in/",
+                    registry_status=reg_status.value,
+                    is_whitelisted=(reg_status == RegistryStatus.WHITELISTED_BENIGN),
+                    unit="cyber-chennai",
+                    district="chennai",
+                )
+            )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            for iid, expected_status in seeded:
+                resp = await client.get(
+                    f"/v1/indicators/{iid}",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                assert resp.status_code == 200
+                assert resp.json()["registry_status"] == expected_status
+    finally:
+        app.dependency_overrides.clear()
+        async with sm.begin() as cleanup:
+            for iid, _ in seeded:
+                row = await cleanup.get(Indicator, iid)
+                if row is not None:
+                    await cleanup.delete(row)

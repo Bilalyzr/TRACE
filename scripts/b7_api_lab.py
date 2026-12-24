@@ -141,10 +141,10 @@ def main():
                 raise RuntimeError("Temporal startup failed")
             asyncio.run(workflow_run(url, int(broker), int(tport), migrated=True))
             return
-        if "--live" in sys.argv:
+        if "--live" in sys.argv or "--joined-live" in sys.argv:
             from b7_live import run
 
-            run(stack, start, docker)
+            run(stack, start, docker, joined="--joined-live" in sys.argv)
             return
         db = f"postgresql+asyncpg://postgres:{password}@db:5432/trace_b7_test"
         env = {
@@ -165,6 +165,215 @@ def main():
             "TRACE_TSA_URL",
             "TRACE_OPENBAO_TOKEN",
         ]
+        if "--release" in sys.argv or "--release-notices" in sys.argv:
+            env["TRACE_AUDIT_DATABASE_URL"] = (
+                f"postgresql+asyncpg://trace_audit_writer:"
+                f"{os.environ['TRACE_AUDIT_WRITER_PASSWORD']}@db:5432/trace_b7_test"
+            )
+        if "--release" in sys.argv:
+            os.environ["POSTGRES_PWD"] = password
+            temporal, _ = start(
+                7233,
+                "--network-alias",
+                "temporal",
+                "-e",
+                "DB=postgres12",
+                "-e",
+                "POSTGRES_SEEDS=db",
+                "-e",
+                "POSTGRES_USER=postgres",
+                "-e",
+                "POSTGRES_PWD",
+                "-e",
+                "DB_PORT=5432",
+                "-e",
+                "NUM_HISTORY_SHARDS=4",
+                "temporalio/auto-setup:1.25.2",
+            )
+            address = docker(
+                "inspect",
+                "-f",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                temporal,
+            )
+            for _ in range(80):
+                try:
+                    docker(
+                        "exec",
+                        temporal,
+                        "temporal",
+                        "operator",
+                        "namespace",
+                        "describe",
+                        "--address",
+                        address + ":7233",
+                        "--namespace",
+                        "default",
+                    )
+                    break
+                except subprocess.CalledProcessError:
+                    time.sleep(2)
+            else:
+                raise RuntimeError("Release Temporal startup failed")
+            env["TRACE_TEST_TEMPORAL_ADDRESS"] = "temporal:7233"
+            keys.append("TRACE_TEST_TEMPORAL_ADDRESS")
+            guard_volume = docker("volume", "create", "b4-guard-" + secrets.token_hex(6))
+            stack.callback(docker, "volume", "rm", guard_volume)
+            # mitmproxy drops to UID 1000; a new named volume is owned by root.
+            docker(
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network",
+                "none",
+                "--user",
+                "0",
+                "-v",
+                guard_volume + ":/guard",
+                "--entrypoint",
+                "sh",
+                "mitmproxy/mitmproxy:11.0.0",
+                "-ec",
+                "mkdir -p /guard/quarantine && chown 0:1000 /guard /guard/quarantine "
+                "&& chmod 2770 /guard /guard/quarantine",
+            )
+            range_cid, _ = start(
+                8099,
+                "--network-alias",
+                "scam-range",
+                "--network-alias",
+                "scam-range.test",
+                "-e",
+                "PYTHONPATH=/app/src",
+                "-v",
+                str(ROOT / "scam-range/src") + ":/app/src:ro",
+                "trace-scam-range:latest",
+            )
+            proxy_cid, _ = start(
+                8888,
+                "--network-alias",
+                "mitmproxy-guard",
+                "--user",
+                "1000:1000",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges:true",
+                "-e",
+                "TRACE_GUARDRAIL_LOG=/var/lib/trace/enclave/guardrail.jsonl",
+                "-e",
+                "TRACE_QUARANTINE_DIR=/var/lib/trace/enclave/quarantine",
+                "-v",
+                guard_volume + ":/var/lib/trace/enclave",
+                "-v",
+                str(ROOT / "deploy/compose/mitmproxy/egress_guard.py")
+                + ":/scripts/egress_guard.py:ro",
+                "--entrypoint",
+                "mitmdump",
+                "mitmproxy/mitmproxy:11.0.0",
+                "--mode",
+                "regular",
+                "--listen-host",
+                "0.0.0.0",  # noqa: S104 - disposable Docker service, host publication is loopback
+                "--listen-port",
+                "8888",
+                "-s",
+                "/scripts/egress_guard.py",
+            )
+            clam_cid, _ = start(
+                3310,
+                "--network-alias",
+                "clamav",
+                "--entrypoint",
+                "/usr/sbin/clamd",
+                "clamav/clamav:stable",
+                "--foreground",
+            )
+            for _ in range(70):
+                try:
+                    docker(
+                        "exec",
+                        range_cid,
+                        "python",
+                        "-c",
+                        "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/healthz')",
+                    )
+                    docker(
+                        "exec",
+                        proxy_cid,
+                        "python",
+                        "-c",
+                        "import socket; socket.create_connection(('127.0.0.1',8888),2).close()",
+                    )
+                    docker(
+                        "exec",
+                        clam_cid,
+                        "sh",
+                        "-ec",
+                        "printf 'zPING\\0' | nc -w 2 127.0.0.1 3310 | grep -q PONG",
+                    )
+                    break
+                except subprocess.CalledProcessError:
+                    time.sleep(2)
+            else:
+                raise RuntimeError("Release collection services startup failed")
+            collection = {
+                "TRACE_SCAM_RANGE_URL": "http://scam-range:8099",
+                "TRACE_MITMPROXY_URL": "http://mitmproxy-guard:8888",
+                "TRACE_CLAMAV_HOST": "clamav",
+                "TRACE_CLAMAV_PORT": "3310",
+                "TRACE_GUARDRAIL_LOG": "/var/lib/trace/enclave/guardrail.jsonl",
+                "TRACE_QUARANTINE_DIR": "/var/lib/trace/enclave/quarantine",
+            }
+            env.update(collection)
+            keys.extend(collection)
+            paths = [
+                "libs",
+                "apps/api",
+                "apps/worker-core",
+                "apps/worker-enclave",
+                "scam-range",
+                "eval",
+                "config",
+                "models/manifest.yaml",
+                "pyproject.toml",
+                "scripts",
+                "tests/security",
+            ]
+            subprocess.run(  # noqa: S603
+                [
+                    shutil.which("docker") or "docker",
+                    "run",
+                    "--rm",
+                    "--pull=never",
+                    "--network",
+                    network,
+                    "--group-add",
+                    "1000",
+                    "-w",
+                    "/workspace",
+                    "-v",
+                    guard_volume + ":/var/lib/trace/enclave",
+                    *[opt for key in keys for opt in ("-e", key)],
+                    *[
+                        opt
+                        for path in paths
+                        for opt in ("-v", str(ROOT / path) + ":/workspace/" + path + ":ro")
+                    ],
+                    "--entrypoint",
+                    "pytest",
+                    "trace-b4-release:local",
+                    "-o",
+                    "addopts=",
+                    "--cov=libs",
+                    "--cov-fail-under=80",
+                    "-q",
+                    "--tb=short",
+                ],
+                env=env,
+                check=True,
+            )
+            return
         subprocess.run(  # noqa: S603
             [
                 shutil.which("docker") or "docker",
@@ -184,13 +393,19 @@ def main():
                 str(ROOT / "libs/trace_evidence/src") + ":/workspace/libs/trace_evidence/src:ro",
                 "--entrypoint",
                 "pytest",
-                "trace-api:latest",
+                "trace-b4-release:local" if "--release-notices" in sys.argv else "trace-api:latest",
+                *(["--rootdir=/workspace/apps/api"] if "--release-notices" in sys.argv else []),
                 "-o",
                 "addopts=",
                 "-q",
                 "--tb=short",
                 *(
-                    ["tests/test_b74_graph_review.py", "tests/test_phase6_graph_monitoring_api.py"]
+                    ["/workspace/apps/api/tests/test_phase7_verification_notices_exports.py"]
+                    if "--release-notices" in sys.argv
+                    else [
+                        "tests/test_b74_graph_review.py",
+                        "tests/test_phase6_graph_monitoring_api.py",
+                    ]
                     if "--graph" in sys.argv
                     else [
                         "tests/test_phase4_evidence_api.py",

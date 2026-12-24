@@ -1,0 +1,23 @@
+﻿============================= test session starts =============================
+platform win32 -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\moham\Downloads\TRACE
+configfile: pyproject.toml
+plugins: anyio-4.16.0, hypothesis-6.177.1, platformdirs-4.16.0, asyncio-1.5.0, cov-7.1.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 10 items
+
+libs\trace_extract\tests\test_extract_and_properties.py .......          [ 70%]
+libs\trace_agents\tests\test_runtime_and_attribution.py ...              [100%]
+
+======================= 10 passed in 147.46s (0:02:27) ========================
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /workspace
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 2 items
+
+apps/api/tests/test_phase3_agents_and_eval.py ..                         [100%]
+
+========================= 2 passed in 95.94s (0:01:35) =========================

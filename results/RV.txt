@@ -1,0 +1,17 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /workspace
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 5 items
+
+apps/api/tests/test_phase7_verification_notices_exports.py .....         [100%]
+
+=============================== warnings summary ===============================
+apps/api/tests/test_phase7_verification_notices_exports.py::test_phase7_verification_notices_exports_and_config_gate
+  /workspace/apps/api/src/trace_api/routes/exports_config.py:534: StarletteDeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    _validate_notice_template_payload(body.payload)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=================== 5 passed, 1 warning in 306.40s (0:05:06) ===================

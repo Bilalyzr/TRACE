@@ -119,12 +119,14 @@ def merge_attributions(
         else:
             grounded.append(checked)
 
-    det_by_canon: dict[str, ExtractedIndicator] = {}
+    det_by_canon: dict[tuple[IndicatorType, str], ExtractedIndicator] = {}
+    det_by_value: dict[str, list[ExtractedIndicator]] = {}
     for det in deterministic_hits:
-        det_by_canon.setdefault(det.canonical_value, det)
+        det_by_canon.setdefault((det.indicator_type, det.canonical_value), det)
+        det_by_value.setdefault(det.canonical_value, []).append(det)
 
     merged: list[MergedMention] = []
-    matched_det_canons: set[str] = set()
+    matched_det_keys: set[tuple[IndicatorType, str]] = set()
 
     for m in grounded:
         canon = _canonical_or_fallback(m.type, m.value)
@@ -135,9 +137,9 @@ def merge_attributions(
             MentionRole.IMPERSONATED_BRAND,
         )
 
-        det_match = det_by_canon.get(canon)
+        det_match = det_by_canon.get((m.type, canon)) or (det_by_value.get(canon, [None])[0])
         if det_match is not None:
-            matched_det_canons.add(canon)
+            matched_det_keys.add((det_match.indicator_type, det_match.canonical_value))
             if det_match.indicator_type == m.type:
                 merged.append(
                     MergedMention(
@@ -198,9 +200,10 @@ def merge_attributions(
                 )
             )
 
-    # Include any deterministic hits that the LLM did not emit
+    # Include any deterministic hits that the LLM did not emit; keep unattributed
+    # free-text hits out of the suspect registry until explicit suspect attribution.
     for det in deterministic_hits:
-        if det.canonical_value in matched_det_canons:
+        if (det.indicator_type, det.canonical_value) in matched_det_keys:
             continue
         idx = source_text.find(det.raw_value)
         span_start = idx if idx >= 0 else 0
@@ -210,16 +213,18 @@ def merge_attributions(
                 value=det.raw_value,
                 canonical_value=det.canonical_value,
                 indicator_type=det.indicator_type,
-                role=MentionRole.SUSPECT,
+                role=MentionRole.UNKNOWN,
                 span_start=span_start,
                 span_end=span_end,
-                confidence=0.85,
-                confidence_tier="high",
-                needs_review=False,
+                confidence=0.5,
+                confidence_tier="review_required",
+                needs_review=True,
                 is_victim_pii=False,
-                promote_to_indicator=True,
+                promote_to_indicator=False,
                 source="deterministic_only",
-                rationale="Deterministic extractor match without conflicting LLM attribution",
+                rationale=(
+                    "Deterministic extractor match pending explicit suspect/victim attribution"
+                ),
             )
         )
 

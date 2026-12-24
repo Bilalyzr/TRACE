@@ -112,12 +112,31 @@ async def check_brand_consistency(
     brand_cat: str | None = claimed_brand_category
     official_domains: tuple[str, ...] = ()
 
+    _generic_tokens = {
+        "bank",
+        "india",
+        "indian",
+        "govt",
+        "government",
+        "state",
+        "national",
+        "portal",
+        "tax",
+        "income",
+        "upi",
+        "service",
+        "services",
+        "official",
+        "online",
+        "pay",
+        "payment",
+    }
     for wb in brands:
         tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9]{3,}", wb.brand)]
-        aliases = {wb.brand.lower(), *(t for t in tokens if t not in {"bank", "india", "govt"})}
+        aliases = {wb.brand.lower(), *(t for t in tokens if t not in _generic_tokens)}
         if "state bank of india" in wb.brand.lower():
             aliases.update({"sbi", "yono"})
-        if any(a in corpus for a in aliases):
+        if any(re.search(rf"\b{re.escape(a)}\b", corpus) for a in aliases):
             matched_brand = wb.brand
             brand_cat = wb.category
             official_domains = wb.domains

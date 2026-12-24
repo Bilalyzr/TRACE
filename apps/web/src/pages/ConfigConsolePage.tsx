@@ -96,7 +96,17 @@ function Editor({ kind }: { kind: string }) {
     enabled: !demo,
     queryFn: async () => {
       const data = await (await request(url, token)).json();
-      return data.published_versions ?? data.versions;
+      if (data.published_versions) {
+        return [
+          ...data.published_versions,
+          {
+            version_tag: data.default_ruleset.version,
+            published_at: '',
+            payload: { yaml_content: data.default_ruleset.yaml_content },
+          },
+        ];
+      }
+      return data.versions;
     },
   });
   const [edit, setEdit] = useState<string>(),
@@ -226,6 +236,8 @@ function Editor({ kind }: { kind: string }) {
           )}
         </div>
         {dry.isError && <p role="alert">{t('desk.invalid')}</p>}
+        {write.isError && <p role="alert">{t('desk.requestError')}</p>}
+        {rules && !demo && <p>{t('config.rulesetActivation')}</p>}
         {write.isSuccess && <p role="status">{t('desk.saved')}</p>}
       </Card>
       <aside className="stack">
