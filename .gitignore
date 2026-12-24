@@ -26,7 +26,7 @@ deploy/compose/.env
 *.p12
 
 # Local models / evidence / volumes
-data/
+/data/
 models/*.gguf
 models/*.bin
 *.warc.gz

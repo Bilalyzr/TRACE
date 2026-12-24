@@ -545,7 +545,7 @@ def upgrade() -> None:
             END IF;
         END
         $$;
-        """  # noqa: S608
+        """  # noqa: S608 # nosec B608
     op.execute(role_sql)
     op.execute("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM trace_audit_writer")
     op.execute("GRANT USAGE ON SCHEMA public TO trace_audit_writer")

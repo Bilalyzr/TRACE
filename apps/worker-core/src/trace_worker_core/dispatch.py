@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import tempfile
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import timedelta
@@ -153,7 +154,7 @@ async def dispatch_loop(
     while True:
         await schedule_due(sessions)
         if connected():
-            Path("/tmp/trace-ready").touch()  # noqa: S108 - private pod filesystem
+            (Path(tempfile.gettempdir()) / "trace-ready").touch()
         for _ in range(100):
             if not connected():
                 break

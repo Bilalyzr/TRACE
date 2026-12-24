@@ -12,6 +12,7 @@ import contextlib
 import logging
 import os
 import signal
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -187,7 +188,7 @@ async def run_enclave_worker() -> None:
     try:
         while not stop_event.is_set():
             if nc.is_connected:
-                Path("/tmp/trace-ready").touch()  # noqa: S108 - private pod filesystem
+                (Path(tempfile.gettempdir()) / "trace-ready").touch()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=5)
     finally:
