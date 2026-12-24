@@ -25,7 +25,7 @@ IMAGE = "quay.io/ceph/ceph:v19.2.3"
 
 
 def certificate(folder: Path) -> Path:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "trace-b4-rgw")])
     now = datetime.now(UTC)
     cert = (

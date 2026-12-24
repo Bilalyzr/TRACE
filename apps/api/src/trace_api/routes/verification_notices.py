@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import select, text
+from sqlalchemy import and_, column, func, select, table, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from trace_worker_core.dispatch import enqueue, queue_review
 
@@ -1515,32 +1515,70 @@ async def pending_notices(
         action="document:read", user=user, resource={"unit": user.unit, "district": user.district}
     ):
         raise HTTPException(403, "Approval inbox denied")
-    query = """ FROM action a JOIN assessment m ON m.id=a.assessment_id
-        JOIN indicator i ON i.id=m.indicator_id
-        JOIN notice_snapshot s ON s.action_id=a.id AND s.assessment_id=m.id
-        WHERE a.status='draft' AND a.unit=m.unit AND a.district=m.district
-        AND i.unit=m.unit AND i.district=m.district
-        AND (:statewide OR (a.unit=:unit AND a.district=:district))
-        AND m.verification_status='confirmed'
-        AND m.id=(SELECT id FROM assessment WHERE indicator_id=i.id
-            ORDER BY created_at DESC,id DESC LIMIT 1)
-        AND s.verification_id=(SELECT id FROM verification WHERE assessment_id=m.id
-            ORDER BY verified_at DESC,id DESC LIMIT 1)"""
-    params = {
-        "statewide": (user.unit, user.district) == ("hq", "statewide"),
-        "unit": user.unit,
-        "district": user.district,
-        "offset": offset,
-        "limit": limit,
-    }
-    total = await session.scalar(text("SELECT count(*)" + query), params)
+    snapshot = table(
+        "notice_snapshot",
+        column("action_id"),
+        column("assessment_id"),
+        column("verification_id"),
+        column("version"),
+    )
+    latest_assessment = (
+        select(Assessment.id)
+        .where(Assessment.indicator_id == Indicator.id)
+        .order_by(Assessment.created_at.desc(), Assessment.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    latest_verification = (
+        select(Verification.id)
+        .where(Verification.assessment_id == Assessment.id)
+        .order_by(Verification.verified_at.desc(), Verification.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    scope_cond = (
+        true()
+        if (user.unit, user.district) == ("hq", "statewide")
+        else and_(Action.unit == user.unit, Action.district == user.district)
+    )
+    base_filters = (
+        Action.status == "draft",
+        Action.unit == Assessment.unit,
+        Action.district == Assessment.district,
+        Indicator.unit == Assessment.unit,
+        Indicator.district == Assessment.district,
+        scope_cond,
+        Assessment.verification_status == "confirmed",
+        Assessment.id == latest_assessment,
+        snapshot.c.verification_id == latest_verification,
+    )
+    total = await session.scalar(
+        select(func.count())
+        .select_from(Action)
+        .join(Assessment, Assessment.id == Action.assessment_id)
+        .join(Indicator, Indicator.id == Assessment.indicator_id)
+        .join(
+            snapshot,
+            and_(snapshot.c.action_id == Action.id, snapshot.c.assessment_id == Assessment.id),
+        )
+        .where(*base_filters)
+    )
     rows = await session.execute(
-        text(
-            "SELECT a.id AS action_id,i.id AS indicator_id,s.version"
-            + query
-            + " ORDER BY a.created_at DESC,a.id LIMIT :limit OFFSET :offset"
-        ),
-        params,
+        select(
+            Action.id.label("action_id"),
+            Indicator.id.label("indicator_id"),
+            snapshot.c.version,
+        )
+        .join(Assessment, Assessment.id == Action.assessment_id)
+        .join(Indicator, Indicator.id == Assessment.indicator_id)
+        .join(
+            snapshot,
+            and_(snapshot.c.action_id == Action.id, snapshot.c.assessment_id == Assessment.id),
+        )
+        .where(*base_filters)
+        .order_by(Action.created_at.desc(), Action.id)
+        .limit(limit)
+        .offset(offset)
     )
     return {"count": total, "items": [dict(row) for row in rows.mappings()]}
 

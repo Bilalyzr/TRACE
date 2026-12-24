@@ -37,6 +37,13 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 WORKDIR /workspace/apps/api
 
+RUN groupadd --gid 1000 trace \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin trace \
+    && mkdir -p /var/lib/trace/evidence \
+    && chown -R trace:trace /workspace /var/lib/trace
+
+USER trace
+
 EXPOSE 8000
 
 CMD ["uvicorn", "trace_api.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -14,14 +14,20 @@ jobs:
   build-and-sign:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: sigstore/cosign-installer@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
       - name: Build TRACE API image
-        run: docker build -f apps/api/Dockerfile -t ghcr.io/${{ github.repository }}/trace-api:${{ github.ref_name }} .
+        env:
+          IMAGE_REPO: ghcr.io/${{ github.repository }}
+          IMAGE_TAG: ${{ github.ref_name }}
+        run: docker build -f apps/api/Dockerfile -t "${IMAGE_REPO}/trace-api:${IMAGE_TAG}" .
       - name: Build TRACE Web image
         run: echo "Configure production nginx Dockerfile for web image publishing"
       - name: Sign image keyless with Cosign
         if: env.CI == 'true'
+        env:
+          IMAGE_REPO: ghcr.io/${{ github.repository }}
+          IMAGE_TAG: ${{ github.ref_name }}
         run: |
-          echo "Signing ghcr.io/${{ github.repository }}/trace-api:${{ github.ref_name }}"
-          cosign sign --yes ghcr.io/${{ github.repository }}/trace-api:${{ github.ref_name }}
+          echo "Signing ${IMAGE_REPO}/trace-api:${IMAGE_TAG}"
+          cosign sign --yes "${IMAGE_REPO}/trace-api:${IMAGE_TAG}"

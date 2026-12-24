@@ -154,13 +154,27 @@ def render_docx_from_template(
     return rendered_bytes
 
 
+_ALLOWED_LIBREOFFICE_PATHS: tuple[str, ...] = (
+    "/usr/bin/soffice",
+    "/usr/bin/libreoffice",
+    "/usr/local/bin/soffice",
+    "/usr/local/bin/libreoffice",
+    r"C:\Program Files\LibreOffice\program\soffice.exe",
+)
+
+
 def convert_docx_to_pdf(docx_bytes: bytes) -> tuple[bytes, str]:
     """Convert DOCX to PDF via headless LibreOffice (`soffice`), returning bytes and engine."""
-    soffice = (
-        os.environ.get("TRACE_LIBREOFFICE_BIN")
-        or shutil.which("soffice")
-        or shutil.which("libreoffice")
-    )
+    configured = os.environ.get("TRACE_LIBREOFFICE_BIN")
+    soffice: str | None = None
+    if configured:
+        resolved = str(Path(configured).resolve())
+        for allowed in _ALLOWED_LIBREOFFICE_PATHS:
+            if resolved == allowed and Path(allowed).is_file():
+                soffice = allowed
+                break
+    if not soffice:
+        soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if soffice:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)

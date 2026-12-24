@@ -50,7 +50,7 @@ def main():
 
         password = "T" + secrets.token_hex(20)
         (tmp / "pw").write_text(password)
-        subprocess.run(
+        subprocess.run(  # nosemgrep  # local operator lab dir
             [
                 pg / "initdb.exe",
                 "-D",
@@ -77,7 +77,7 @@ def main():
             TRACE_OPENBAO_TOKEN="",
             TRACE_TSA_URL="",
         )
-        subprocess.run(
+        subprocess.run(  # nosemgrep  # local operator lab dir
             [
                 pg / "pg_ctl.exe",
                 "-D",
@@ -96,7 +96,7 @@ def main():
             [pg / "pg_ctl.exe", "-D", tmp / "db", "-m", "fast", "-w", "stop"],
             check=True,
         )
-        subprocess.run(
+        subprocess.run(  # nosemgrep  # local operator lab dir
             [
                 pg / "createdb.exe",
                 "-h",

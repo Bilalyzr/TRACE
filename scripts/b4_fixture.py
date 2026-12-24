@@ -278,7 +278,7 @@ async def validate(client, key, expected):
 async def main():
     if not get_settings().database_url.endswith("/trace_b4_test"):
         raise RuntimeError("Dedicated B4 test database required")
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     app.dependency_overrides[get_jwks_cache] = lambda: LabKeys(key.public_key())
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://b4-test"

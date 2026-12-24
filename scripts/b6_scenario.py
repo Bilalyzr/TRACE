@@ -12,7 +12,7 @@ import nats
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from sqlalchemy import select, text
+from sqlalchemy import func, select, table, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from temporalio.client import Client
 from temporalio.worker import Worker
@@ -323,7 +323,7 @@ async def run(url, nport, tport, *, migrated=False):
                 "alert",
                 "bridge_rejection",
             ):
-                print(name, await session.scalar(text("SELECT count(*) FROM " + name)))  # noqa: S608
+                print(name, await session.scalar(select(func.count()).select_from(table(name))))
             assert await session.scalar(text("SELECT count(*) FROM alert")) == 1
             diff = await session.scalar(text("SELECT details FROM alert LIMIT 1"))
             assert "payment" in diff["diff"], diff

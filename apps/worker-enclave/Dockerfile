@@ -21,8 +21,16 @@ RUN pip install --no-cache-dir --upgrade pip \
         -e /workspace/apps/worker-enclave \
         pytest pytest-asyncio
 
-RUN playwright install --with-deps chromium
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+RUN playwright install --with-deps chromium \
+    && groupadd --gid 1000 trace \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin trace \
+    && mkdir -p /var/lib/trace/evidence /var/lib/trace/enclave/quarantine \
+    && chown -R trace:trace /workspace /var/lib/trace /ms-playwright
 
 WORKDIR /workspace/apps/worker-enclave
+
+USER trace
 
 CMD ["python", "-c", "import time; print('worker-enclave ready'); time.sleep(86400)"]
