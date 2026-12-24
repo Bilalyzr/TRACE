@@ -21,6 +21,7 @@ dev = [
 ]
 
 [tool.uv]
+exclude-newer = "7 days"
 override-dependencies = [
     "transformers>=5.25.0",
 ]
