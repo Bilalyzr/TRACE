@@ -129,7 +129,7 @@ function Editor({ kind }: { kind: string }) {
         throw Error();
       return { template_text: text };
     }
-    const data = z.record(z.unknown()).parse(parse(text, { maxAliasCount: 20 }));
+    const data = z.record(z.string(), z.unknown()).parse(parse(text, { maxAliasCount: 20 }));
     if (!Object.keys(data).length) throw Error();
     return rules ? { yaml_content: text } : data;
   }
