@@ -1525,6 +1525,7 @@ async def pending_notices(
     latest_assessment = (
         select(Assessment.id)
         .where(Assessment.indicator_id == Indicator.id)
+        .correlate(Indicator)
         .order_by(Assessment.created_at.desc(), Assessment.id.desc())
         .limit(1)
         .scalar_subquery()
@@ -1532,6 +1533,7 @@ async def pending_notices(
     latest_verification = (
         select(Verification.id)
         .where(Verification.assessment_id == Assessment.id)
+        .correlate(Assessment)
         .order_by(Verification.verified_at.desc(), Verification.id.desc())
         .limit(1)
         .scalar_subquery()

@@ -50,23 +50,20 @@ def main():
 
         password = "T" + secrets.token_hex(20)
         (tmp / "pw").write_text(password)
-        subprocess.run(  # nosemgrep  # local operator lab dir
-            [
-                pg / "initdb.exe",
-                "-D",
-                tmp / "db",
-                "-U",
-                "lab",
-                "--auth=scram-sha-256",
-                "--pwfile",
-                tmp / "pw",
-                "-E",
-                "UTF8",
-                "--locale=C",
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
+        init_cmd = [
+            pg / "initdb.exe",
+            "-D",
+            tmp / "db",
+            "-U",
+            "lab",
+            "--auth=scram-sha-256",
+            "--pwfile",
+            tmp / "pw",
+            "-E",
+            "UTF8",
+            "--locale=C",
+        ]
+        subprocess.run(init_cmd, check=True, stdout=subprocess.DEVNULL)  # nosemgrep
         os.environ.update(
             TRACE_SYNTHETIC_RANGE="1",
             PGPASSWORD=password,
@@ -77,38 +74,34 @@ def main():
             TRACE_OPENBAO_TOKEN="",
             TRACE_TSA_URL="",
         )
-        subprocess.run(  # nosemgrep  # local operator lab dir
-            [
-                pg / "pg_ctl.exe",
-                "-D",
-                tmp / "db",
-                "-l",
-                tmp / "pg.log",
-                "-o",
-                f"-h 127.0.0.1 -p {pgport}",
-                "-w",
-                "start",
-            ],
-            check=True,
-        )
+        start_cmd = [
+            pg / "pg_ctl.exe",
+            "-D",
+            tmp / "db",
+            "-l",
+            tmp / "pg.log",
+            "-o",
+            f"-h 127.0.0.1 -p {pgport}",
+            "-w",
+            "start",
+        ]
+        subprocess.run(start_cmd, check=True)  # nosemgrep
         stack.callback(
             subprocess.run,
             [pg / "pg_ctl.exe", "-D", tmp / "db", "-m", "fast", "-w", "stop"],
             check=True,
         )
-        subprocess.run(  # nosemgrep  # local operator lab dir
-            [
-                pg / "createdb.exe",
-                "-h",
-                "127.0.0.1",
-                "-p",
-                str(pgport),
-                "-U",
-                "lab",
-                "trace_b6_test",
-            ],
-            check=True,
-        )
+        createdb_cmd = [
+            pg / "createdb.exe",
+            "-h",
+            "127.0.0.1",
+            "-p",
+            str(pgport),
+            "-U",
+            "lab",
+            "trace_b6_test",
+        ]
+        subprocess.run(createdb_cmd, check=True)  # nosemgrep
         url = f"postgresql+asyncpg://lab:{password}@127.0.0.1:{pgport}/trace_b6_test"
         os.environ.update(TRACE_DATABASE_URL=url, TRACE_AUDIT_DATABASE_URL=url)
         config = (
