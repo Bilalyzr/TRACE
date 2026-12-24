@@ -20,6 +20,11 @@ dev = [
     "types-PyYAML>=6.0.12",
 ]
 
+[tool.uv]
+override-dependencies = [
+    "transformers>=5.25.0",
+]
+
 [tool.uv.workspace]
 members = [
     "libs/*",
