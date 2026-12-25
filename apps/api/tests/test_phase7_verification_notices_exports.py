@@ -1024,6 +1024,10 @@ async def test_en01_mock_domain_connector_and_consolidated_fields() -> None:
         rec = resp.json()
         assert isinstance(rec["domain_age_days"], int)
         assert len(rec["hosting_ips"]) > 0
+        # B(e): DNS/registration fields exposed in the consolidated record
+        assert rec["mx_records"] == ["mail.syn001.example.in"]
+        assert "ns1.bigrock.in" in rec["nameservers"]
+        assert rec["registrar"] == "BigRock Solutions Pvt Ltd"
         assert rec["fraud_type_ai"] == SYN_001["fraud_category"]
         assert rec["website_type_ai"] == "job_portal"
         assert rec["website_type_ai"] != rec["fraud_type_ai"]

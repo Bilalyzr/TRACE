@@ -1,59 +1,181 @@
 :root {
   color-scheme: light;
-  --canvas: #f7f6f2;
-  --surface: #ffffff;
-  --stone: #f0eee9;
-  --ink: #14181f;
-  --slate: #525b68;
-  --muted: #858e9b;
-  --line: #e4e2dc;
-  --navy: #1b365d;
-  --hover: #132846;
-  --tint: #eef2f7;
-  --shadow: 0 1px 2px rgba(20, 24, 31, 0.04);
-  --mono: 'JetBrains Mono', 'IBM Plex Mono', Consolas, monospace;
-  --ui: Inter, 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Tamil', sans-serif;
-  --critical: #9f1239;
-  --high: #b45309;
-  --medium: #854d0e;
-  --low: #166534;
-  --hold: #6b21a8;
-  --info: #1e40af;
+
+  /* ============================================================
+     TRACE · "Command Deck" — cyber-operations design system
+     Dark command chrome (nav / shell / public / login) + crisp
+     light data wells for dense forensic tables & evidence.
+     ============================================================ */
+
+  /* ---- Command Chrome (dark navy, cyan-lit) ---- */
+  --nav-bg: #0a0f1c; /* deepest canvas */
+  --nav-surface: #111a2e; /* raised panel */
+  --nav-surface-hover: #16233c;
+  --nav-surface-active: #0e2c47; /* cyan-tinted active */
+  --nav-border: #1f3050;
+  --nav-border-lit: #294066;
+  --nav-text: #e6edf7;
+  --nav-text-muted: #8ea2c0;
+  --nav-accent-bar: #38bdf8; /* luminous cyan active rail */
+
+  /* ---- Workspace Surfaces (crisp light data wells) ---- */
+  --bg-canvas: #eef2f8; /* cool porcelain workspace */
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5fb;
+  --border-hairline: #e3e9f2;
+  --border-strong: #cbd6e6;
+
+  /* ---- Typography inks & brand ---- */
+  --ink-primary: #0c1526;
+  --ink-secondary: #47566d;
+  --ink-muted: #697892;
+  --brand-primary: #0e2c47; /* deep command navy — primary action on light */
+  --brand-hover: #16436b;
+  --brand-tint: #e7f3fb; /* cyan-tinted wash */
+
+  /* ---- Electric accent (cyan) + signal (amber) ---- */
+  --accent: #38bdf8; /* bright cyan — dark surfaces, glows, active bars */
+  --accent-ink: #0b7a9e; /* deep cyan — AA-legible on white (links/highlights) */
+  --accent-soft: #e2f4fc;
+  --accent-2: #f5a524; /* signal amber */
+  --accent-2-ink: #b45309;
+  --accent-2-soft: #fef3da;
+
+  /* ---- Semantic Risk & Legal Guardrails ---- */
+  --risk-critical-ink: #be123c;
+  --risk-critical-bg: #fff1f2;
+  --risk-critical-border: #fecdd3;
+
+  --risk-high-ink: #b45309;
+  --risk-high-bg: #fffbeb;
+  --risk-high-border: #fde68a;
+
+  --risk-medium-ink: #a16207;
+  --risk-medium-bg: #fefce8;
+  --risk-medium-border: #fef08a;
+
+  --status-verified-ink: #047857;
+  --status-verified-bg: #ecfdf5;
+  --status-verified-border: #a7f3d0;
+
+  --guardrail-whitelist-ink: #7c3aed;
+  --guardrail-whitelist-bg: #f5f3ff;
+  --guardrail-whitelist-border: #ddd6fe;
+
+  --status-info-ink: #0b7a9e;
+  --status-info-bg: #e7f3fb;
+  --status-info-border: #bae6fd;
+
+  /* ---- Categorical Data-Visualization Palette ---- */
+  --viz-1: #0891b2; /* cyan */
+  --viz-2: #2563eb; /* blue */
+  --viz-3: #7c3aed; /* violet */
+  --viz-4: #0d9488; /* teal */
+  --viz-5: #f59e0b; /* amber */
+  --viz-6: #db2777; /* magenta */
+  --viz-track: #e3e9f2;
+
+  /* ---- Elevation ---- */
+  --shadow-card: 0 1px 2px rgba(12, 21, 38, 0.05), 0 1px 1px rgba(12, 21, 38, 0.03);
+  --shadow-raised: 0 4px 14px -4px rgba(12, 21, 38, 0.12), 0 2px 6px -2px rgba(12, 21, 38, 0.08);
+  --shadow-popover: 0 12px 32px -8px rgba(8, 14, 30, 0.22), 0 4px 12px -4px rgba(8, 14, 30, 0.14);
+  --shadow-glow: 0 0 0 1px rgba(56, 189, 248, 0.22), 0 6px 24px -8px rgba(56, 189, 248, 0.38);
+
+  /* ---- Semantic Aliases (Tailwind & utility parity) ---- */
+  --canvas: var(--bg-canvas);
+  --surface: var(--bg-surface);
+  --surface-elevated: var(--bg-surface);
+  --stone: var(--bg-subtle);
+  --hover-fill: var(--bg-subtle);
+  --line: var(--border-hairline);
+  --line-strong: var(--border-strong);
+  --dot-grid: var(--border-strong);
+  --ink: var(--ink-primary);
+  --slate: var(--ink-secondary);
+  --muted: var(--ink-muted);
+  --navy: var(--brand-primary);
+  --hover: var(--brand-hover);
+  --tint: var(--brand-tint);
+  --cyan: var(--accent);
+  --cyan-ink: var(--accent-ink);
+  --critical: var(--risk-critical-ink);
+  --critical-bg: var(--risk-critical-bg);
+  --critical-edge: var(--risk-critical-border);
+  --high: var(--risk-high-ink);
+  --high-bg: var(--risk-high-bg);
+  --high-edge: var(--risk-high-border);
+  --medium: var(--risk-medium-ink);
+  --medium-bg: var(--risk-medium-bg);
+  --medium-edge: var(--risk-medium-border);
+  --low: var(--status-verified-ink);
+  --low-bg: var(--status-verified-bg);
+  --low-edge: var(--status-verified-border);
+  --hold: var(--guardrail-whitelist-ink);
+  --hold-bg: var(--guardrail-whitelist-bg);
+  --hold-edge: var(--guardrail-whitelist-border);
+  --info: var(--status-info-ink);
+  --info-bg: var(--status-info-bg);
+  --info-edge: var(--status-info-border);
+
+  /* ---- Motion & Geometry ---- */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --radius-sm: 7px;
+  --radius-md: 11px;
+  --radius-lg: 16px;
+  --shadow-sm: var(--shadow-card);
+  --shadow: var(--shadow-card);
+  --shadow-lg: var(--shadow-popover);
+
+  /* ---- Offline-bundled type stacks ---- */
+  --display: 'Space Grotesk', 'Noto Sans Tamil', system-ui, -apple-system, sans-serif;
+  --ui: 'Inter', 'Noto Sans Tamil', system-ui, -apple-system, sans-serif;
+  --mono: 'IBM Plex Mono', Consolas, ui-monospace, monospace;
 }
+
+[lang='ta'],
 :lang(ta) {
-  --ui: 'Noto Sans Tamil', Inter, 'Noto Sans', sans-serif;
+  --display: 'Noto Sans Tamil', 'Space Grotesk', system-ui, sans-serif;
+  --ui: 'Noto Sans Tamil', 'Inter', system-ui, sans-serif;
+  line-height: 1.55;
 }
+
 .critical,
 .danger {
-  --fg: var(--critical);
-  --bg: #fff1f2;
-  --edge: #fecdd3;
+  --fg: var(--risk-critical-ink);
+  --bg: var(--risk-critical-bg);
+  --edge: var(--risk-critical-border);
 }
+
 .high {
-  --fg: var(--high);
-  --bg: #fffbeb;
-  --edge: #fde68a;
+  --fg: var(--risk-high-ink);
+  --bg: var(--risk-high-bg);
+  --edge: var(--risk-high-border);
 }
+
 .medium {
-  --fg: var(--medium);
-  --bg: #fefce8;
-  --edge: #fef08a;
+  --fg: var(--risk-medium-ink);
+  --bg: var(--risk-medium-bg);
+  --edge: var(--risk-medium-border);
 }
+
 .low,
 .confirmed,
 .safe {
-  --fg: var(--low);
-  --bg: #f0fdf4;
-  --edge: #bbf7d0;
+  --fg: var(--status-verified-ink);
+  --bg: var(--status-verified-bg);
+  --edge: var(--status-verified-border);
 }
+
 .hold {
-  --fg: var(--hold);
-  --bg: #faf5ff;
-  --edge: #e9d5ff;
+  --fg: var(--guardrail-whitelist-ink);
+  --bg: var(--guardrail-whitelist-bg);
+  --edge: var(--guardrail-whitelist-border);
 }
+
 .info,
 .pending {
-  --fg: var(--info);
-  --bg: #eff6ff;
-  --edge: #bfdbfe;
+  --fg: var(--status-info-ink);
+  --bg: var(--status-info-bg);
+  --edge: var(--status-info-border);
 }

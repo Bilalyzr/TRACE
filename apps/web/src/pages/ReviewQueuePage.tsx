@@ -1,25 +1,20 @@
-import { request } from '@/api/client';
+import { request, traceApi } from '@/api/client';
 import { save } from '@/lib/download';
-import { useLocation } from 'react-router-dom';
-import { useQueries } from '@tanstack/react-query';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useQueries, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { usePermissions } from '@/auth/access';
 import { filters as schema } from '@/lib/validation';
 import { Modal, State } from '@/components/Shared';
-import { defang } from '@/lib/utils';
+import { cn, defang } from '@/lib/utils';
 import { demo } from '@/lib/mode';
-import { FRD_FRAUD_CATEGORIES } from '@/api/types';
-import { useEffect, useMemo, useState } from 'react';
+import { FRD_FRAUD_CATEGORIES, getRiskBadgeClass, type IndicatorSummary } from '@/api/types';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
-import { traceApi } from '@/api/client';
-import { getRiskBadgeClass, type IndicatorSummary } from '@/api/types';
 import { useAuth } from '@/auth/auth';
 import { canBulkVerifyBenign } from '@/auth/rbac';
 import { Badge, Button, Card } from '@/components/ui';
-import { cn } from '@/lib/utils';
 
 type FilterKey = 'all' | 'pending' | 'confirmed' | 'critical' | 'whitelist';
 
@@ -49,6 +44,7 @@ export function ReviewQueuePage() {
   const [bulk, setBulk] = useState(false);
   const empty = { q: '', risk: '', type: '', from: '', to: '', category: '' };
   const [facets, set] = useState(empty);
+
   const {
     data: rawItems = [],
     isLoading,
@@ -64,6 +60,7 @@ export function ReviewQueuePage() {
       queryFn: () => traceApi.getIndicator(i.id, user?.accessToken),
     })),
   });
+
   const items = (() => {
     if (!schema.safeParse(facets).success) return [];
     const subset = rawItems.filter((r, i) => {
@@ -75,7 +72,9 @@ export function ReviewQueuePage() {
         (!facets.type || facets.type === r.indicator_type) &&
         (!facets.from || r.first_seen_at.slice(0, 10) >= facets.from) &&
         (!facets.to || r.first_seen_at.slice(0, 10) <= facets.to) &&
-        (r.id + ' ' + r.canonical_value).toLowerCase().includes(facets.q.trim().toLowerCase())
+        (r.id + ' ' + r.canonical_value + ' ' + r.district)
+          .toLowerCase()
+          .includes(facets.q.trim().toLowerCase())
       );
     });
     if (filter === 'pending') return subset.filter((i) => i.verification_status === 'pending');
@@ -92,6 +91,7 @@ export function ReviewQueuePage() {
     if (!row.assessment_id) throw Error('No assessment');
     return row.assessment_id;
   }
+
   const verifyMutation = useMutation({
     mutationFn: async (payload: {
       item: IndicatorSummary;
@@ -111,7 +111,8 @@ export function ReviewQueuePage() {
         user?.accessToken,
       ),
     onSuccess: () => {
-      for (const k of ['pending-notices','indicator','preflight','indicators']) void queryClient.invalidateQueries({queryKey:[k]});
+      for (const k of ['pending-notices', 'indicator', 'preflight', 'indicators'])
+        void queryClient.invalidateQueries({ queryKey: [k] });
       setToast(t('workbench.verifiedSaved'));
     },
   });
@@ -137,18 +138,47 @@ export function ReviewQueuePage() {
         user?.accessToken,
       ),
     onSuccess: (count) => {
-      for (const k of ['pending-notices','indicator','preflight','indicators']) void queryClient.invalidateQueries({queryKey:[k]});
+      for (const k of ['pending-notices', 'indicator', 'preflight', 'indicators'])
+        void queryClient.invalidateQueries({ queryKey: [k] });
       setToast(`${t('queue.bulkBenign')}: ${count}`);
     },
   });
 
-  // Keyboard shortcuts: j/k navigate, Enter open, a accept, m modify, b benign
+  const shortcutStateRef = useRef({
+    items,
+    selectedIndex,
+    navigate,
+    verifyMutation,
+    verify,
+    bulkPending: bulkBenignMutation.isPending,
+  });
+  shortcutStateRef.current = {
+    items,
+    selectedIndex,
+    navigate,
+    verifyMutation,
+    verify,
+    bulkPending: bulkBenignMutation.isPending,
+  };
+
+  useEffect(() => {
+    document.querySelector('tr[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [selectedIndex, items.length]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const {
+        items: curItems,
+        selectedIndex: curIdx,
+        navigate: go,
+        verifyMutation: vMut,
+        verify: canVer,
+        bulkPending,
+      } = shortcutStateRef.current;
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
       if (
-        !items[selectedIndex] ||
+        !curItems[curIdx] ||
         document.querySelector('[role=dialog]') ||
         e.ctrlKey ||
         e.metaKey ||
@@ -157,37 +187,32 @@ export function ReviewQueuePage() {
       )
         return;
       if (e.key === 'Enter' && target?.closest('button,a')) return;
-      if (
-        (!verify || verifyMutation.isPending || bulkBenignMutation.isPending) &&
-        ['a', 'b'].includes(e.key)
-      )
-        return;
+      if ((!canVer || vMut.isPending || bulkPending) && ['a', 'b'].includes(e.key)) return;
       if (e.key === 'j' || e.key === 'k') {
-        const index = Math.max(0, Math.min(items.length - 1, selectedIndex + (e.key === 'j' ? 1 : -1)));
+        const index = Math.max(0, Math.min(curItems.length - 1, curIdx + (e.key === 'j' ? 1 : -1)));
         document.querySelectorAll<HTMLElement>('tbody tr[aria-selected]')[index]?.focus();
       }
       if (e.key === 'j') {
-        setSelectedIndex((prev) => Math.min(items.length - 1, prev + 1));
+        setSelectedIndex((prev) => Math.min(curItems.length - 1, prev + 1));
       } else if (e.key === 'k') {
         setSelectedIndex((prev) => Math.max(0, prev - 1));
       } else if (e.key === 'Enter') {
-        navigate(`/indicators/${items[selectedIndex].id}`);
+        go(`/indicators/${curItems[curIdx].id}`);
       } else if (e.key === 'a') {
-        verifyMutation.mutate({ item: items[selectedIndex], decision: 'confirmed' });
+        vMut.mutate({ item: curItems[curIdx], decision: 'confirmed' });
       } else if (e.key === 'm') {
-        navigate(`/indicators/${items[selectedIndex].id}`);
+        go(`/indicators/${curItems[curIdx].id}`);
       } else if (
         e.key === 'b' &&
-        !items[selectedIndex].is_whitelisted &&
-        canBulkVerifyBenign(items[selectedIndex].risk_score)
+        !curItems[curIdx].is_whitelisted &&
+        canBulkVerifyBenign(curItems[curIdx].risk_score)
       ) {
-        verifyMutation.mutate({ item: items[selectedIndex], decision: 'benign_false_positive' });
+        vMut.mutate({ item: curItems[curIdx], decision: 'benign_false_positive' });
       }
     };
-    document.querySelector('tr[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' });
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [items, selectedIndex, navigate, verifyMutation, verify, bulkBenignMutation.isPending]);
+  }, []);
 
   const columns = useMemo<ColumnDef<IndicatorSummary>[]>(
     () => [
@@ -196,11 +221,14 @@ export function ReviewQueuePage() {
         accessorKey: 'canonical_value',
         cell: ({ row }) => (
           <div>
-            <div className="trace-mono text-xs font-medium text-inherit">
+            <div className="font-forensic text-xs font-medium text-[var(--ink)]">
               {defang(row.original.canonical_value)}
             </div>
+            <div className="font-forensic mt-0.5 text-[11px] text-[var(--muted)]">
+              {row.original.unit} · {row.original.district} · {row.original.registry_status}
+            </div>
             {row.original.is_whitelisted && (
-              <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-[var(--fg)] high">
+              <div className="mt-1 inline-flex items-center gap-1 rounded border border-[var(--hold-edge)] bg-[var(--hold-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--hold)]">
                 <AlertTriangle className="h-3 w-3" />
                 {t('queue.whitelistBanner')}
               </div>
@@ -211,13 +239,13 @@ export function ReviewQueuePage() {
       {
         header: t('queue.colType'),
         accessorKey: 'indicator_type',
-        cell: ({ getValue }) => <Badge>{String(getValue())}</Badge>,
+        cell: ({ getValue }) => <Badge className="font-forensic">{String(getValue())}</Badge>,
       },
       {
         header: t('queue.colRisk'),
         accessorKey: 'risk_score',
         cell: ({ row }) => (
-          <Badge className={getRiskBadgeClass(row.original.risk_level)}>
+          <Badge className={cn('font-forensic', getRiskBadgeClass(row.original.risk_level))}>
             {row.original.risk_score}% • {row.original.risk_level}
           </Badge>
         ),
@@ -225,32 +253,36 @@ export function ReviewQueuePage() {
       {
         header: t('queue.colConfidence'),
         accessorKey: 'ai_confidence',
-        cell: ({ getValue }) => `${(Number(getValue()) * 100).toFixed(0)}%`,
+        cell: ({ getValue }) => (
+          <span className="font-forensic text-xs">{(Number(getValue()) * 100).toFixed(0)}%</span>
+        ),
       },
       {
         header: t('queue.colStatus'),
         accessorKey: 'verification_status',
-        cell: ({ getValue }) => <Badge>{String(getValue())}</Badge>,
+        cell: ({ getValue }) => {
+          const val = String(getValue());
+          return <Badge className={val}>{t('desk.' + val, { defaultValue: val })}</Badge>;
+        },
       },
       {
         header: t('queue.colComplaints'),
         accessorKey: 'complaint_count',
+        cell: ({ getValue }) => <span className="font-forensic font-medium">{String(getValue())}</span>,
       },
       {
         header: t('queue.colActions'),
         id: 'actions',
         cell: ({ row }) => (
-          <div className="flex items-center gap-1.5">
-            <Button
-              size="sm"
-              variant="outline"
-              data-testid={`open-indicator-${row.original.id}`}
-              onClick={() => navigate(`/indicators/${row.original.id}`)}
-            >
-              <ExternalLink className="h-3 w-3" />
-              {t('queue.open')}
-            </Button>
-          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid={`open-indicator-${row.original.id}`}
+            onClick={() => navigate(`/indicators/${row.original.id}`)}
+          >
+            <ExternalLink className="h-3 w-3" />
+            {t('queue.open')}
+          </Button>
         ),
       },
     ],
@@ -264,7 +296,7 @@ export function ReviewQueuePage() {
     getCoreRowModel: getCoreRowModel(),
   });
 
-  const filters: Array<{ key: FilterKey; labelKey: string }> = [
+  const filterChips: Array<{ key: FilterKey; labelKey: string }> = [
     { key: 'all', labelKey: 'queue.filterAll' },
     { key: 'pending', labelKey: 'queue.filterPending' },
     { key: 'confirmed', labelKey: 'queue.filterConfirmed' },
@@ -273,17 +305,17 @@ export function ReviewQueuePage() {
   ];
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-4">
+      <div className="spread border-b border-[var(--line)] pb-3">
         <div>
-          <h1 className=" text-inherit">{t(registry ? 'nav.registry' : 'queue.title')}</h1>
-          <p className="text-sm text-[var(--slate)]">{t('queue.subtitle')}</p>
+          <h1>{t(registry ? 'nav.registry' : 'queue.title')}</h1>
+          <p className="meta mt-0.5">{t('queue.subtitle')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="actions">
           <select
+            aria-label={t('queue.sortBy')}
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as 'risk' | 'confidence' | 'age')}
-            className="h-9 rounded-md border border-trace-border bg-trace-surface px-3 text-xs text-inherit"
           >
             <option value="risk">{t('queue.sortRisk')}</option>
             <option value="confidence">{t('queue.sortConfidence')}</option>
@@ -302,13 +334,14 @@ export function ReviewQueuePage() {
       </div>
 
       {!demo && can('export:read') && registry && (
-        <div className="actions">
-          <span className="meta">
+        <div className="actions rounded-md border border-[var(--line)] bg-[var(--stone)] px-3 py-2">
+          <span className="meta font-medium">
             {t('desk.scope')} · {t('desk.export')} (≤ 1000)
           </span>
           {(['csv', 'xlsx', 'stix', 'misp'] as const).map((format) => (
             <Button
               variant="outline"
+              size="sm"
               key={format}
               disabled={download.isPending}
               onClick={() => download.mutate(format)}
@@ -319,22 +352,29 @@ export function ReviewQueuePage() {
           <State error={download.error} />
         </div>
       )}
+
       {bulk && (
         <Modal title={t('queue.bulkBenign')} close={() => setBulk(false)}>
           <p>{t('queue.bulkBlocked')}</p>
-          <code>{lowRiskIds.length}</code>
-          <Button
-            disabled={!verify || !lowRiskIds.length}
-            onClick={() => {
-              setBulk(false);
-              bulkBenignMutation.mutate();
-            }}
-          >
-            {t('desk.confirm')}
-          </Button>
+          <code className="font-forensic">{lowRiskIds.length}</code>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setBulk(false)}>
+              {t('auth.cancel')}
+            </Button>
+            <Button
+              disabled={!verify || !lowRiskIds.length}
+              onClick={() => {
+                setBulk(false);
+                bulkBenignMutation.mutate();
+              }}
+            >
+              {t('desk.confirm')}
+            </Button>
+          </div>
         </Modal>
       )}
-      <Card className="pad actions">
+
+      <Card className="pad filter-grid">
         {Object.keys(empty).map((k) => {
           const key = k as keyof typeof empty;
           const label = t(
@@ -360,14 +400,10 @@ export function ReviewQueuePage() {
             setSelectedIndex(0);
           };
           return (
-            <label key={key} className="meta grid gap-1">
+            <label key={key}>
               {label}
               {options ? (
-                <select
-                  style={{ maxWidth: 180 }}
-                  value={facets[key]}
-                  onChange={(e) => update(e.target.value)}
-                >
+                <select value={facets[key]} onChange={(e) => update(e.target.value)}>
                   <option value="">{t('queue.filterAll')}</option>
                   {options.map((v) => (
                     <option key={v} value={v}>
@@ -387,7 +423,7 @@ export function ReviewQueuePage() {
           );
         })}
         <Button
-          variant="ghost"
+          variant="outline"
           onClick={() => {
             set(empty);
             setFilter('all');
@@ -397,84 +433,77 @@ export function ReviewQueuePage() {
           {t('desk.reset')}
         </Button>
       </Card>
-      <div className="actions">
-        {filters.map((f) => (
-          <Button
-            key={f.key}
-            size="sm"
-            variant={filter === f.key ? 'default' : 'outline'}
-            onClick={() => {
-              setFilter(f.key);
-              setSelectedIndex(0);
-            }}
-          >
-            {t(f.labelKey)}
-          </Button>
-        ))}
+
+      <div className="spread">
+        <div className="actions filter-chips">
+          {filterChips.map((f) => (
+            <Button
+              key={f.key}
+              size="sm"
+              variant={filter === f.key ? 'default' : 'outline'}
+              onClick={() => {
+                setFilter(f.key);
+                setSelectedIndex(0);
+              }}
+            >
+              {t(f.labelKey)}
+            </Button>
+          ))}
+        </div>
       </div>
 
-      {toast && <div className="rounded border   px-4 py-2 text-xs text-[var(--fg)] low">{toast}</div>}
+      {toast && (
+        <div role="status" className="message low">
+          {toast}
+        </div>
+      )}
 
       {items.some((i) => i.is_whitelisted) && (
-        <div className="message hold">{t('queue.whitelistBanner')}</div>
+        <div className="message hold">
+          <AlertTriangle size={15} />
+          {t('queue.whitelistBanner')}
+        </div>
       )}
-      <div className="actions meta">
-        <kbd>J / K</kbd>
-        {t('desk.move')}
-        <kbd>Enter</kbd>
-        {t('queue.open')}
-        {verify && (
-          <>
-            <kbd>A</kbd>
-            {t('queue.quickAccept')}
-            <kbd>M</kbd>
-            {t('queue.quickModify')}
-            <kbd>B</kbd>
-            {t('queue.quickBenign')}
-          </>
-        )}
-        <kbd>?</kbd>
-        {t('desk.help')}
-      </div>
+
       <State
         loading={isLoading || records.some((r) => r.isLoading)}
         error={error || verifyMutation.error || bulkBenignMutation.error}
         empty={!items.length}
       />
-      <Card className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-trace-border bg-trace-panel/70 text-xs uppercase text-[var(--slate)]">
-            {table.getHeaderGroups().map((hg) => (
-              <tr key={hg.id}>
-                {hg.headers.map((header) => (
-                  <th key={header.id} className="px-4 py-3 font-medium">
-                    {flexRender(header.column.columnDef.header, header.getContext())}
-                  </th>
-                ))}
-              </tr>
-            ))}
-          </thead>
-          <tbody className="divide-y divide-trace-border/60">
-            {table.getRowModel().rows.map((row, idx) => (
-              <tr
-                tabIndex={-1}
-                key={row.id}
-                aria-selected={idx === selectedIndex}
-                onClick={() => setSelectedIndex(idx)}
-                className={cn(
-                  'cursor-pointer transition-colors hover:bg-white/40',
-                  idx === selectedIndex && ' outline outline-1 ',
-                )}
-              >
-                {row.getVisibleCells().map((cell) => (
-                  <td key={cell.id} className="px-4 py-3 align-middle text-xs text-inherit">
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+
+      <Card className="overflow-hidden">
+        <div className="scroll max-h-[620px]">
+          <table>
+            <thead className="sticky top-0 z-10">
+              {table.getHeaderGroups().map((hg) => (
+                <tr key={hg.id}>
+                  {hg.headers.map((header) => (
+                    <th key={header.id}>
+                      {flexRender(header.column.columnDef.header, header.getContext())}
+                    </th>
+                  ))}
+                </tr>
+              ))}
+            </thead>
+            <tbody>
+              {table.getRowModel().rows.map((row, idx) => (
+                <tr
+                  tabIndex={-1}
+                  key={row.id}
+                  aria-selected={idx === selectedIndex}
+                  onClick={() => setSelectedIndex(idx)}
+                  className="cursor-pointer"
+                >
+                  {row.getVisibleCells().map((cell) => (
+                    <td key={cell.id}>
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </Card>
     </div>
   );

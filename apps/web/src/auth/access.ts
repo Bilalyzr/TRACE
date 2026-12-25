@@ -7,8 +7,9 @@ export const sections = [
   ['enforcement', 'notices', 'monitoring'],
   ['governance', 'config', 'auditor'],
 ] as const;
+
 export const paths: Record<string, string> = {
-  dashboard: '/',
+  dashboard: '/dashboard',
   ingest: '/ingest',
   lookup: '/lookup',
   queue: '/queue',
@@ -19,6 +20,7 @@ export const paths: Record<string, string> = {
   config: '/config',
   auditor: '/auditor',
 };
+
 const routePermissions: Record<string, Permission> = {
   ingest: 'ingest:write',
   lookup: 'indicator:read',
@@ -28,16 +30,20 @@ const routePermissions: Record<string, Permission> = {
   indicators: 'indicator:read',
   notices: 'action:draft',
   monitoring: 'alert:read',
+  alerts: 'alert:read',
   config: 'config:read',
   auditor: 'audit:read',
+  audit: 'audit:read',
 };
+
 export function permitted(user: AuthUser | null, key: string) {
   if (!user) return false;
   if (key === 'dashboard') return true;
   if (key === 'config') return user.roles.includes('config_admin');
-  if (key === 'auditor') return user.roles.includes('auditor');
+  if (key === 'auditor' || key === 'audit') return user.roles.includes('auditor');
   return hasPermission(user, routePermissions[key]);
 }
+
 export function usePermissions() {
   const { user } = useAuth();
   return {

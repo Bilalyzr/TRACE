@@ -1,0 +1,227 @@
+/* ============================================================
+   TRACE — Keycloak login theme ("Command Deck")
+   Overrides keycloak.v2 (PatternFly v5) into the TRACE identity.
+   ============================================================ */
+:root {
+  --tr-bg: #090d18;
+  --tr-cyan: #38bdf8;
+  --tr-cyan-2: #0ea5e9;
+  --tr-text: #e6edf7;
+  --tr-muted: #8ea2c0;
+  --tr-border: #294066;
+  --tr-surface: #0e1726;
+}
+
+html {
+  background: var(--tr-bg);
+}
+
+body#keycloak-bg,
+body.login-pf {
+  background:
+    radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.18), transparent 60%),
+    radial-gradient(780px 480px at 100% 110%, rgba(124, 58, 237, 0.16), transparent 62%),
+    var(--tr-bg) !important;
+  background-attachment: fixed !important;
+  color: var(--tr-text) !important;
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif !important;
+}
+
+/* Faint technical grid */
+body#keycloak-bg::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(142, 162, 192, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(142, 162, 192, 0.05) 1px, transparent 1px);
+  background-size: 46px 46px;
+  -webkit-mask-image: radial-gradient(60% 55% at 50% 40%, #000 20%, transparent 100%);
+  mask-image: radial-gradient(60% 55% at 50% 40%, #000 20%, transparent 100%);
+}
+
+.login-pf-page {
+  position: relative;
+  z-index: 1;
+  padding-top: 6vh !important;
+}
+
+/* Header → TRACE wordmark (real realm display name) + unit sub-label */
+#kc-header-wrapper {
+  padding: 0 !important;
+  margin-bottom: 6px !important;
+  text-align: center !important;
+  font-size: 30px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.26em !important;
+  line-height: 1.1 !important;
+  color: #ffffff !important;
+  text-indent: 0.26em;
+}
+
+#kc-header-wrapper::after {
+  content: 'TAMIL NADU CYBER CRIME WING';
+  display: block;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  color: var(--tr-muted);
+  margin-top: 10px;
+  text-indent: 0.18em;
+}
+
+/* Card → dark glass */
+.pf-v5-c-login__main,
+.card-pf,
+.pf-v5-c-card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.02)) !important;
+  border: 1px solid var(--tr-border) !important;
+  border-radius: 16px !important;
+  box-shadow:
+    0 40px 100px -30px rgba(2, 6, 18, 0.85),
+    0 0 0 1px rgba(56, 189, 248, 0.18) !important;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--tr-text) !important;
+  overflow: hidden;
+}
+
+/* Card sub-sections transparent so only the main card carries the surface */
+.pf-v5-c-login__main-header,
+.pf-v5-c-login__main-body,
+.pf-v5-c-login__main-footer,
+#kc-content,
+#kc-content-wrapper {
+  background: transparent !important;
+}
+
+/* Breathing room under the branded header */
+.pf-v5-c-login__header {
+  margin-bottom: 32px !important;
+}
+
+/* Titles */
+#kc-page-title,
+.pf-v5-c-title,
+h1 {
+  color: #ffffff !important;
+  font-weight: 700 !important;
+}
+
+/* Labels */
+label,
+.pf-v5-c-form__label,
+.pf-v5-c-form__label-text,
+.control-label {
+  color: var(--tr-muted) !important;
+  font-weight: 500 !important;
+}
+
+/* Inputs */
+input,
+.pf-v5-c-form-control,
+.form-control,
+#username,
+#password {
+  background: var(--tr-surface) !important;
+  border: 1px solid var(--tr-border) !important;
+  color: var(--tr-text) !important;
+  border-radius: 9px !important;
+}
+
+.pf-v5-c-form-control {
+  --pf-v5-c-form-control--BackgroundColor: var(--tr-surface) !important;
+  --pf-v5-c-form-control--BorderColor: var(--tr-border) !important;
+  --pf-v5-c-form-control--Color: var(--tr-text) !important;
+}
+
+input:focus,
+.pf-v5-c-form-control:focus,
+.pf-v5-c-form-control:focus-within {
+  border-color: var(--tr-cyan) !important;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.22) !important;
+  outline: none !important;
+}
+
+input::placeholder {
+  color: #5b6b85 !important;
+}
+
+/* Primary button → cyan */
+#kc-login,
+.pf-v5-c-button.pf-m-primary,
+.btn-primary,
+input[type='submit'] {
+  background: linear-gradient(135deg, var(--tr-cyan), var(--tr-cyan-2)) !important;
+  border: none !important;
+  color: #04121f !important;
+  font-weight: 700 !important;
+  border-radius: 9px !important;
+  box-shadow: 0 10px 26px -8px rgba(56, 189, 248, 0.55) !important;
+}
+
+#kc-login:hover,
+.pf-v5-c-button.pf-m-primary:hover {
+  filter: brightness(1.06);
+}
+
+/* Secondary/control buttons */
+.pf-v5-c-button.pf-m-control,
+.pf-v5-c-button.pf-m-secondary {
+  background: var(--tr-surface) !important;
+  border: 1px solid var(--tr-border) !important;
+  color: var(--tr-text) !important;
+}
+
+/* Links */
+a,
+#kc-info a,
+#kc-registration a {
+  color: #7dd3fc !important;
+}
+
+a:hover {
+  color: var(--tr-cyan) !important;
+}
+
+/* Remember-me / form options */
+#kc-form-options,
+.checkbox label {
+  color: var(--tr-muted) !important;
+}
+
+/* Alerts */
+.pf-v5-c-alert,
+.alert {
+  background: var(--tr-surface) !important;
+  border: 1px solid var(--tr-border) !important;
+  color: var(--tr-text) !important;
+  border-radius: 10px !important;
+}
+
+.pf-v5-c-alert.pf-m-danger,
+.alert-error {
+  border-color: rgba(190, 18, 60, 0.5) !important;
+  color: #fecaca !important;
+}
+
+/* Language selector */
+#kc-locale ul,
+.pf-v5-c-menu__content {
+  background: var(--tr-surface) !important;
+  border: 1px solid var(--tr-border) !important;
+}
+
+#kc-locale a,
+.pf-v5-c-menu__item {
+  color: var(--tr-text) !important;
+}
+
+/* Info / instruction text */
+#kc-info-wrapper,
+.instruction,
+.pf-v5-c-login__main-footer-band {
+  color: var(--tr-muted) !important;
+}

@@ -11,18 +11,26 @@ export function StepUpAuthModal() {
   return (
     <Dialog.Root open={stepUpOpen} onOpenChange={(open) => !open && cancelStepUpAuth()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 overlay" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-trace-border bg-white p-6 ">
-          <div className="mb-3 flex items-center gap-2 ">
-            <ShieldCheck className="h-5 w-5" />
-            <Dialog.Title className="text-base font-semibold ">{t('auth.stepUpTitle')}</Dialog.Title>
+        <Dialog.Overlay className="overlay" />
+        <Dialog.Content className="modal max-w-md">
+          <div className="flex items-center gap-2.5">
+            <div className="grid size-8 place-content-center rounded-md border border-[var(--line)] bg-[var(--tint)] text-[var(--navy)]">
+              <ShieldCheck size={17} />
+            </div>
+            <Dialog.Title className="text-[15px] font-semibold text-[var(--ink)]">
+              {t('auth.stepUpTitle')}
+            </Dialog.Title>
           </div>
-          <Dialog.Description className="mb-4 text-sm ">{t('auth.stepUpDesc')}</Dialog.Description>
-          <div className="mb-5 rounded border border-trace-border bg-trace-bg p-3 text-xs ">
-            <span className="font-semibold ">{user?.displayName}</span>
-            <span className="ml-2 ">({user?.roles.join(', ')})</span>
+          <Dialog.Description className="text-xs leading-relaxed text-[var(--slate)]">
+            {t('auth.stepUpDesc')}
+          </Dialog.Description>
+          <div className="rounded-md border border-[var(--line)] bg-[var(--stone)] p-3 text-xs">
+            <div className="font-semibold text-[var(--ink)]">{user?.displayName}</div>
+            <div className="font-forensic mt-0.5 text-[11px] text-[var(--slate)]">
+              {user?.roles.join(', ')} · {user?.unit} / {user?.district}
+            </div>
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 pt-1">
             <Button variant="outline" onClick={cancelStepUpAuth}>
               {t('auth.cancel')}
             </Button>

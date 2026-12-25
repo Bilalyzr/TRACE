@@ -2,14 +2,13 @@ import { WorkflowProgress } from '@/components/WorkflowProgress';
 import { useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
 import { usePermissions } from '@/auth/access';
-import { request } from '@/api/client';
+import { request, traceApi } from '@/api/client';
 import { demo } from '@/lib/mode';
 import { csvFile, save } from '@/lib/download';
 import { defang } from '@/lib/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Download, RefreshCw } from 'lucide-react';
+import { ArrowRight, Check, Download, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { traceApi } from '@/api/client';
 import { getRiskBadgeClass } from '@/api/types';
 import { useAuth } from '@/auth/auth';
 import { Badge, Button, Card } from '@/components/ui';
@@ -34,13 +33,14 @@ export function MonitoringPage() {
   });
 
   const { can } = usePermissions();
-  const [severity, setSeverity] = useState(''),
-    [open, setOpen] = useState(false);
+  const [severity, setSeverity] = useState('');
+  const [openOnly, setOpenOnly] = useState(false);
   const filtered = alerts.filter(
-    (a) => (!severity || a.severity === severity) && (!open || !a.acknowledged),
+    (a) => (!severity || a.severity === severity) && (!openOnly || !a.acknowledged),
   );
   const [params, setParams] = useSearchParams();
   const job = params.get('job');
+
   const reassess = useMutation({
     onSuccess: async (response) => {
       const data = await response.json();
@@ -49,6 +49,7 @@ export function MonitoringPage() {
     mutationFn: (id: string) =>
       request('/v1/indicators/' + id + '/recollect', user!.accessToken, 'POST'),
   });
+
   const download = useMutation({
     mutationFn: async (xlsx: boolean) => {
       const rows = [
@@ -68,21 +69,22 @@ export function MonitoringPage() {
       save(new Blob([await wb.xlsx.writeBuffer()]), 'alerts.xlsx');
     },
   });
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="space-y-4">
+      <div className="spread border-b border-[var(--line)] pb-3">
         <div>
-          <h1 className=" text-inherit">{t('monitoring.title')}</h1>
-          <p className="text-sm text-[var(--slate)]">{t('monitoring.subtitle')}</p>
+          <h1>{t('monitoring.title')}</h1>
+          <p className="meta mt-0.5">{t('monitoring.subtitle')}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="actions">
           <Button
             variant="outline"
             size="sm"
             disabled={download.isPending || !filtered.length}
             onClick={() => download.mutate(false)}
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download size={13} />
             {t('monitoring.exportCsv')}
           </Button>
           <Button
@@ -91,15 +93,16 @@ export function MonitoringPage() {
             disabled={download.isPending || !filtered.length}
             onClick={() => download.mutate(true)}
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download size={13} />
             {t('monitoring.exportXlsx')}
           </Button>
         </div>
       </div>
 
       {!demo && job && <WorkflowProgress job={job} />}
-      <div className="space-y-4">
-        <div className="actions panel pad">
+
+      <Card className="pad actions justify-between">
+        <div className="actions">
           <select aria-label={t('desk.type')} onChange={(e) => setSeverity(e.target.value)}>
             <option value="">{t('desk.all')}</option>
             {Array.from(new Set(alerts.map((a) => a.severity))).map((v) => (
@@ -109,28 +112,38 @@ export function MonitoringPage() {
             ))}
           </select>
           <label>
-            <input type="checkbox" checked={open} onChange={(e) => setOpen(e.target.checked)} />{' '}
-            {t('desk.inbox')}
+            <input type="checkbox" checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)} />
+            <span>{t('desk.inbox')}</span>
           </label>
-          <code>{filtered.length}</code>
         </div>
-        {(isError || ackMutation.isError || download.isError || reassess.isError) && (
-          <p role="alert">{t('desk.requestError')}</p>
-        )}
-        {isLoading && <p>{t('desk.loading')}</p>}
+        <span className="font-forensic pill">{filtered.length}</span>
+      </Card>
+
+      {(isError || ackMutation.isError || download.isError || reassess.isError) && (
+        <p role="alert" className="message danger">
+          {t('desk.requestError')}
+        </p>
+      )}
+      {isLoading && <p className="empty">{t('desk.loading')}</p>}
+
+      <div className="space-y-3">
         {filtered.map((al) => (
-          <Card key={al.id} className="p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Badge className={getRiskBadgeClass(al.severity)}>{al.severity}</Badge>
-                  <h2 className="text-sm font-semibold text-inherit">{defang(al.title)}</h2>
+          <Card key={al.id} className="pad space-y-3">
+            <div className="spread">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge className={getRiskBadgeClass(al.severity)}>{t('desk.' + al.severity)}</Badge>
+                  <h2>{defang(al.title)}</h2>
+                  <time className="font-forensic text-xs text-[var(--muted)]">
+                    {al.created_at.slice(0, 16).replace('T', ' ')}
+                  </time>
                 </div>
-                <p className="mt-1 text-xs text-[var(--slate)]">
-                  {t('desk.advisory')} · {defang(al.triage_summary ?? '')}
-                </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--slate)]">
+                  <span className="pill info">{t('desk.advisory')}</span>
+                  <span>{defang(al.triage_summary ?? '')}</span>
+                </div>
               </div>
-              <div className="flex gap-2">
+              <div className="actions">
                 {!demo && can('ingest:write') && (
                   <Button
                     variant="outline"
@@ -138,7 +151,7 @@ export function MonitoringPage() {
                     disabled={reassess.isPending}
                     onClick={() => reassess.mutate(al.indicator_id)}
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <RefreshCw size={13} />
                     {reassess.isSuccess && reassess.variables === al.indicator_id
                       ? t('desk.submitted')
                       : t('monitoring.reassess')}
@@ -150,22 +163,28 @@ export function MonitoringPage() {
                   disabled={al.acknowledged || ackMutation.isPending || !can('alert:ack')}
                   onClick={() => ackMutation.mutate(al.id)}
                 >
-                  <Check className="h-3.5 w-3.5" />
+                  <Check size={13} />
                   {al.acknowledged ? t('monitoring.acknowledged') : t('monitoring.ack')}
                 </Button>
               </div>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {Object.entries(al.diff_summary).map(([dim, val]) => (
-                <div key={dim} className="rounded border border-trace-border bg-trace-bg p-3 text-xs">
-                  <div className="font-semibold text-inherit">{dim}</div>
-                  <div className="mt-1 grid grid-cols-2 gap-2">
-                    <div className="rounded  p-1.5 trace-mono text-[11px] text-[var(--fg)] critical">
-                      {t('monitoring.before')}: {defang(String(val.before ?? '—'))}
+                <div
+                  key={dim}
+                  className="rounded-md border border-[var(--line)] bg-[var(--canvas)] p-3 text-xs"
+                >
+                  <div className="micro-label mb-2 text-[var(--ink)]">{dim}</div>
+                  <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_auto_1fr]">
+                    <div className="tone-chip critical font-forensic p-2 text-[11px]">
+                      <span className="block text-[10px] opacity-75">{t('monitoring.before')}</span>
+                      {defang(String(val.before ?? '—'))}
                     </div>
-                    <div className="rounded  p-1.5 trace-mono text-[11px] text-[var(--fg)] low">
-                      {t('monitoring.after')}: {defang(String(val.after ?? '—'))}
+                    <ArrowRight size={13} className="hidden text-[var(--muted)] sm:block" />
+                    <div className="tone-chip low font-forensic p-2 text-[11px]">
+                      <span className="block text-[10px] opacity-75">{t('monitoring.after')}</span>
+                      {defang(String(val.after ?? '—'))}
                     </div>
                   </div>
                 </div>

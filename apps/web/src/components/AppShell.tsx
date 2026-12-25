@@ -1,29 +1,20 @@
 import { ComplaintSearch } from './ComplaintSearch';
+import { RetractingSidebar } from './RetractingSidebar';
+import { motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  LayoutDashboard,
-  FileUp,
   Search,
-  ListChecks,
-  Database,
-  Network,
-  Files,
-  Bell,
-  SlidersHorizontal,
-  ShieldCheck,
-  PanelLeftClose,
-  PanelLeftOpen,
   Menu,
   MapPin,
   ChevronRight,
   Clock3,
   LogOut,
   Keyboard,
+  HelpCircle,
   X,
-  type LucideIcon,
 } from 'lucide-react';
 import { traceApi } from '@/api/client';
 import { useAuth } from '@/auth/auth';
@@ -34,32 +25,23 @@ import { setAppLanguage } from '@/i18n';
 import { Modal } from './Shared';
 import { Button, Input } from './ui';
 import { StepUpAuthModal } from './StepUpAuthModal';
-const icons: Record<string, LucideIcon> = {
-  dashboard: LayoutDashboard,
-  ingest: FileUp,
-  lookup: Search,
-  queue: ListChecks,
-  registry: Database,
-  graph: Network,
-  notices: Files,
-  monitoring: Bell,
-  config: SlidersHorizontal,
-  auditor: ShieldCheck,
-};
+
 export function AppShell() {
   const { user, logout, showIdleWarning, idleSecondsRemaining: seconds, resetIdleTimer } = useAuth();
   const { visible, can } = usePermissions();
   const { t, i18n } = useTranslation();
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const [compact, setCompact] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [popup, setPopup] = useState('');
   const [term, setTerm] = useState('');
   const [error, setError] = useState('');
+
   const key = pathname.startsWith('/indicators/')
     ? 'queue'
     : (Object.keys(paths).find((k) => paths[k] === pathname) ?? 'dashboard');
   const group = sections.find((s) => s.some((k) => k === key))?.[0] ?? 'operations';
+
   const { data: records = [] } = useQuery({
     queryKey: ['indicators', 'risk'],
     queryFn: () => traceApi.listIndicators({ sort_by: 'risk' }, user?.accessToken),
@@ -78,19 +60,25 @@ export function AppShell() {
     queryFn: () => traceApi.pending(user!.accessToken),
     refetchInterval: 30000,
   });
+
   const counts: Record<string, number> = {
     notices: inbox.data?.count ?? 0,
     queue: records.filter((i) => i.verification_status === 'pending').length,
-    monitoring: alerts.filter((i) => !i.acknowledged).length,
+    monitoring: alerts.filter(
+      (i) => !i.acknowledged && (i.severity === 'critical' || i.severity === 'high'),
+    ).length,
   };
+
   const close = () => {
     setPopup('');
     setTerm('');
   };
+
   useEffect(() => {
     close();
     setError('');
   }, [pathname]);
+
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -108,77 +96,27 @@ export function AppShell() {
       window.removeEventListener('trace-error', failed);
     };
   }, []);
+
   const clock =
     String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
-  const rail = (
-    <aside className="rail">
-      <div className="brand">
-        <svg
-          width="33"
-          height="36"
-          viewBox="0 0 36 40"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.3"
-          aria-hidden
-        >
-          <path d="M3 8L18 2L33 8V20Q33 30 18 38Q3 30 3 20Z" />
-          <path d="M9 14H27M12 19H24M18 14V31M9 23L14 28M27 23L22 28" />
-        </svg>
-        <strong>TRACE</strong>
-        <button className="icon mobile ml-auto" onClick={close} aria-label={t('common.close')}>
-          <X size={17} />
-        </button>
-      </div>
-      <nav aria-label={t('desk.menu')}>
-        {sections.map(
-          ([label, ...keys]) =>
-            keys.some(visible) && (
-              <section key={label}>
-                <h3>{t('desk.' + label)}</h3>
-                {keys.filter(visible).map((k) => {
-                  const Icon = icons[k];
-                  const name = t('nav.' + k);
-                  return (
-                    <NavLink
-                      key={k}
-                      onClick={close}
-                      end={k === 'dashboard'}
-                      to={paths[k]}
-                      title={name}
-                      aria-label={name}
-                    >
-                      <Icon size={17} strokeWidth={1.7} />
-                      <span>{name}</span>
-                      {counts[k] > 0 && <span className="count">{counts[k]}</span>}
-                    </NavLink>
-                  );
-                })}
-              </section>
-            ),
-        )}
-      </nav>
-      <button
-        className="railfoot desktop"
-        onClick={() => setCompact(!compact)}
-        aria-label={t(compact ? 'desk.expand' : 'desk.collapse')}
-      >
-        {compact ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
-        <span>{t('desk.collapse')}</span>
-      </button>
-    </aside>
-  );
-  const matches = (s: string) => s.toLowerCase().includes(term.trim().toLowerCase());
-  const jump = (url: string) => {
-    close();
-    navigate(url);
-  };
+  const unitLabel = user ? `${user.unit} / ${user.district}` : 'TN Cyber Crime Wing';
+  const lowIdle = seconds <= 180;
+
   return (
-    <div className={'shell ' + (compact ? 'compact' : '')}>
-      <div className="desktop" style={{ background: 'var(--stone)' }}>
-        {rail}
+    <div className="shell">
+      <div className="desktop shell-rail-wrap">
+        <RetractingSidebar
+          open={sidebarOpen}
+          onToggleOpen={() => setSidebarOpen((pv) => !pv)}
+          visible={visible}
+          counts={counts}
+          unitLabel={unitLabel}
+          onNavigate={close}
+          onOpenAccount={() => setPopup('account')}
+        />
       </div>
-      <div>
+
+      <div className="min-w-0 flex-1">
         <header className="top">
           <button
             className="icon mobile"
@@ -186,26 +124,31 @@ export function AppShell() {
             data-testid="open-drawer"
             onClick={() => setPopup('menu')}
           >
-            <Menu size={19} />
+            <Menu size={18} />
           </button>
+
           <div className="crumbs">
             <span>{t('desk.' + group)}</span>
-            <ChevronRight size={14} />
+            <ChevronRight size={13} className="text-[var(--muted)]" />
             <b>{t('nav.' + key)}</b>
+            {demo && <span className="pill info wide ml-2">{t('app.demoMode')}</span>}
           </div>
+
           <button
-            className="btn outline quick"
+            className="btn outline"
             onClick={() => setPopup('command')}
             aria-label={t('desk.command')}
           >
-            <Search size={15} />
+            <Search size={13} />
             <span className="wide">{t('desk.command')}</span>
             <kbd className="wide">Ctrl K</kbd>
           </button>
-          <span className="row wide" title={t('desk.scope')}>
-            <MapPin size={15} />
-            {user?.unit} / {user?.district}
+
+          <span className="row wide scope-chip" title={`${t('desk.scope')}: ${unitLabel}`}>
+            <MapPin size={12} className="text-[var(--navy)]" />
+            <span className="font-forensic">{unitLabel}</span>
           </span>
+
           <div className="segment">
             {(['en', 'ta'] as const).map((l) => (
               <button
@@ -218,35 +161,68 @@ export function AppShell() {
               </button>
             ))}
           </div>
-          <span title={t('desk.session')} className="row session">
-            <Clock3 size={14} />
-            <time>{clock}</time>
+
+          <span
+            title={t('desk.session')}
+            className={`row session ${lowIdle ? 'session-warn' : ''}`}
+          >
+            <Clock3 size={13} />
+            <time className="font-forensic">{clock}</time>
           </span>
-          <button className="row" aria-label={user?.displayName} onClick={() => setPopup('account')}>
+
+          <button
+            type="button"
+            className="icon wide"
+            aria-label={t('desk.help')}
+            title={t('desk.help') + ' (?)'}
+            onClick={() => setPopup('help')}
+          >
+            <HelpCircle size={15} />
+          </button>
+
+          <button
+            type="button"
+            className="user-pill-btn"
+            aria-label={user?.displayName}
+            onClick={() => setPopup('account')}
+          >
             <span className="pill wide">{user?.roles[0].replace('_', ' ')}</span>
             <span className="avatar">{user?.displayName.slice(0, 2).toUpperCase()}</span>
           </button>
         </header>
+
         <main>
-          <div className="spread mb-3">
-            <span className="eyebrow">
-              {t('desk.' + group)} / {String(Object.keys(paths).indexOf(key) + 1).padStart(2, '0')}
-            </span>
-            {demo && <span className="pill">{t('app.demoMode')}</span>}
-          </div>
           {error && (
-            <button onClick={() => setError('')} role="alert" className="message danger mb-3">
+            <button onClick={() => setError('')} role="alert" className="message danger mb-4">
               {t('desk.' + error)} <X size={14} />
             </button>
           )}
-          <Outlet />
+          <motion.div
+            key={pathname}
+            initial={{ opacity: 0, y: 5 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <Outlet />
+          </motion.div>
         </main>
       </div>
+
       {popup === 'menu' && (
         <Modal drawer title={t('desk.menu')} close={close}>
-          {rail}
+          <RetractingSidebar
+            open
+            mobileDrawer
+            onToggleOpen={() => undefined}
+            visible={visible}
+            counts={counts}
+            unitLabel={unitLabel}
+            onNavigate={close}
+            onOpenAccount={() => setPopup('account')}
+          />
         </Modal>
       )}
+
       {popup === 'command' && (
         <Modal title={t('desk.command')} close={close}>
           <Input
@@ -257,23 +233,39 @@ export function AppShell() {
             onChange={(e) => setTerm(e.target.value)}
             placeholder={t('desk.jump')}
           />
-          {Object.keys(paths)
-            .filter((k) => visible(k) && matches(t('nav.' + k)))
-            .map((k) => (
-              <button key={k} className="textlink" onClick={() => jump(paths[k])}>
-                {t('nav.' + k)}
-              </button>
-            ))}
+          <div className="divide-y divide-[var(--line)] rounded-md border border-[var(--line)]">
+            {Object.keys(paths)
+              .filter(
+                (k) => visible(k) && t('nav.' + k).toLowerCase().includes(term.trim().toLowerCase()),
+              )
+              .map((k) => (
+                <button
+                  key={k}
+                  className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover-fill)]"
+                  onClick={() => {
+                    close();
+                    navigate(paths[k]);
+                  }}
+                >
+                  <span>{t('nav.' + k)}</span>
+                  <span className="font-forensic text-[11px] text-[var(--muted)]">{paths[k]}</span>
+                </button>
+              ))}
+          </div>
           {records
-            .filter((r) => matches(r.id + ' ' + r.canonical_value))
-            .slice(0, 10)
+            .filter((r) => (r.id + ' ' + r.canonical_value).toLowerCase().includes(term.trim().toLowerCase()))
+            .slice(0, 8)
             .map((r) => (
               <button
-                className="trace-mono text-left"
+                className="font-forensic flex w-full items-center justify-between rounded border border-[var(--line)] px-3 py-2 text-left text-xs hover:bg-[var(--hover-fill)]"
                 key={r.id}
-                onClick={() => jump('/indicators/' + r.id)}
+                onClick={() => {
+                  close();
+                  navigate('/indicators/' + r.id);
+                }}
               >
-                {defang(r.canonical_value)}
+                <span className="truncate">{defang(r.canonical_value)}</span>
+                <span className={'pill ' + r.risk_level}>{r.risk_score}%</span>
               </button>
             ))}
           {!demo && term && can('case:read') && <ComplaintSearch key={term} term={term} close={close} />}
@@ -289,45 +281,57 @@ export function AppShell() {
           )}
         </Modal>
       )}
+
       {popup === 'account' && (
         <Modal title={user?.displayName ?? ''} close={close}>
-          <p>
-            {user?.roles.join(', ')} · {user?.unit} / {user?.district} · {clock}
-          </p>
-          <Button variant="outline" onClick={() => setPopup('help')}>
-            <Keyboard size={16} />
-            {t('desk.help')} (?)
-          </Button>
-          <Button onClick={logout}>
-            <LogOut size={16} />
-            {t('app.signOut')}
-          </Button>
+          <div className="rounded-md border border-[var(--line)] bg-[var(--stone)] p-3 text-xs">
+            <div className="font-semibold text-[var(--ink)]">{user?.roles.join(', ')}</div>
+            <div className="font-forensic mt-1 text-[11px] text-[var(--slate)]">
+              {user?.unit} / {user?.district} · {t('desk.session')}: {clock}
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setPopup('help')}>
+              <Keyboard size={15} />
+              {t('desk.help')} (?)
+            </Button>
+            <Button variant="danger" onClick={logout}>
+              <LogOut size={15} />
+              {t('app.signOut')}
+            </Button>
+          </div>
         </Modal>
       )}
+
       {popup === 'help' && (
         <Modal title={t('desk.help')} close={close}>
-          {[
-            ['Ctrl / ⌘ K', 'desk.command'],
-            ['J / K', 'desk.move'],
-            ['Enter', 'queue.open'],
-            ['A', 'queue.quickAccept'],
-            ['M', 'queue.quickModify'],
-            ['B', 'queue.quickBenign'],
-          ].map(([k, l]) => (
-            <div key={k} className="spread">
-              <kbd>{k}</kbd>
-              {t(l)}
-            </div>
-          ))}
+          <div className="divide-y divide-[var(--line)]">
+            {[
+              ['Ctrl / ⌘ K', 'desk.command'],
+              ['J / K', 'desk.move'],
+              ['Enter', 'queue.open'],
+              ['A', 'queue.quickAccept'],
+              ['M', 'queue.quickModify'],
+              ['B', 'queue.quickBenign'],
+            ].map(([k, l]) => (
+              <div key={k} className="spread py-2 text-xs">
+                <span className="text-[var(--slate)]">{t(l)}</span>
+                <kbd>{k}</kbd>
+              </div>
+            ))}
+          </div>
         </Modal>
       )}
+
       {showIdleWarning && (
-        <Modal title={t('app.idleWarning')} close={resetIdleTimer}>
-          <time>{clock}</time>
-          <Button onClick={resetIdleTimer}>{t('app.staySignedIn')}</Button>
-          <Button variant="outline" onClick={logout}>
-            {t('app.signOut')}
-          </Button>
+        <Modal title={t('app.idleWarning', { seconds })} close={resetIdleTimer}>
+          <div className="font-forensic text-lg font-semibold text-[var(--high)]">{clock}</div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={logout}>
+              {t('app.signOut')}
+            </Button>
+            <Button onClick={resetIdleTimer}>{t('app.staySignedIn')}</Button>
+          </div>
         </Modal>
       )}
       <StepUpAuthModal />

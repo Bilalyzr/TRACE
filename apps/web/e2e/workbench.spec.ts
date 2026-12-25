@@ -1,8 +1,56 @@
 import { expect, test } from '@playwright/test';
-test('light workspace, bilingual navigation, shortcuts and mobile drawer', async ({ page }) => {
+
+test('public portal routes, auth redirects, and bilingual toggle work without auth', async ({
+  page,
+}) => {
   await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    /Turn Daily Cyber Complaints/i,
+  );
+  await expect(page.getByTestId('public-officer-login')).toBeVisible();
+
+  // Bilingual switch on public navbar
+  await page.locator('header button[lang=ta]').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ta');
+  await page.locator('header button[lang=en]').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+  // Public sub-routes render without authentication
+  for (const [path, headingRe] of [
+    ['/process', /How TRACE Works/i],
+    ['/capabilities', /Intelligence Modules & Capabilities/i],
+    ['/security', /Trust-Zone Architecture/i],
+  ] as const) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(headingRe);
+  }
+
+  // Protected route redirects to /login?next=... when unauthenticated
+  await page.goto('/queue');
+  await expect(page).toHaveURL(/\/login\?next=%2Fqueue/);
+
+  // Signing in returns to original next destination (/queue)
   await page.getByTestId('login-persona-supervisor').click();
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(247, 246, 242)');
+  await expect(page).toHaveURL(/\/queue$/);
+
+  // Authenticated visitor on '/' sees Open Workbench instead of Officer Login
+  await page.goto('/');
+  await expect(page.getByTestId('public-open-workbench')).toBeVisible();
+  await expect(page.getByTestId('public-officer-login')).toHaveCount(0);
+  await page.getByTestId('public-open-workbench').click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+});
+
+test('login page shows expired notice when ?reason=expired', async ({ page }) => {
+  await page.goto('/login?reason=expired');
+  await expect(page.getByTestId('session-expired-banner')).toBeVisible();
+});
+
+test('light workspace, bilingual navigation, shortcuts and mobile drawer', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByTestId('login-persona-supervisor').click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(238, 242, 248)');
   await page.locator('button[lang=ta]').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'ta');
   await page.locator('button[lang=en]').click();
@@ -28,8 +76,9 @@ test('light workspace, bilingual navigation, shortcuts and mobile drawer', async
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(375);
 });
+
 test('analyst cannot open governance via direct route', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/login');
   await page.getByTestId('login-persona-analyst').click();
   await expect(page.locator('nav')).toBeVisible();
   await expect(page.locator('nav a[href="/config"],nav a[href="/auditor"]')).toHaveCount(0);
@@ -47,7 +96,7 @@ for (const role of [
 ]) {
   test('scoped navigation for ' + role, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 960 });
-    await page.goto('/');
+    await page.goto('/login');
     await page.getByTestId('login-persona-' + role).click();
     await expect(page.locator('nav')).toBeVisible();
     await expect(page.locator('nav a[href="/config"]')).toHaveCount(role === 'config_admin' ? 1 : 0);

@@ -28,6 +28,7 @@ export default defineConfig({
   ],
   webServer: {
     command: 'node node_modules/vite/bin/vite.js --mode demo --strictPort --host 127.0.0.1 --port ' + port,
+    env: { VITE_USE_MOCK_API: 'true' },
     url: baseURL,
     reuseExistingServer: port === 5173,
     timeout: 150_000,

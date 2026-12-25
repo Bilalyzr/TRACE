@@ -2,10 +2,11 @@ import { checkedBlob } from '@/lib/evidence';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { Maximize2, QrCode } from 'lucide-react';
 import { request, traceApi } from '@/api/client';
 import { useAuth } from '@/auth/auth';
 import { Button } from '@/components/ui';
-import { State } from '@/components/Shared';
+import { Modal, State } from '@/components/Shared';
 import { save } from '@/lib/download';
 
 type Artifact = {
@@ -18,6 +19,7 @@ type Artifact = {
   downloadable: boolean;
   captured_at: string;
 };
+
 type Index = {
   capture_id: string;
   manifest_sha256: string;
@@ -26,6 +28,7 @@ type Index = {
   flag_ids: string[];
   qr_ocr_references: { id: string; kind: string; sha256: string }[];
 };
+
 type Capture = { capture_id: string; ts: string; profiles: string[]; artifact_refs: string[] };
 
 function CaptureDetails({ capture, citation }: { capture: string; citation?: string }) {
@@ -36,13 +39,17 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
   const [chosen, setChosen] = useState<string>();
   const [followCitation, setFollowCitation] = useState(true);
   const [image, setImage] = useState<{ url: string; blob: Blob }>();
+  const [zoomed, setZoomed] = useState(false);
+
   const index = useQuery<Index>({
     queryKey: ['capture-index', user?.id, capture],
     queryFn: async () => (await request('/v1/evidence/' + capture + '/manifest', token)).json(),
     staleTime: 0,
   });
+
   const check = useMutation({ mutationFn: () => traceApi.verifyEvidenceCapture(capture, token) });
   const integrityFailed = check.data?.valid === false;
+
   const selected =
     index.data?.artifacts.find(
       (a) => a.id === chosen && a.downloadable && a.media_type === 'image/png',
@@ -58,6 +65,7 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
       (a) => a.profile === profile && a.downloadable && a.kind.endsWith('_full'),
     ) ??
     index.data?.artifacts.find((a) => a.profile === profile && a.downloadable);
+
   const preview = useQuery({
     queryKey: ['capture-preview', user?.id, capture, selected?.id],
     enabled: !!selected && !integrityFailed,
@@ -70,6 +78,7 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
     gcTime: 0,
     staleTime: 0,
   });
+
   useEffect(() => {
     if (!preview.data || integrityFailed) {
       setImage(undefined);
@@ -79,6 +88,7 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
     setImage({ url, blob: preview.data });
     return () => URL.revokeObjectURL(url);
   }, [preview.data, integrityFailed]);
+
   const download = useMutation({
     mutationFn: async (a: Artifact) => {
       const blob = await checkedBlob(
@@ -89,79 +99,147 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
       save(blob, a.sha256 + (a.media_type === 'image/png' ? '.png' : '.bin'));
     },
   });
+
   return (
-    <div className="stack">
-      <div className="actions">
-        {['desktop', 'mobile'].map((k) => (
-          <Button
-            key={k}
-            variant="outline"
-            aria-pressed={profile === k}
-            onClick={() => {
-              setProfile(k);
-              setChosen(undefined);
-              setFollowCitation(false);
-            }}
-          >
-            {t('workbench.' + k + 'View')}
+    <div className="space-y-3">
+      <div className="spread">
+        <div className="segment">
+          {['desktop', 'mobile'].map((k) => (
+            <button
+              type="button"
+              key={k}
+              aria-pressed={profile === k}
+              onClick={() => {
+                setProfile(k);
+                setChosen(undefined);
+                setFollowCitation(false);
+              }}
+            >
+              {t('workbench.' + k + 'View')}
+            </button>
+          ))}
+        </div>
+        <div className="actions">
+          {!integrityFailed && preview.data && image?.blob === preview.data && (
+            <Button variant="outline" size="sm" onClick={() => setZoomed(true)}>
+              <Maximize2 size={13} />
+              {t('workbench.zoomImage')}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" disabled={check.isPending} onClick={() => check.mutate()}>
+            {t('auditor.verifyEvidence')}
           </Button>
-        ))}
-        <Button variant="outline" disabled={check.isPending} onClick={() => check.mutate()}>
-          {t('auditor.verifyEvidence')}
-        </Button>
+        </div>
       </div>
+
       {check.data && (
-        <div role="status" data-testid="capture-verified">
-          {check.data.valid ? t('common.verified') : t('common.error')} · {check.data.artefacts_checked}
+        <div
+          role="status"
+          data-testid="capture-verified"
+          className={`message ${check.data.valid ? 'low' : 'critical'}`}
+        >
+          {check.data.valid ? t('common.verified') : t('common.error')} ·{' '}
+          <span className="font-forensic">{check.data.artefacts_checked}</span>
         </div>
       )}
+
       <State
         error={index.error || preview.error || check.error || download.error}
         loading={index.isPending || preview.isFetching}
       />
+
       {!integrityFailed && preview.data && image?.blob === preview.data && (
-        <img
-          src={image.url}
-          alt={selected?.kind ?? profile}
-          data-testid="capture-preview"
-          className="max-h-[400px] mx-auto"
-          onError={() => setImage(undefined)}
-        />
+        <div className="rounded-md border border-[var(--line)] bg-[var(--canvas)] p-2">
+          <img
+            src={image.url}
+            alt={selected?.kind ?? profile}
+            data-testid="capture-preview"
+            className="mx-auto max-h-[400px] rounded border border-[var(--line)] object-contain"
+            onError={() => setImage(undefined)}
+          />
+        </div>
       )}
+
+      {zoomed && image && (
+        <Modal title={selected?.kind ?? profile} close={() => setZoomed(false)}>
+          <img
+            src={image.url}
+            alt={selected?.kind ?? profile}
+            className="max-h-[75vh] w-full rounded border border-[var(--line)] object-contain"
+          />
+        </Modal>
+      )}
+
       {index.data && !selected && (
-        <p>
+        <p className="empty">
           {t('desk.unavailable')} · {t('workbench.' + profile + 'View')}
         </p>
       )}
+
       {index.data && (
         <>
-          <p className="trace-mono break-all">Manifest SHA-256 {index.data.manifest_sha256}</p>
+          <div className="rounded border border-[var(--line)] bg-[var(--stone)] px-3 py-2 text-xs">
+            <span className="micro-label mr-2">Manifest SHA-256</span>
+            <code className="font-forensic break-all text-[var(--ink)]">
+              {index.data.manifest_sha256}
+            </code>
+          </div>
           <div className="actions">
             {index.data.flag_ids.map((id) => (
-              <code key={id}>{id}</code>
-            ))}
-            {index.data.qr_ocr_references.map((ref) => (
-              <code key={ref.kind + ref.id}>
-                {ref.kind.toUpperCase()} · {ref.sha256.slice(0, 12)}
+              <code key={id} className="pill font-forensic">
+                {id}
               </code>
             ))}
+            {index.data.qr_ocr_references.map((ref) => {
+              const art = index.data!.artifacts.find(
+                (a) =>
+                  (a.sha256 === ref.sha256 || a.id === ref.id) &&
+                  a.downloadable &&
+                  a.media_type === 'image/png',
+              );
+              if (!art) {
+                return (
+                  <code key={ref.kind + ref.id} className="pill info font-forensic">
+                    {ref.kind.toUpperCase()} · {ref.sha256.slice(0, 12)}
+                  </code>
+                );
+              }
+              return (
+                <button
+                  type="button"
+                  key={ref.kind + ref.id}
+                  data-testid="qr-view"
+                  title={t('workbench.viewQr')}
+                  className="pill info font-forensic hover:border-[var(--navy)] hover:bg-[var(--tint)]"
+                  onClick={() => {
+                    setFollowCitation(false);
+                    if (art.profile) setProfile(art.profile);
+                    setChosen(art.id);
+                  }}
+                >
+                  <QrCode size={11} />
+                  {ref.kind.toUpperCase()} · {ref.sha256.slice(0, 12)}
+                </button>
+              );
+            })}
           </div>
-          <div className="scroll">
+          <div className="scroll rounded-md border border-[var(--line)]">
             <table>
               <tbody>
                 {index.data.artifacts.map((a) => (
                   <tr key={a.id}>
-                    <td>
-                      {a.kind} · {a.media_type}
+                    <td className="font-medium">
+                      {a.kind} · <span className="meta">{a.media_type}</span>
                     </td>
-                    <td>{a.size_bytes} B</td>
-                    <td className="trace-mono break-all">{a.sha256}</td>
-                    <td>
+                    <td className="font-forensic">{a.size_bytes} B</td>
+                    <td className="font-forensic break-all text-[11px]">{a.sha256}</td>
+                    <td className="text-right">
                       {a.downloadable ? (
-                        <div className="actions">
+                        <div className="actions justify-end">
                           {a.media_type === 'image/png' && (
                             <Button
                               variant="outline"
+                              size="sm"
                               onClick={() => {
                                 setProfile(a.profile ?? profile);
                                 setChosen(a.id);
@@ -172,6 +250,7 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
                           )}
                           <Button
                             variant="outline"
+                            size="sm"
                             disabled={download.isPending || integrityFailed}
                             onClick={() => download.mutate(a)}
                           >
@@ -179,7 +258,7 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
                           </Button>
                         </div>
                       ) : (
-                        t('desk.unavailable')
+                        <span className="meta">{t('desk.unavailable')}</span>
                       )}
                     </td>
                   </tr>
@@ -209,10 +288,11 @@ export function EvidenceViewer({
     (c) => c.capture_id === citation || c.artifact_refs?.includes(citation ?? ''),
   );
   const capture = captures.find((c) => c.capture_id === chosen) ?? cited ?? captures[0];
-  if (!capture) return <p>{t('desk.unavailable')}</p>;
+  if (!capture) return <p className="empty">{t('desk.unavailable')}</p>;
   return (
-    <section className="stack" data-testid="evidence-viewer">
+    <section className="space-y-3" data-testid="evidence-viewer">
       <select
+        className="w-full"
         aria-label={t('workbench.captureSelect')}
         value={capture.capture_id}
         onChange={(e) => setChosen(e.target.value)}

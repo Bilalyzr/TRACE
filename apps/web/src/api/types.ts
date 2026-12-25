@@ -79,7 +79,10 @@ export interface IndicatorConsolidated {
   domain_created_at: string | null;
   hosting_ips: string[];
   payment_modes: string[];
-  payment_gateway: string[];
+  // Live API returns a status string ("Identified"/"Not Identified"); the gateway
+  // names come back under payment_gateway_names. Demo fixtures send an array.
+  payment_gateway: string | string[];
+  payment_gateway_names?: string[];
   anonymous_transfer: boolean;
   suspicious_payment_indicators: string[];
   payment_red_flags: string[];

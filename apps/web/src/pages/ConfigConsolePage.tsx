@@ -9,6 +9,7 @@ import { Modal, State } from '@/components/Shared';
 import { useTranslation } from 'react-i18next';
 import { parse, stringify } from 'yaml';
 import { z } from 'zod';
+
 const DEFAULT_YAML = `version: tn-ccw-default-v1
 rules:
   - id: P01
@@ -20,6 +21,7 @@ rules:
 `;
 
 type Version = { version_tag: string; published_at: string; payload: Record<string, unknown> };
+
 const fields = [
   'notice_no',
   'date',
@@ -42,6 +44,7 @@ const fields = [
   'compliance_deadline',
   'contact',
 ];
+
 const examples: Record<string, string> = {
   rulesets: DEFAULT_YAML,
   notice_templates: fields.map((k) => '{{ ' + k + ' }}').join('\n'),
@@ -54,14 +57,15 @@ const examples: Record<string, string> = {
     ],
   }),
 };
+
 export function ConfigConsolePage() {
   const { t } = useTranslation();
   const [kind, select] = useState('rulesets');
   return (
-    <div className="stack">
-      <div>
+    <div className="space-y-4">
+      <div className="border-b border-[var(--line)] pb-3">
         <h1>{t('config.title')}</h1>
-        <p>{t('config.subtitle')}</p>
+        <p className="meta mt-0.5">{t('config.subtitle')}</p>
       </div>
       <div className="actions">
         {Object.entries({
@@ -73,6 +77,7 @@ export function ConfigConsolePage() {
         }).map(([k, label]) => (
           <Button
             key={k}
+            size="sm"
             aria-pressed={kind === k}
             variant={kind === k ? 'default' : 'outline'}
             onClick={() => select(k)}
@@ -85,12 +90,14 @@ export function ConfigConsolePage() {
     </div>
   );
 }
+
 function Editor({ kind }: { kind: string }) {
-  const { t } = useTranslation(),
-    { user } = useAuth(),
-    { can } = usePermissions();
-  const url = '/v1/config/' + kind,
-    token = user!.accessToken;
+  const { t } = useTranslation();
+  const { user } = useAuth();
+  const { can } = usePermissions();
+  const url = '/v1/config/' + kind;
+  const token = user!.accessToken;
+
   const versions = useQuery<Version[]>({
     queryKey: ['versions', kind],
     enabled: !demo,
@@ -109,11 +116,12 @@ function Editor({ kind }: { kind: string }) {
       return data.versions;
     },
   });
-  const [edit, setEdit] = useState<string>(),
-    [tag, setTag] = useState(''),
-    [target, setTarget] = useState<string>();
-  const template = kind === 'notice_templates',
-    rules = kind === 'rulesets';
+
+  const [edit, setEdit] = useState<string>();
+  const [tag, setTag] = useState('');
+  const [target, setTarget] = useState<string>();
+  const template = kind === 'notice_templates';
+  const rules = kind === 'rulesets';
   const source = versions.data?.[0]?.payload;
   const value =
     edit ??
@@ -122,6 +130,7 @@ function Editor({ kind }: { kind: string }) {
       : demo
         ? (examples[kind] ?? '')
         : '');
+
   function payload() {
     const text = z.string().trim().min(1).max(500000).parse(value);
     if (template) {
@@ -133,6 +142,7 @@ function Editor({ kind }: { kind: string }) {
     if (!Object.keys(data).length) throw Error();
     return rules ? { yaml_content: text } : data;
   }
+
   const dry = useMutation({
     mutationFn: async () => {
       const body = payload();
@@ -142,6 +152,7 @@ function Editor({ kind }: { kind: string }) {
       return null;
     },
   });
+
   const write = useMutation({
     mutationFn: async (version: string) => {
       if (version) await request(url + '/rollback', token, 'POST', { target_version_tag: version });
@@ -160,24 +171,26 @@ function Editor({ kind }: { kind: string }) {
       setEdit(undefined);
     },
   });
+
   const busy = dry.isPending || write.isPending || versions.isFetching;
   const update = (v: string) => {
     setEdit(v);
     dry.reset();
     write.reset();
   };
+
   return (
     <div className="split">
-      <Card className="stack pad">
+      <Card className="pad space-y-3">
         <div className="spread">
-          <h2>{kind}</h2>
-          <code>{versions.data?.[0]?.version_tag}</code>
+          <h2 className="font-forensic">{kind}</h2>
+          <code className="pill font-forensic">{versions.data?.[0]?.version_tag ?? 'v1'}</code>
         </div>
         <Textarea
           disabled={busy}
           aria-label={kind}
           rows={21}
-          className="trace-mono"
+          className="font-forensic"
           spellCheck={false}
           value={value}
           onChange={(e) => update(e.target.value)}
@@ -193,25 +206,33 @@ function Editor({ kind }: { kind: string }) {
                 })
                 .passthrough()
                 .parse(parse(value));
-              return data.connectors.map((c) => (
-                <label key={c.name}>
-                  <input
-                    disabled={busy}
-                    type="checkbox"
-                    checked={c.enabled}
-                    onChange={() => {
-                      c.enabled = !c.enabled;
-                      update(stringify(data));
-                    }}
-                  />{' '}
-                  {c.name}
-                </label>
-              ));
+              return (
+                <div className="grid2 pt-1">
+                  {data.connectors.map((c) => (
+                    <label
+                      key={c.name}
+                      className="rounded border border-[var(--line)] bg-[var(--canvas)] px-3 py-2 text-xs"
+                    >
+                      <input
+                        disabled={busy}
+                        type="checkbox"
+                        checked={c.enabled}
+                        onChange={() => {
+                          c.enabled = !c.enabled;
+                          update(stringify(data));
+                        }}
+                      />
+                      <span>{c.name}</span>
+                    </label>
+                  ))}
+                </div>
+              );
             } catch {
               return null;
             }
           })()}
-        <div className="actions">
+
+        <div className="actions pt-1">
           <Button disabled={busy || !value.trim()} onClick={() => dry.mutate()}>
             {template ? t('config.validateTemplate') : t('config.dryRun')}
           </Button>
@@ -227,6 +248,7 @@ function Editor({ kind }: { kind: string }) {
                 />
               )}
               <Button
+                variant="outline"
                 disabled={!dry.isSuccess || (!rules && !tag.trim()) || busy}
                 onClick={() => setTarget('')}
               >
@@ -235,33 +257,48 @@ function Editor({ kind }: { kind: string }) {
             </>
           )}
         </div>
-        {dry.isError && <p role="alert">{t('desk.invalid')}</p>}
-        {write.isError && <p role="alert">{t('desk.requestError')}</p>}
-        {rules && !demo && <p>{t('config.rulesetActivation')}</p>}
-        {write.isSuccess && <p role="status">{t('desk.saved')}</p>}
+        {dry.isError && (
+          <p role="alert" className="message danger">
+            {t('desk.invalid')}
+          </p>
+        )}
+        {write.isError && (
+          <p role="alert" className="message danger">
+            {t('desk.requestError')}
+          </p>
+        )}
+        {rules && !demo && <p className="meta">{t('config.rulesetActivation')}</p>}
+        {write.isSuccess && (
+          <p role="status" className="message low">
+            {t('desk.saved')}
+          </p>
+        )}
       </Card>
-      <aside className="stack">
-        <Card className="pad stack">
-          <h2>{t('desk.preview')}</h2>
-          {dry.isSuccess && <span className="pill low">✓ {t('desk.check')}</span>}
+
+      <aside className="space-y-4">
+        <Card className="pad space-y-3">
+          <div className="spread">
+            <h2>{t('desk.preview')}</h2>
+            {dry.isSuccess && <span className="pill low">✓ {t('desk.check')}</span>}
+          </div>
           {dry.data && (
-            <table>
-              <tbody>
-                {[dry.data.total_replayed, dry.data.upgraded_count, dry.data.downgraded_count].map(
-                  (n, i) => (
-                    <tr key={i}>
-                      <td>{t('config.' + ['replayed', 'upgraded', 'downgraded'][i])}</td>
-                      <td>
-                        <code>{n}</code>
-                      </td>
-                    </tr>
-                  ),
-                )}
-              </tbody>
-            </table>
+            <div className="scroll rounded-md border border-[var(--line)]">
+              <table>
+                <tbody>
+                  {[dry.data.total_replayed, dry.data.upgraded_count, dry.data.downgraded_count].map(
+                    (n, i) => (
+                      <tr key={i}>
+                        <td>{t('config.' + ['replayed', 'upgraded', 'downgraded'][i])}</td>
+                        <td className="font-forensic text-right font-semibold">{n}</td>
+                      </tr>
+                    ),
+                  )}
+                </tbody>
+              </table>
+            </div>
           )}
           {dry.data?.deltas && (
-            <div className="scroll">
+            <div className="scroll rounded-md border border-[var(--line)]">
               <table>
                 <thead>
                   <tr>
@@ -274,14 +311,14 @@ function Editor({ kind }: { kind: string }) {
                 <tbody>
                   {dry.data.deltas.map((d) => (
                     <tr key={d.assessment_id}>
-                      <td>
-                        <code title={d.assessment_id}>{d.assessment_id.slice(0, 8)}</code>
+                      <td className="font-forensic" title={d.assessment_id}>
+                        {d.assessment_id.slice(0, 8)}
                       </td>
-                      <td>
-                        <code>{d.old_percentage}%</code> {d.old_level}
+                      <td className="font-forensic">
+                        {d.old_percentage}% {d.old_level}
                       </td>
-                      <td>
-                        <code>{d.new_percentage}%</code> {d.new_level}
+                      <td className="font-forensic">
+                        {d.new_percentage}% {d.new_level}
                       </td>
                       <td>{d.notice_blocked_changed ? t('desk.attention') : '—'}</td>
                     </tr>
@@ -292,24 +329,28 @@ function Editor({ kind }: { kind: string }) {
           )}
           <State loading={busy} error={versions.isError} empty={dry.isIdle} />
         </Card>
+
         {!demo && (
-          <Card className="pad stack">
+          <Card className="pad space-y-2.5">
             <h2>{t('desk.versions')}</h2>
-            {versions.data?.map((v, i) => (
-              <div key={v.version_tag} className="spread">
-                <code>
-                  {v.version_tag} · {v.published_at}
-                </code>
-                {!rules && i > 0 && can('config:write') && (
-                  <Button variant="outline" disabled={busy} onClick={() => setTarget(v.version_tag)}>
-                    {t('desk.restore')}
-                  </Button>
-                )}
-              </div>
-            ))}
+            <div className="divide-y divide-[var(--line)]">
+              {versions.data?.map((v, i) => (
+                <div key={v.version_tag} className="spread py-2 text-xs">
+                  <code className="font-forensic">
+                    {v.version_tag} · {v.published_at}
+                  </code>
+                  {!rules && i > 0 && can('config:write') && (
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => setTarget(v.version_tag)}>
+                      {t('desk.restore')}
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
           </Card>
         )}
       </aside>
+
       {target !== undefined && (
         <Modal
           title={t('desk.confirm')}
@@ -317,7 +358,7 @@ function Editor({ kind }: { kind: string }) {
             if (!busy) setTarget(undefined);
           }}
         >
-          <p>
+          <p className="font-forensic text-xs">
             {kind} · {target || dry.data?.candidate_ruleset_version || tag}
           </p>
           {write.isError && <p role="alert">{t('desk.requestError')}</p>}

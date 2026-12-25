@@ -16,11 +16,18 @@ htmlcov/
 # Node / Web
 node_modules/
 apps/web/dist/
+apps/web/dist-demo/
+apps/web/dist-live/
+apps/web/test-results/
+apps/web/playwright-report/
 .vite/
 
 # Local env & secrets (never commit real secrets)
 .env
+**/.env.local
+**/.env.*.local
 deploy/compose/.env
+deploy/compose/docker-compose.override.yml
 *.pem
 *.key
 *.p12
@@ -37,5 +44,3 @@ models/*.bin
 .ansible/
 .DS_Store
 Thumbs.db
-
-apps/web/dist-live/

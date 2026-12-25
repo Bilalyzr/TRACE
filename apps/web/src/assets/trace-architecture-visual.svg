@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" fill="none" role="img" aria-label="Split-zone network isolation diagram">
+  <rect width="880" height="340" rx="12" fill="#FFFFFF" />
+  <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="1.2" fill="#CBD5E1" />
+  </pattern>
+  <rect x="12" y="12" width="856" height="316" rx="8" fill="url(#grid)" opacity="0.55" />
+
+  <!-- Core Zone Vault Box (Left) -->
+  <rect x="36" y="42" width="286" height="256" rx="10" fill="#FFFFFF" stroke="#0F223D" stroke-width="2.2" />
+  <rect x="36" y="42" width="286" height="38" rx="10" fill="#0F223D" />
+  <rect x="36" y="68" width="286" height="12" fill="#0F223D" />
+  <circle cx="58" cy="61" r="5" fill="#166534" stroke="#BBF7D0" stroke-width="1.5" />
+  <rect x="74" y="56" width="110" height="10" rx="3" fill="#94A3B8" opacity="0.55" />
+
+  <!-- Database Cylinders & Vault Shield inside Core Zone -->
+  <rect x="64" y="106" width="104" height="72" rx="6" fill="#EEF2F7" stroke="#476285" stroke-width="1.8" />
+  <line x1="80" y1="126" x2="152" y2="126" stroke="#0F223D" stroke-width="2" stroke-linecap="round" />
+  <line x1="80" y1="142" x2="140" y2="142" stroke="#647D9C" stroke-width="2" stroke-linecap="round" />
+  <line x1="80" y1="158" x2="132" y2="158" stroke="#647D9C" stroke-width="2" stroke-linecap="round" />
+
+  <path d="M238 104 L282 120 V152 C282 174 264 190 238 200 C212 190 194 174 194 152 V120 L238 104Z" fill="#EEF2F7" stroke="#0F223D" stroke-width="2.2" />
+  <path d="M225 150 L235 160 L253 139" stroke="#166534" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+
+  <rect x="64" y="204" width="230" height="68" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.6" />
+  <rect x="80" y="220" width="64" height="12" rx="3" fill="#0F223D" opacity="0.85" />
+  <rect x="156" y="220" width="58" height="12" rx="3" fill="#2E4A6F" opacity="0.7" />
+  <rect x="224" y="220" width="54" height="12" rx="3" fill="#476285" opacity="0.6" />
+  <rect x="80" y="244" width="198" height="10" rx="3" fill="#E2E8F0" />
+
+  <!-- NATS Signed Bridge (Center) -->
+  <line x1="322" y1="170" x2="558" y2="170" stroke="#0F223D" stroke-width="2.5" stroke-dasharray="6 4" />
+  <polygon points="334,164 322,170 334,176" fill="#0F223D" />
+  <polygon points="546,164 558,170 546,176" fill="#0F223D" />
+
+  <rect x="372" y="106" width="136" height="128" rx="10" fill="#EEF2F7" stroke="#0F223D" stroke-width="2" />
+  <rect x="418" y="138" width="44" height="36" rx="5" fill="#0F223D" />
+  <path d="M428 138 V128 C428 121 433 116 440 116 C447 116 452 121 452 128 V138" stroke="#0F223D" stroke-width="2.5" stroke-linecap="round" />
+  <circle cx="440" cy="156" r="4.5" fill="#FFFFFF" />
+  <rect x="394" y="192" width="92" height="10" rx="3" fill="#476285" opacity="0.45" />
+  <rect x="406" y="210" width="68" height="8" rx="3" fill="#8399B3" opacity="0.45" />
+
+  <!-- Enclave DMZ Collector (Right) -->
+  <rect x="558" y="42" width="286" height="256" rx="10" fill="#FFFFFF" stroke="#B45309" stroke-width="2.2" />
+  <rect x="558" y="42" width="286" height="38" rx="10" fill="#FFFBEB" />
+  <rect x="558" y="68" width="286" height="12" fill="#FFFBEB" />
+  <line x1="558" y1="80" x2="844" y2="80" stroke="#FDE68A" stroke-width="1.5" />
+  <circle cx="580" cy="61" r="5" fill="#B45309" />
+  <rect x="596" y="56" width="120" height="10" rx="3" fill="#B45309" opacity="0.35" />
+
+  <!-- Sandboxed Browser Frame inside Enclave -->
+  <rect x="586" y="102" width="230" height="118" rx="6" fill="#F8FAFC" stroke="#476285" stroke-width="1.8" />
+  <line x1="586" y1="124" x2="816" y2="124" stroke="#CBD5E1" stroke-width="1.5" />
+  <circle cx="600" cy="113" r="3" fill="#94A3B8" />
+  <circle cx="610" cy="113" r="3" fill="#94A3B8" />
+  <circle cx="620" cy="113" r="3" fill="#94A3B8" />
+  <rect x="602" y="138" width="112" height="62" rx="4" fill="#EEF2F7" stroke="#CBD5E1" stroke-width="1.2" />
+  <circle cx="766" cy="166" r="24" fill="#FFFFFF" stroke="#0F223D" stroke-width="2.2" />
+  <line x1="784" y1="184" x2="800" y2="200" stroke="#0F223D" stroke-width="3" stroke-linecap="round" />
+
+  <!-- Guardrail Barrier Bar -->
+  <rect x="586" y="236" width="230" height="36" rx="6" fill="#FFF1F2" stroke="#FECDD3" stroke-width="1.6" />
+  <circle cx="608" cy="254" r="9" fill="#BE123C" />
+  <line x1="603" y1="254" x2="613" y2="254" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" />
+  <rect x="628" y="249" width="164" height="10" rx="3" fill="#BE123C" opacity="0.25" />
+</svg>

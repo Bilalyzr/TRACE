@@ -263,6 +263,24 @@ async def get_consolidated_indicator_record(
     _gateways = list(pay_snap.get("gateways", []))
     _gw_identified = bool(_gateways or pay_snap.get("gateway_identified"))
 
+    # B(e) domain intelligence — expose registration/DNS/hosting/certificate fields.
+    # Values may arrive flat (mock connector / RDAP) or nested under `records` (live DNS).
+    _raw_records = _dom_obs_payload.get("records")
+    _dom_records: dict[str, Any] = _raw_records if isinstance(_raw_records, dict) else {}
+
+    def _dom_val(*keys: str, record_type: str | None = None) -> Any:
+        for src in (dom_snap, _dom_obs_payload):
+            for key in keys:
+                val = src.get(key)
+                if val:
+                    return val
+        if record_type and _dom_records.get(record_type):
+            return _dom_records[record_type]
+        return None
+
+    _nameservers = list(_dom_val("nameservers", record_type="NS") or [])
+    _mx_records = list(_dom_val("mx_records", "mx", record_type="MX") or [])
+
     return {
         "indicator_id": str(ind.id),
         "complaint_ids": list(dict.fromkeys(complaints)),
@@ -281,7 +299,15 @@ async def get_consolidated_indicator_record(
         "blacklist_source": _blacklist_source,
         "domain_age_days": _domain_age_days,
         "domain_created_at": _created_at,
+        "registrar": _dom_val("registrar"),
+        "registrar_abuse_email": _dom_val("registrar_abuse_email", "abuse_contact"),
+        "nameservers": _nameservers,
+        "mx_records": _mx_records,
         "hosting_ips": _hosting_ips,
+        "hosting_provider": _dom_val("hosting_provider"),
+        "hosting_asn": _dom_val("hosting_asn", "asn"),
+        "tls_issuer": _dom_val("tls_issuer", "certificate_issuer"),
+        "tls_valid_until": _dom_val("tls_valid_until", "certificate_valid_until"),
         "payment_modes": pay_snap.get("modes", []),
         "payment_gateway": "Identified" if _gw_identified else "Not Identified",
         "payment_gateway_names": _gateways,

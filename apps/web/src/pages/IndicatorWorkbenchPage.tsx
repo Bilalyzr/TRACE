@@ -6,7 +6,7 @@ import { noteSchema } from '@/lib/validation';
 import { useEffect, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, X } from 'lucide-react';
+import { Check, Lock, ShieldAlert, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router-dom';
 import { request, traceApi } from '@/api/client';
@@ -25,7 +25,8 @@ export function IndicatorWorkbenchPage() {
   const [tab, setTab] = useState('evidence');
   const [citation, setCitation] = useState<string>();
   const collect = useMutation({
-    mutationFn: () => request('/v1/indicators/' + indicatorId + '/recollect', user!.accessToken, 'POST'),
+    mutationFn: () =>
+      request('/v1/indicators/' + indicatorId + '/recollect', user!.accessToken, 'POST'),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['timeline', indicatorId] }),
   });
   const [decision, setDecision] = useState<VerificationStatus>('confirmed');
@@ -94,32 +95,47 @@ export function IndicatorWorkbenchPage() {
 
   if (!rec) return <State error={error} loading={!error} />;
   const flags = explain?.flags ?? [];
+  const triggeredFlags = flags.filter((f) => f.triggered);
+  const baselineFlags = flags.filter((f) => f.applicable && !f.triggered);
 
   const info = [
     ['workbench.paymentModes', rec.payment_modes],
-    ['workbench.gateways', rec.payment_gateway],
+    ['workbench.gateways', rec.payment_gateway_names ?? rec.payment_gateway],
     ['UPI / VPA', rec.suspicious_payment_indicators],
     ['workbench.redFlags', rec.payment_red_flags],
   ] as const;
+
   return (
-    <div className="stack">
-      <div className="spread">
-        <div>
-          <h1>{t('workbench.title')}</h1>
-          <code>{defang(rec.url)}</code>
+    <div className="space-y-4">
+      {/* Forensic Specimen Header */}
+      <div className="spread border-b border-[var(--line)] pb-3">
+        <div className="space-y-1">
+          <div className="micro-label">{t('workbench.title')}</div>
+          <h1 className="font-forensic break-all text-lg font-semibold text-[var(--ink)]">
+            {defang(rec.url)}
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <Badge className={`font-forensic ${getRiskBadgeClass(rec.risk_level)}`}>
+              {rec.red_flag_percentage}% · {t('desk.' + rec.risk_level)}
+            </Badge>
+            <Badge className={rec.human_verification_status}>
+              {t('desk.' + rec.human_verification_status)}
+            </Badge>
+            {rec.cluster_id && (
+              <span className="pill font-forensic">
+                {t('graph.clusterLabel')}: {rec.cluster_id}
+              </span>
+            )}
+          </div>
         </div>
         <div className="actions">
-          <Badge className={getRiskBadgeClass(rec.risk_level)}>
-            {rec.red_flag_percentage}% · {rec.risk_level}
-          </Badge>
-          <Badge>{t('desk.' + rec.human_verification_status)}</Badge>
           {!demo && hasPermission(user, 'ingest:write') && (
-            <Button variant="outline" disabled={collect.isPending} onClick={() => collect.mutate()}>
+            <Button variant="outline" size="sm" disabled={collect.isPending} onClick={() => collect.mutate()}>
               {collect.isSuccess ? t('desk.submitted') : t('desk.recollect')}
             </Button>
           )}
           {hasPermission(user, 'export:read') && (
-            <Button variant="outline" onClick={() => jsonFile(rec, 'FRD-C')}>
+            <Button variant="outline" size="sm" onClick={() => jsonFile(rec, 'FRD-C')}>
               {t('desk.export')} FRD-C
             </Button>
           )}
@@ -138,31 +154,39 @@ export function IndicatorWorkbenchPage() {
           )}
         </div>
       </div>
+
       {savedBanner && (
         <div data-testid="verification-saved-banner" role="status" className="message safe">
           {savedBanner}
         </div>
       )}
-      {rec.is_whitelisted && <div className="message hold">{t('queue.whitelistBanner')}</div>}
-      <div className="split">
-        <Tabs.Root value={tab} onValueChange={setTab} className="stack">
+      {rec.is_whitelisted && (
+        <div className="message hold">
+          <ShieldAlert size={15} />
+          {t('queue.whitelistBanner')}
+        </div>
+      )}
+
+      {/* Flagship 65 / 35 Split */}
+      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+        {/* Left 65% Primary Dossier */}
+        <Tabs.Root value={tab} onValueChange={setTab} className="space-y-4 xl:col-span-8">
           <Tabs.List>
-            {['tabEvidence', 'paymentRiskTable', 'linkedComplaints', 'tabTimeline', 'tabExplain'].map(
-              (k, i) => (
-                <Tabs.Trigger
-                  key={k}
-                  value={['evidence', 'payment', 'complaints', 'timeline', 'flags'][i]}
-                >
-                  {t('workbench.' + k)}
-                </Tabs.Trigger>
-              ),
-            )}
+            {['tabEvidence', 'paymentRiskTable', 'linkedComplaints', 'tabTimeline'].map((k, i) => (
+              <Tabs.Trigger
+                key={k}
+                value={['evidence', 'payment', 'complaints', 'timeline'][i]}
+              >
+                {t('workbench.' + k)}
+              </Tabs.Trigger>
+            ))}
           </Tabs.List>
-          <Tabs.Content value="evidence" className="stack">
-            <Card className="pad stack">
+
+          <Tabs.Content value="evidence" className="space-y-4">
+            <Card className="pad space-y-3">
               <div className="spread">
                 <h2>{t('workbench.tabEvidence')}</h2>
-                <Badge>
+                <Badge className="font-forensic">
                   {rec.evidence_artefact_count} · {rec.captured_at?.slice(0, 16) ?? '—'}
                 </Badge>
               </div>
@@ -173,128 +197,209 @@ export function IndicatorWorkbenchPage() {
                   citation={citation}
                 />
               ) : (
-                <div className="empty dots">{t('desk.unavailable')}</div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-md border border-[var(--line)] bg-[var(--canvas)] p-4">
+                    <div className="micro-label mb-2">{t('workbench.desktopView')}</div>
+                    <div className="dots flex min-h-[160px] flex-col items-center justify-center p-4 text-center">
+                      <code className="font-forensic text-xs">{defang(rec.url)}</code>
+                      <span className="meta mt-2">{t('desk.unavailable')}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-md border border-[var(--line)] bg-[var(--canvas)] p-4">
+                    <div className="micro-label mb-2">{t('workbench.mobileView')}</div>
+                    <div className="dots flex min-h-[160px] flex-col items-center justify-center p-4 text-center">
+                      <code className="font-forensic text-xs">{defang(rec.final_url)}</code>
+                      <span className="meta mt-2">{t('desk.unavailable')}</span>
+                    </div>
+                  </div>
+                </div>
               )}
             </Card>
-            <Card className="pad stack">
+
+            <Card className="pad space-y-3">
               <h2>{t('workbench.redirectChain')}</h2>
-              <code>
-                {defang(rec.url)} → {defang(rec.final_url)}
-              </code>
-              <code>{rec.hosting_ips.join(', ')}</code>
-              <p>
-                WHOIS · {rec.domain_created_at ?? '—'} · {rec.blacklist_source ?? '—'}
-              </p>
-            </Card>
-          </Tabs.Content>
-          <Tabs.Content value="payment">
-            <Card className="scroll">
-              <table>
-                <tbody>
-                  {info.map(([k, values]) => (
-                    <tr key={k}>
-                      <td>{k.startsWith('workbench') ? t(k) : k}</td>
-                      <td>
-                        <code>{values.map(defang).join(', ') || '—'}</code>
-                      </td>
-                    </tr>
-                  ))}
-                  {Array.from({ length: 16 }, (_, i) => 'P' + String(i + 1).padStart(2, '0')).map(
-                    (id) => (
-                      <tr key={id}>
-                        <td>
-                          <code>{id}</code>
-                        </td>
-                        <td>{flags.find((f) => f.id === id)?.description ?? '—'}</td>
-                        <td>{rec.payment_red_flags.includes(id) ? '✓' : '—'}</td>
-                      </tr>
-                    ),
-                  )}
-                </tbody>
-              </table>
-            </Card>
-          </Tabs.Content>
-          <Tabs.Content value="complaints">
-            <Card className="pad stack">
-              <h2>{t('workbench.linkedComplaints')}</h2>
-              <p>{t('desk.masked')}</p>
-              {rec.complaint_ids.map((id) => (
-                <div key={id} className="spread">
-                  <code>{id}</code>
-                  <span>••••••</span>
+              <div className="grid grid-cols-1 gap-2 rounded-md border border-[var(--line)] bg-[var(--stone)] p-3 text-xs sm:grid-cols-2">
+                <div>
+                  <span className="micro-label">Redirect Hop</span>
+                  <div className="font-forensic mt-1 text-[var(--ink)]">
+                    {defang(rec.url)} → {defang(rec.final_url)}
+                  </div>
                 </div>
-              ))}
+                <div>
+                  <span className="micro-label">Hosting IPs / WHOIS / Threat Intel</span>
+                  <div className="font-forensic mt-1 text-[var(--ink)]">
+                    {rec.hosting_ips.join(', ') || '—'}
+                  </div>
+                  <div className="font-forensic mt-0.5 text-[11px] text-[var(--slate)]">
+                    WHOIS: {rec.domain_created_at?.slice(0, 10) ?? '—'} ·{' '}
+                    {rec.blacklist_source ?? '—'} ({rec.blacklist_status})
+                  </div>
+                </div>
+              </div>
             </Card>
           </Tabs.Content>
+
+          <Tabs.Content value="payment">
+            <Card className="overflow-hidden">
+              <div className="head spread">
+                <h2>{t('workbench.paymentRiskTable')}</h2>
+                <span className="font-forensic pill">
+                  {t('workbench.paymentRiskPct')}: {rec.payment_risk_percentage}%
+                </span>
+              </div>
+              <div className="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{t('desk.field')}</th>
+                      <th>{t('workbench.rawExtracted')}</th>
+                      <th>{t('desk.status')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {info.map(([k, raw]) => {
+                      // Defensive: the live API may return a scalar where demo sent an
+                      // array — normalise so a shape mismatch can never blank the page.
+                      const values = Array.isArray(raw) ? raw : raw == null ? [] : [String(raw)];
+                      return (
+                        <tr key={k}>
+                          <td className="font-medium">{k.startsWith('workbench') ? t(k) : k}</td>
+                          <td className="font-forensic">{values.map(defang).join(', ') || '—'}</td>
+                          <td>
+                            <span className="font-forensic pill">
+                              {values.length ? values.length : '0'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {Array.from({ length: 16 }, (_, i) => 'P' + String(i + 1).padStart(2, '0')).map(
+                      (id) => {
+                        const hit = rec.payment_red_flags.includes(id);
+                        return (
+                          <tr key={id}>
+                            <td className="font-forensic font-semibold">{id}</td>
+                            <td>{flags.find((f) => f.id === id)?.description ?? '—'}</td>
+                            <td>
+                              {hit ? (
+                                <span className="pill critical">✓</span>
+                              ) : (
+                                <span className="meta">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      },
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </Tabs.Content>
+
+          <Tabs.Content value="complaints">
+            <Card className="pad space-y-3">
+              <div className="spread">
+                <h2>{t('workbench.linkedComplaints')}</h2>
+                <span className="pill hold">
+                  <Lock size={11} />
+                  {t('desk.masked')}
+                </span>
+              </div>
+              <div className="divide-y divide-[var(--line)] rounded-md border border-[var(--line)]">
+                {rec.complaint_ids.map((id) => (
+                  <div key={id} className="spread px-3.5 py-2.5 text-xs">
+                    <code className="font-forensic font-medium text-[var(--ink)]">{id}</code>
+                    <span className="font-forensic text-[var(--muted)]">
+                      VICTIM PII: ••••••••••
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </Tabs.Content>
+
           <Tabs.Content value="timeline">
-            <Card className="pad stack">
-              {timeline.map((e, i) => (
-                <article className="event" key={i}>
-                  <time className="meta">{String(e.ts)}</time>
-                  <h3>
-                    {String(e.kind)} · {defang(String(e.title ?? e.type ?? e.final_url ?? ''))}
-                  </h3>
-                  <small>{String(e.source ?? e.http_status ?? '')}</small>
-                  {!demo && typeof e.capture_id === 'string' && (
-                    <Button
-                      onClick={() => {
-                        setCitation(String(e.capture_id));
-                        setTab('evidence');
-                      }}
-                    >
-                      {t('workbench.tabEvidence')}
-                    </Button>
-                  )}
-                </article>
-              ))}
+            <Card className="pad space-y-3">
+              <h2>{t('workbench.tabTimeline')}</h2>
+              <div className="space-y-1">
+                {timeline.map((e, i) => (
+                  <article className="event" key={i}>
+                    <time className="font-forensic text-[11px] text-[var(--muted)]">
+                      {String(e.ts)}
+                    </time>
+                    <h3 className="mt-0.5 text-xs font-semibold text-[var(--ink)]">
+                      {String(e.kind)} · {defang(String(e.title ?? e.type ?? e.final_url ?? ''))}
+                    </h3>
+                    <small className="font-forensic">{String(e.source ?? e.http_status ?? '')}</small>
+                    {!demo && typeof e.capture_id === 'string' && (
+                      <div className="mt-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setCitation(String(e.capture_id));
+                            setTab('evidence');
+                          }}
+                        >
+                          {t('workbench.tabEvidence')}
+                        </Button>
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
               <State empty={!timeline.length} />
             </Card>
           </Tabs.Content>
-          <Tabs.Content value="flags">
-            <Card className="pad stack">
-              {flags.map((f) => (
-                <div key={f.id}>
-                  <code>
-                    {f.id} · {f.weight}
-                  </code>
-                  <p>{f.description}</p>
-                </div>
-              ))}
-              <State empty={!flags.length} />
-            </Card>
-          </Tabs.Content>
         </Tabs.Root>
-        <aside className="stack stickyRail">
-          <Card className="pad stack">
+
+        {/* Right 35% Sticky Explainability & Decision Rail */}
+        <aside className="stickyRail space-y-4 xl:col-span-4">
+          <Card className="pad space-y-4">
+            <div className="spread">
+              <span className="micro-label">{t('workbench.tabExplain')}</span>
+              <span className="font-forensic text-[11px] text-[var(--slate)]">
+                {t('workbench.ruleVersion')}: {explain?.ruleset_version ?? '—'}
+              </span>
+            </div>
+
             <Meter label={t('workbench.paymentRiskPct')} value={rec.payment_risk_percentage} />
             <Meter
               label={t('workbench.overallRiskPct')}
               value={rec.red_flag_percentage}
               tone={rec.risk_level}
             />
-            <small>
-              {t('workbench.ruleVersion')} · {explain?.ruleset_version ?? '—'}
-            </small>
+
             {!!explain?.overrides_applied?.length && (
-              <span className="pill high">
+              <div className="message high">
                 {t('desk.override')} · {explain.overrides_applied.length}
-              </span>
+              </div>
             )}
-            {explain?.notice_blocked && <div className="message hold">{t('queue.whitelistBanner')}</div>}
+            {explain?.notice_blocked && (
+              <div className="message hold">{t('queue.whitelistBanner')}</div>
+            )}
           </Card>
-          <Card className="pad stack">
-            <h2>{t('workbench.redFlags')}</h2>
-            {flags
-              .filter((f) => f.triggered)
-              .map((f) => (
-                <div key={f.id}>
+
+          <Card className="pad space-y-3">
+            <div className="spread">
+              <h2>{t('workbench.redFlags')}</h2>
+              <span className="font-forensic pill">
+                {triggeredFlags.length} / {flags.length}
+              </span>
+            </div>
+
+            <div className="divide-y divide-[var(--line)]">
+              {triggeredFlags.map((f) => (
+                <div key={f.id} className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
                   <div className="spread">
-                    <code>
-                      {f.id} · {f.weight}
+                    <code className="font-forensic font-semibold text-[var(--navy)]">
+                      {f.id} · +{f.weight}
                     </code>
                     <div className="segment">
                       {(['confirm', 'reject'] as const).map((choice) => (
                         <button
+                          type="button"
                           key={choice}
                           aria-label={
                             t(choice === 'confirm' ? 'graph.approve' : 'graph.reject') + ' ' + f.id
@@ -305,32 +410,64 @@ export function IndicatorWorkbenchPage() {
                           )}
                           onClick={() => toggleFlag(f.id, choice)}
                         >
-                          {choice === 'confirm' ? <Check size={15} /> : <X size={15} />}
+                          {choice === 'confirm' ? <Check size={13} /> : <X size={13} />}
                         </button>
                       ))}
                     </div>
                   </div>
-                  <p>{f.description}</p>
+                  <p className="text-xs text-[var(--slate)]">{f.description}</p>
                   {f.evidence_id && (
                     <button
-                      className="textlink trace-mono"
+                      type="button"
+                      className="textlink font-forensic text-[11px]"
                       data-testid={'flag-citation-' + f.id}
                       onClick={() => {
                         setCitation(f.evidence_id!);
                         setTab('evidence');
                       }}
                     >
-                      {shortHash(f.evidence_id, 18)}
+                      SHA: {shortHash(f.evidence_id, 18)}
                     </button>
                   )}
                 </div>
               ))}
+            </div>
+
+            {!!baselineFlags.length && (
+              <details className="border-t border-[var(--line)] pt-2">
+                <summary className="cursor-pointer text-xs font-medium text-[var(--slate)]">
+                  {t('workbench.applicableFlags')} ({baselineFlags.length})
+                </summary>
+                <div className="mt-2 space-y-1.5">
+                  {baselineFlags.map((f) => (
+                    <div key={f.id} className="flex items-baseline justify-between gap-2 text-xs">
+                      <span className="text-[var(--slate)]">{f.description}</span>
+                      <code className="font-forensic shrink-0 text-[var(--muted)]">
+                        {f.id} · {f.weight}
+                      </code>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
           </Card>
-          <Card className="pad stack">
-            <h2>{t('workbench.verifyPanel')}</h2>
-            <p>
-              AI · {rec.website_type_ai} · {Math.round(rec.ai_confidence * 100)}%
-            </p>
+
+          <Card className="pad space-y-3">
+            <div className="spread">
+              <h2>{t('workbench.verifyPanel')}</h2>
+              <span className="font-forensic pill info">
+                AI · {Math.round(rec.ai_confidence * 100)}%
+              </span>
+            </div>
+            <div className="rounded border border-[var(--line)] bg-[var(--stone)] px-2.5 py-1.5 text-xs">
+              <span className="text-[var(--slate)]">AI:</span>{' '}
+              <span className="font-forensic font-medium">{rec.website_type_ai ?? '—'}</span>
+            </div>
+
+            {!canVerify && (
+              <div className="message info text-xs">{t('workbench.readOnlyNotice')}</div>
+            )}
+
             <label>
               {t('workbench.category')}
               <select
@@ -346,6 +483,7 @@ export function IndicatorWorkbenchPage() {
                 ))}
               </select>
             </label>
+
             <label>
               {t('workbench.decision')}
               <select
@@ -364,6 +502,7 @@ export function IndicatorWorkbenchPage() {
                 )}
               </select>
             </label>
+
             <label>
               {t('workbench.remarks')}
               <Textarea
@@ -374,7 +513,9 @@ export function IndicatorWorkbenchPage() {
                 onChange={(e) => setRemarks(e.target.value)}
               />
             </label>
+
             <Button
+              className="w-full"
               data-testid="submit-verification-btn"
               disabled={
                 !canVerify ||

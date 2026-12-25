@@ -130,12 +130,14 @@ function principal(session: User): AuthUser {
 
 interface AuthContextValue {
   user: AuthUser | null;
+  sessionExpired: boolean;
   idleSecondsRemaining: number;
   showIdleWarning: boolean;
   stepUpOpen: boolean;
   loginWithOidc: () => Promise<void>;
   loginAsPersona: (role: TraceRole) => void;
   logout: () => void;
+  clearSessionExpired: () => void;
   resetIdleTimer: () => void;
   requireStepUpAuth: (onConfirmed: (token: string) => void) => void;
   confirmStepUpAuth: () => void;
@@ -161,6 +163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   });
   const [idleSecondsRemaining, setIdleSecondsRemaining] = useState<number>(IDLE_TIMEOUT_SECONDS);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const pendingActionRef = useRef<((token: string) => void) | null>(null);
   const oidcManagerRef = useRef<UserManager | null>(null);
@@ -182,14 +185,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const logout = useCallback(() => {
-    pendingActionRef.current = null;
-    setStepUpOpen(false);
-    cache.clear();
-    persistUser(null);
-    sessionStorage.removeItem('trace_activity');
-    if (!demo) void oidcManagerRef.current?.removeUser();
-  }, [cache, persistUser]);
+  const performLogout = useCallback(
+    (expired = false) => {
+      pendingActionRef.current = null;
+      setStepUpOpen(false);
+      setSessionExpired(expired);
+      cache.clear();
+      persistUser(null);
+      sessionStorage.removeItem('trace_activity');
+      if (!demo) void oidcManagerRef.current?.removeUser();
+    },
+    [cache, persistUser],
+  );
+
+  const logout = useCallback(() => performLogout(false), [performLogout]);
+  const expireSession = useCallback(() => performLogout(true), [performLogout]);
+  const clearSessionExpired = useCallback(() => setSessionExpired(false), []);
 
   const last = useRef(Number(sessionStorage.getItem('trace_activity')) || Date.now());
   const resetIdleTimer = useCallback(() => {
@@ -221,7 +232,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         .then((u) => {
           persistUser(principal(u));
           resetIdleTimer();
-          window.location.replace('/');
+          window.location.replace('/dashboard');
         })
         .catch(() => {
           logout();
@@ -239,25 +250,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!user) return;
     const tick = () => {
       const remaining = IDLE_TIMEOUT_SECONDS - Math.floor((Date.now() - last.current) / 1000);
-      if (remaining <= 0) logout();
+      if (remaining <= 0) expireSession();
       else setIdleSecondsRemaining(remaining);
     };
     const activity = () => {
-      if (Date.now() - last.current >= IDLE_TIMEOUT_SECONDS * 1000) logout();
+      if (Date.now() - last.current >= IDLE_TIMEOUT_SECONDS * 1000) expireSession();
       else if (Date.now() - last.current > 1000) resetIdleTimer();
     };
     const events = ['keydown', 'pointerdown', 'scroll', 'mousemove'];
     events.forEach((e) => window.addEventListener(e, activity, { passive: true }));
-    window.addEventListener('trace-expired', logout);
+    window.addEventListener('trace-expired', expireSession);
+    // Background tabs throttle setInterval, so the countdown freezes while away.
+    // Recompute immediately whenever the tab regains focus so it's never stale.
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('focus', tick);
     tick();
     const timer = setInterval(tick, 1000);
     return () => {
       clearInterval(timer);
       events.forEach((e) => window.removeEventListener(e, activity));
-      window.removeEventListener('trace-expired', logout);
+      window.removeEventListener('trace-expired', expireSession);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('focus', tick);
     };
-  }, [user, logout, resetIdleTimer]);
+  }, [user, expireSession, resetIdleTimer]);
   const loginWithOidc = useCallback(async () => {
+    setSessionExpired(false);
     try {
       await oidcManagerRef.current?.signinRedirect({ prompt: 'login' });
     } catch {
@@ -268,6 +286,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loginAsPersona = useCallback(
     (role: TraceRole) => {
       if (!demo) return;
+      setSessionExpired(false);
       resetIdleTimer();
       const base = DEMO_PERSONAS[role];
       persistUser({ ...base, authTime: Math.floor(Date.now() / 1000) });
@@ -324,12 +343,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
+      sessionExpired,
       idleSecondsRemaining,
       showIdleWarning: user !== null && idleSecondsRemaining <= IDLE_WARNING_THRESHOLD_SECONDS,
       stepUpOpen,
       loginWithOidc,
       loginAsPersona,
       logout,
+      clearSessionExpired,
       resetIdleTimer,
       requireStepUpAuth,
       confirmStepUpAuth,
@@ -337,11 +358,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }),
     [
       user,
+      sessionExpired,
       idleSecondsRemaining,
       stepUpOpen,
       loginWithOidc,
       loginAsPersona,
       logout,
+      clearSessionExpired,
       resetIdleTimer,
       requireStepUpAuth,
       confirmStepUpAuth,

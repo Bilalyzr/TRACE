@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { FileUp, LockKeyhole, Download } from 'lucide-react';
+import { Check, Download, FileUp, LockKeyhole } from 'lucide-react';
 import { traceApi, request } from '@/api/client';
 import type { BatchSummary } from '@/api/types';
-import { Button, Input, Card } from '@/components/ui';
+import { Button, Card, Input } from '@/components/ui';
 import { useAuth } from '@/auth/auth';
 import { demo } from '@/lib/mode';
 import { fileSchema } from '@/lib/validation';
@@ -21,6 +21,7 @@ export function IngestPage() {
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
+
   function choose(f?: File) {
     if (busy) return;
     setBatch(undefined);
@@ -30,6 +31,7 @@ export function IngestPage() {
     setFile(f);
     setError(f && !fileSchema.safeParse(f).success ? 'invalid' : '');
   }
+
   async function upload(confirm = false) {
     const selected =
       file ?? (demo ? new File(['ncrp_id,narrative\nNCRP-1,Test scam'], 'sample.csv') : undefined);
@@ -80,6 +82,7 @@ export function IngestPage() {
       setBusy(false);
     }
   }
+
   async function download() {
     if (!batch) return;
     if (demo)
@@ -102,25 +105,47 @@ export function IngestPage() {
         setError('requestError');
       }
   }
+
   const step = done ? 2 : batch ? 1 : 0;
+  const steps = ['desk.upload', 'ingest.mappingTitle', 'desk.summary'] as const;
+
   return (
-    <div className="stack">
-      <div>
+    <div className="space-y-4">
+      <div className="border-b border-[var(--line)] pb-3">
         <h1>{t('ingest.title')}</h1>
-        <p>{t('ingest.subtitle')}</p>
+        <p className="meta mt-0.5">{t('ingest.subtitle')}</p>
       </div>
-      <Card className="actions pad">
-        {['desk.upload', 'ingest.mappingTitle', 'desk.summary'].map((l, i) => (
-          <span
-            key={l}
-            aria-current={i === step ? 'step' : undefined}
-            className={'pill ' + (step === i ? 'info' : step > i ? 'safe' : '')}
-          >
-            {step > i ? '✓' : i + 1} {t(l)}
-          </span>
-        ))}
+
+      {/* 3-Step Horizontal Stepper */}
+      <Card className="pad">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {steps.map((l, i) => {
+            const active = step === i;
+            const complete = step > i;
+            return (
+              <div
+                key={l}
+                aria-current={active ? 'step' : undefined}
+                className={`flex items-center gap-2.5 rounded-md border px-3 py-2 text-xs font-medium ${
+                  active
+                    ? 'border-[var(--navy)] bg-[var(--tint)] text-[var(--navy)]'
+                    : complete
+                      ? 'border-[var(--low-edge)] bg-[var(--low-bg)] text-[var(--low)]'
+                      : 'border-[var(--line)] bg-[var(--canvas)] text-[var(--muted)]'
+                }`}
+              >
+                <span className="font-forensic grid size-5 shrink-0 place-content-center rounded border border-current text-[11px] font-semibold">
+                  {complete ? <Check size={12} /> : i + 1}
+                </span>
+                <span className="truncate">{t(l)}</span>
+              </div>
+            );
+          })}
+        </div>
       </Card>
-      <Card className="pad stack">
+
+      {/* Dropzone & SHA-256 Lock */}
+      <Card className="pad space-y-4">
         <label
           className="drop"
           onDragOver={(e) => e.preventDefault()}
@@ -129,45 +154,65 @@ export function IngestPage() {
             choose(e.dataTransfer.files[0]);
           }}
         >
-          <FileUp size={26} />
+          <div className="grid size-10 place-content-center rounded-md border border-[var(--line)] bg-[var(--surface)] text-[var(--navy)]">
+            <FileUp size={18} />
+          </div>
           <h2>{file?.name ?? t('ingest.dropHint')}</h2>
-          <span className="meta">XLSX / CSV · 200 MB</span>
+          <span className="font-forensic meta">XLSX / XLS / CSV · max 200 MB · UTF-8 / UTF-16</span>
           <input
             className="sr-only"
             type="file"
-            accept=".xlsx,.csv"
+            accept=".xlsx,.xls,.csv"
             data-testid="ingest-file-input"
             disabled={busy}
             onChange={(e) => choose(e.target.files?.[0])}
           />
         </label>
+
         {error && (
           <div role="alert" className="message danger">
             {t('desk.' + error)}
           </div>
         )}
+
         {busy && <progress aria-label={t('ingest.uploading')} value={progress} max={100} />}
+
         {!batch && (
-          <Button
-            data-testid="ingest-upload-btn"
-            disabled={busy || (!demo && !file) || (!!error && error === 'invalid')}
-            onClick={() => void upload()}
-          >
-            {busy ? t('ingest.uploading') : !file && demo ? t('desk.demoFile') : t('ingest.uploadBtn')}
-          </Button>
+          <div className="flex justify-end">
+            <Button
+              data-testid="ingest-upload-btn"
+              disabled={busy || (!demo && !file) || (!!error && error === 'invalid')}
+              onClick={() => void upload()}
+            >
+              {busy ? t('ingest.uploading') : !file && demo ? t('desk.demoFile') : t('ingest.uploadBtn')}
+            </Button>
+          </div>
         )}
+
         {batch && (
           <div className="message safe">
-            <LockKeyhole size={16} />
-            <code>SHA-256 · {batch.file_sha256}</code>
+            <LockKeyhole size={15} />
+            <code className="font-forensic">SHA-256 · {batch.file_sha256}</code>
           </div>
         )}
       </Card>
+
+      {/* Step 2: Column Mapping Diff Confirmation */}
       {batch && !done && (
-        <Card className="stack pad">
-          <h2>
-            {t('desk.profile')} · {batch.profile_name}
-          </h2>
+        <Card className="overflow-hidden">
+          <div className="head spread">
+            <div>
+              <h2>{t('desk.profile')}</h2>
+              <p className="font-forensic meta mt-0.5">{batch.profile_name}</p>
+            </div>
+            <Button
+              data-testid="confirm-mapping-btn"
+              disabled={busy || !batch.profile_name}
+              onClick={() => void upload(true)}
+            >
+              {t('ingest.confirmMapping')}
+            </Button>
+          </div>
           <div className="scroll">
             <table>
               <thead>
@@ -179,65 +224,76 @@ export function IngestPage() {
               <tbody>
                 {Object.entries(batch.detected_columns).map(([k, v]) => (
                   <tr key={k}>
-                    <td>{k}</td>
-                    <td>{v}</td>
+                    <td className="font-forensic font-medium text-[var(--ink)]">{k}</td>
+                    <td className="font-forensic text-[var(--navy)]">{v}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <Button
-            data-testid="confirm-mapping-btn"
-            disabled={busy || !batch.profile_name}
-            onClick={() => void upload(true)}
-          >
-            {t('ingest.confirmMapping')}
-          </Button>
         </Card>
       )}
+
+      {/* Step 3: Batch Summary & Rejection Report */}
       {done && batch && (
-        <Card className="pad stack">
-          <h2>{t('ingest.batchReady')}</h2>
-          <div className="metrics">
+        <Card className="pad space-y-4">
+          <div className="spread">
+            <h2>{t('ingest.batchReady')}</h2>
+            {!!batch.rejected_rows && (
+              <Button variant="outline" size="sm" onClick={() => void download()}>
+                <Download size={14} />
+                {t('ingest.downloadRejections')}
+              </Button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {[batch.total_rows, batch.valid_rows, batch.duplicate_rows, batch.rejected_rows].map(
               (v, i) => (
-                <div key={i}>
-                  <p>{t('ingest.' + ['totalRows', 'validRows', 'duplicates', 'rejectedRows'][i])}</p>
-                  <strong className="num">{v}</strong>
+                <div
+                  key={i}
+                  className="rounded-md border border-[var(--line)] bg-[var(--canvas)] p-3"
+                >
+                  <span className="micro-label">
+                    {t('ingest.' + ['totalRows', 'validRows', 'duplicates', 'rejectedRows'][i])}
+                  </span>
+                  <div className="font-forensic mt-1 text-2xl font-semibold text-[var(--ink)]">
+                    {v}
+                  </div>
                 </div>
               ),
             )}
           </div>
           {!!batch.rejections.length && (
-            <>
+            <div className="space-y-2.5">
               <Input
                 maxLength={256}
                 placeholder={t('common.search')}
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
               />
-              <div className="scroll">
+              <div className="scroll rounded-md border border-[var(--line)]">
                 <table>
+                  <thead>
+                    <tr>
+                      <th>{t('desk.row')}</th>
+                      <th>{t('desk.field')}</th>
+                      <th>{t('desk.reason')}</th>
+                    </tr>
+                  </thead>
                   <tbody>
                     {batch.rejections
                       .filter((r) => JSON.stringify(r).toLowerCase().includes(q.toLowerCase()))
                       .map((r, i) => (
                         <tr key={i}>
-                          <td>{r.row_number}</td>
-                          <td>{r.field}</td>
+                          <td className="font-forensic">{r.row_number}</td>
+                          <td className="font-forensic">{r.field}</td>
                           <td>{r.reason}</td>
                         </tr>
                       ))}
                   </tbody>
                 </table>
               </div>
-            </>
-          )}
-          {!!batch.rejected_rows && (
-            <Button variant="outline" onClick={() => void download()}>
-              <Download size={15} />
-              {t('ingest.downloadRejections')}
-            </Button>
+            </div>
           )}
         </Card>
       )}
