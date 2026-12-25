@@ -1,4 +1,5 @@
 import { EvidenceViewer } from '@/components/EvidenceViewer';
+import { WorkflowProgress } from '@/components/WorkflowProgress';
 import { Meter, State } from '@/components/Shared';
 import { jsonFile } from '@/lib/download';
 import { demo } from '@/lib/mode';
@@ -10,7 +11,11 @@ import { Check, Lock, ShieldAlert, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router-dom';
 import { request, traceApi } from '@/api/client';
-import { FRD_FRAUD_CATEGORIES, getRiskBadgeClass, type VerificationStatus } from '@/api/types';
+import {
+  ALL_CLASSIFICATION_CATEGORIES,
+  getRiskBadgeClass,
+  type VerificationStatus,
+} from '@/api/types';
 import { useAuth } from '@/auth/auth';
 import { hasPermission } from '@/auth/rbac';
 import { Badge, Button, Card, Textarea } from '@/components/ui';
@@ -24,16 +29,24 @@ export function IndicatorWorkbenchPage() {
 
   const [tab, setTab] = useState('evidence');
   const [citation, setCitation] = useState<string>();
+  const [recollectJob, setRecollectJob] = useState<string | null>(null);
   const collect = useMutation({
-    mutationFn: () =>
-      request('/v1/indicators/' + indicatorId + '/recollect', user!.accessToken, 'POST'),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['timeline', indicatorId] }),
+    mutationFn: async () => {
+      const resp = await request('/v1/indicators/' + indicatorId + '/recollect', user!.accessToken, 'POST');
+      return (await resp.json()) as { job_id?: string };
+    },
+    onSuccess: (data) => {
+      if (data?.job_id) setRecollectJob(data.job_id);
+      void queryClient.invalidateQueries({ queryKey: ['timeline', indicatorId] });
+      void queryClient.invalidateQueries({ queryKey: ['indicator', indicatorId] });
+    },
   });
   const [decision, setDecision] = useState<VerificationStatus>('confirmed');
   const [category, setCategory] = useState<string>('investment_trading_scam');
   const [remarks, setRemarks] = useState('');
   const [confirmedFlags, setConfirmedFlags] = useState<string[]>([]);
   const [rejectedFlags, setRejectedFlags] = useState<string[]>([]);
+  const [supportingEvidenceIds, setSupportingEvidenceIds] = useState<string[]>([]);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
 
   const { data: rec, error } = useQuery({
@@ -53,8 +66,15 @@ export function IndicatorWorkbenchPage() {
   });
 
   useEffect(() => {
-    if (rec?.website_type_verified || rec?.website_type_ai) {
-      setCategory(rec.website_type_verified || rec.website_type_ai || 'other_cyber_fraud');
+    const rawCat =
+      rec?.website_type_verified || rec?.fraud_type_ai || rec?.website_type_ai || '';
+    if (rawCat) {
+      setCategory(
+        ALL_CLASSIFICATION_CATEGORIES.includes(rawCat) ? rawCat : 'other_cyber_fraud',
+      );
+    }
+    if (rec?.reviewer_remarks) {
+      setRemarks(rec.reviewer_remarks);
     }
   }, [rec]);
 
@@ -70,6 +90,7 @@ export function IndicatorWorkbenchPage() {
           final_category: category,
           confirmed_flags: confirmedFlags,
           rejected_flags: rejectedFlags,
+          supporting_evidence_ids: supportingEvidenceIds,
           remarks: noteSchema.parse(remarks),
           actor: user?.id ?? 'usr-supervisor-01',
         },
@@ -94,16 +115,34 @@ export function IndicatorWorkbenchPage() {
   };
 
   if (!rec) return <State error={error} loading={!error} />;
-  const flags = explain?.flags ?? [];
+  // Dedupe by flag id: the explain endpoint can return the same flag more than
+  // once, which collides React keys and double-renders the Red Flags breakdown.
+  const flags = (explain?.flags ?? []).filter(
+    (f, i, arr) => arr.findIndex((g) => g.id === f.id) === i,
+  );
   const triggeredFlags = flags.filter((f) => f.triggered);
   const baselineFlags = flags.filter((f) => f.applicable && !f.triggered);
 
-  const info = [
+  const gatewayDisplay = rec.payment_gateway_names?.length
+    ? rec.payment_gateway_names
+    : rec.payment_gateway;
+
+  const info: Array<[string, unknown]> = [
     ['workbench.paymentModes', rec.payment_modes],
-    ['workbench.gateways', rec.payment_gateway_names ?? rec.payment_gateway],
-    ['UPI / VPA', rec.suspicious_payment_indicators],
+    ['workbench.paymentGatewayStatus', rec.payment_gateway],
+    ['workbench.gateways', gatewayDisplay],
+    ['workbench.gatewayDomain', rec.gateway_domain ?? '—'],
+    ['workbench.beneficiaryInfo', rec.beneficiary_information ?? '—'],
+    ['workbench.anonymousTransfer', rec.anonymous_transfer ? t('common.yes') : t('common.no')],
+    ['workbench.illegalGateway', rec.illegal_unauthorised_gateway ?? 'No'],
+    ['workbench.suspiciousPaymentFlag', rec.suspicious_payment_indicator ?? 'No'],
+    ['UPI / VPA / Crypto', rec.suspicious_payment_indicators],
     ['workbench.redFlags', rec.payment_red_flags],
-  ] as const;
+    [
+      'workbench.paymentRiskPct',
+      rec.payment_risk_percentage != null ? `${rec.payment_risk_percentage}%` : t('desk.insufficientEvidence'),
+    ],
+  ];
 
   return (
     <div className="space-y-4">
@@ -116,11 +155,18 @@ export function IndicatorWorkbenchPage() {
           </h1>
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             <Badge className={`font-forensic ${getRiskBadgeClass(rec.risk_level)}`}>
-              {rec.red_flag_percentage}% · {t('desk.' + rec.risk_level)}
+              {rec.red_flag_percentage != null ? `${rec.red_flag_percentage}%` : '—'} ·{' '}
+              {t('desk.' + rec.risk_level, { defaultValue: rec.risk_level })}
             </Badge>
             <Badge className={rec.human_verification_status}>
               {t('desk.' + rec.human_verification_status)}
             </Badge>
+            {rec.failure_code && (
+              <span className="pill high font-forensic">
+                {rec.failure_code}
+                {rec.failure_detail ? ` · ${rec.failure_detail}` : ''}
+              </span>
+            )}
             {rec.cluster_id && (
               <span className="pill font-forensic">
                 {t('graph.clusterLabel')}: {rec.cluster_id}
@@ -160,6 +206,7 @@ export function IndicatorWorkbenchPage() {
           {savedBanner}
         </div>
       )}
+      {!demo && recollectJob && <WorkflowProgress job={recollectJob} />}
       {rec.is_whitelisted && (
         <div className="message hold">
           <ShieldAlert size={15} />
@@ -195,6 +242,11 @@ export function IndicatorWorkbenchPage() {
                   key={indicatorId + ':' + (citation ?? '')}
                   timeline={timeline}
                   citation={citation}
+                  onSelectEvidenceId={(sha) =>
+                    setSupportingEvidenceIds((prev) =>
+                      prev.includes(sha) ? prev : [...prev, sha],
+                    )
+                  }
                 />
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -218,20 +270,36 @@ export function IndicatorWorkbenchPage() {
 
             <Card className="pad space-y-3">
               <h2>{t('workbench.redirectChain')}</h2>
-              <div className="grid grid-cols-1 gap-2 rounded-md border border-[var(--line)] bg-[var(--stone)] p-3 text-xs sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 rounded-md border border-[var(--line)] bg-[var(--stone)] p-3 text-xs sm:grid-cols-2">
                 <div>
-                  <span className="micro-label">Redirect Hop</span>
+                  <span className="micro-label">Redirect Hop & HTTP Status</span>
                   <div className="font-forensic mt-1 text-[var(--ink)]">
                     {defang(rec.url)} → {defang(rec.final_url)}
+                    {rec.http_status != null ? ` (HTTP ${rec.http_status})` : ''}
                   </div>
+                  {rec.title && (
+                    <div className="mt-0.5 text-[11px] text-[var(--slate)]">
+                      {rec.title}
+                    </div>
+                  )}
                 </div>
                 <div>
-                  <span className="micro-label">Hosting IPs / WHOIS / Threat Intel</span>
+                  <span className="micro-label">Hosting / Registration / Threat Intel</span>
                   <div className="font-forensic mt-1 text-[var(--ink)]">
-                    {rec.hosting_ips.join(', ') || '—'}
+                    {rec.hosting_ips.join(', ') || '—'} · {rec.hosting_provider ?? '—'}{' '}
+                    {rec.hosting_asn ? `(${rec.hosting_asn})` : ''}
                   </div>
                   <div className="font-forensic mt-0.5 text-[11px] text-[var(--slate)]">
-                    WHOIS: {rec.domain_created_at?.slice(0, 10) ?? '—'} ·{' '}
+                    Age: {rec.domain_age_days != null ? `${rec.domain_age_days}d` : '—'} · Created:{' '}
+                    {rec.domain_created_at?.slice(0, 10) ?? '—'} · Expiry:{' '}
+                    {rec.domain_expiry_date?.slice(0, 10) ?? '—'}
+                  </div>
+                  <div className="font-forensic mt-0.5 text-[11px] text-[var(--slate)]">
+                    Registrar: {rec.registrar ?? '—'} · NS:{' '}
+                    {rec.nameservers?.join(', ') || '—'} · MX: {rec.mx_records?.join(', ') || '—'}
+                  </div>
+                  <div className="font-forensic mt-0.5 text-[11px] text-[var(--slate)]">
+                    TLS: {rec.tls_issuer ?? '—'} · CDN: {rec.cdn_provider ?? '—'} · Blacklist:{' '}
                     {rec.blacklist_source ?? '—'} ({rec.blacklist_status})
                   </div>
                 </div>
@@ -244,7 +312,8 @@ export function IndicatorWorkbenchPage() {
               <div className="head spread">
                 <h2>{t('workbench.paymentRiskTable')}</h2>
                 <span className="font-forensic pill">
-                  {t('workbench.paymentRiskPct')}: {rec.payment_risk_percentage}%
+                  {t('workbench.paymentRiskPct')}:{' '}
+                  {rec.payment_risk_percentage != null ? `${rec.payment_risk_percentage}%` : '—'}
                 </span>
               </div>
               <div className="scroll">
@@ -301,21 +370,38 @@ export function IndicatorWorkbenchPage() {
             <Card className="pad space-y-3">
               <div className="spread">
                 <h2>{t('workbench.linkedComplaints')}</h2>
-                <span className="pill hold">
-                  <Lock size={11} />
-                  {t('desk.masked')}
-                </span>
-              </div>
-              <div className="divide-y divide-[var(--line)] rounded-md border border-[var(--line)]">
-                {rec.complaint_ids.map((id) => (
-                  <div key={id} className="spread px-3.5 py-2.5 text-xs">
-                    <code className="font-forensic font-medium text-[var(--ink)]">{id}</code>
-                    <span className="font-forensic text-[var(--muted)]">
-                      VICTIM PII: ••••••••••
+                <div className="actions">
+                  <span className="font-forensic pill">{rec.complaint_ids.length}</span>
+                  {rec.complaint_ids.length > 0 && (
+                    <span className="pill hold">
+                      <Lock size={11} />
+                      {t('desk.masked')}
                     </span>
-                  </div>
-                ))}
+                  )}
+                </div>
               </div>
+              {rec.complaint_ids.length ? (
+                <div className="divide-y divide-[var(--line)] rounded-md border border-[var(--line)]">
+                  {rec.complaint_ids.map((id) => (
+                    <div key={id} className="spread px-3.5 py-2.5 text-xs">
+                      <code className="font-forensic font-medium text-[var(--ink)]">{id}</code>
+                      <span className="font-forensic text-[var(--muted)]">
+                        VICTIM PII: ••••••••••
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                // Reconciliation: the registry complaint counter is a per-ingest tally,
+                // while this list is the scoped + PII-filtered linkage, so they can differ.
+                <div className="status-block info">
+                  <Lock size={18} className="sb-icon" />
+                  <div className="sb-body">
+                    <span className="sb-title">{t('workbench.noLinkedTitle')}</span>
+                    <span className="sb-text">{t('workbench.noLinkedBody')}</span>
+                  </div>
+                </div>
+              )}
             </Card>
           </Tabs.Content>
 
@@ -364,12 +450,39 @@ export function IndicatorWorkbenchPage() {
               </span>
             </div>
 
-            <Meter label={t('workbench.paymentRiskPct')} value={rec.payment_risk_percentage} />
+            <Meter
+              label={t('workbench.paymentRiskPct')}
+              value={rec.payment_risk_percentage}
+              emptyLabel={t('desk.insufficientEvidence')}
+            />
             <Meter
               label={t('workbench.overallRiskPct')}
               value={rec.red_flag_percentage}
               tone={rec.risk_level}
+              emptyLabel={t('desk.insufficientEvidence')}
             />
+
+            <div className="grid grid-cols-2 gap-2 rounded border border-[var(--line)] bg-[var(--stone)] p-2.5 text-xs">
+              <div>
+                <span className="micro-label block">{t('workbench.applicableCount')}</span>
+                <span className="font-forensic font-semibold text-[var(--ink)]">
+                  {explain?.applicable_count ?? rec.applicable_criteria_count ?? flags.filter((f) => f.applicable).length}
+                </span>
+              </div>
+              <div>
+                <span className="micro-label block">{t('workbench.weightedScore')}</span>
+                <span className="font-forensic font-semibold text-[var(--ink)]">
+                  {explain?.weighted_score ?? rec.weighted_risk_score ?? 0} /{' '}
+                  {explain?.applicable_weight_sum ?? rec.applicable_weight_sum ?? 0}
+                </span>
+              </div>
+              <div className="col-span-2 border-t border-[var(--line)] pt-1.5">
+                <span className="micro-label block">{t('workbench.actionRecommended')}</span>
+                <span className="font-forensic font-medium text-[var(--navy)]">
+                  {rec.action_recommended}
+                </span>
+              </div>
+            </div>
 
             {!!explain?.overrides_applied?.length && (
               <div className="message high">
@@ -456,12 +569,24 @@ export function IndicatorWorkbenchPage() {
             <div className="spread">
               <h2>{t('workbench.verifyPanel')}</h2>
               <span className="font-forensic pill info">
-                AI · {Math.round(rec.ai_confidence * 100)}%
+                AI · {rec.ai_confidence != null ? `${Math.round(rec.ai_confidence * 100)}%` : '—'}
               </span>
             </div>
-            <div className="rounded border border-[var(--line)] bg-[var(--stone)] px-2.5 py-1.5 text-xs">
-              <span className="text-[var(--slate)]">AI:</span>{' '}
-              <span className="font-forensic font-medium">{rec.website_type_ai ?? '—'}</span>
+            <div className="space-y-1 rounded border border-[var(--line)] bg-[var(--stone)] px-2.5 py-1.5 text-xs">
+              <div>
+                <span className="text-[var(--slate)]">{t('workbench.websiteTypeAi')}:</span>{' '}
+                <span className="font-forensic font-medium">{rec.website_type_ai ?? '—'}</span>
+              </div>
+              <div>
+                <span className="text-[var(--slate)]">{t('workbench.fraudTypeAi')}:</span>{' '}
+                <span className="font-forensic font-medium">{rec.fraud_type_ai ?? '—'}</span>
+              </div>
+              {rec.reviewer_remarks && (
+                <div>
+                  <span className="text-[var(--slate)]">{t('workbench.savedRemarks')}:</span>{' '}
+                  <span className="font-medium text-[var(--ink)]">{rec.reviewer_remarks}</span>
+                </div>
+              )}
             </div>
 
             {!canVerify && (
@@ -476,7 +601,7 @@ export function IndicatorWorkbenchPage() {
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
               >
-                {FRD_FRAUD_CATEGORIES.map((c) => (
+                {ALL_CLASSIFICATION_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {c.replaceAll('_', ' ')}
                   </option>
@@ -514,6 +639,26 @@ export function IndicatorWorkbenchPage() {
               />
             </label>
 
+            {supportingEvidenceIds.length > 0 && (
+              <div className="space-y-1 rounded border border-[var(--line)] bg-[var(--canvas)] p-2 text-xs">
+                <div className="micro-label">{t('workbench.citedEvidence')}</div>
+                <div className="flex flex-wrap gap-1">
+                  {supportingEvidenceIds.map((id) => (
+                    <button
+                      type="button"
+                      key={id}
+                      className="pill info font-forensic"
+                      onClick={() =>
+                        setSupportingEvidenceIds((prev) => prev.filter((item) => item !== id))
+                      }
+                    >
+                      {shortHash(id, 12)} ×
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <Button
               className="w-full"
               data-testid="submit-verification-btn"
@@ -521,7 +666,7 @@ export function IndicatorWorkbenchPage() {
                 !canVerify ||
                 !rec.assessment_id ||
                 verifyMutation.isPending ||
-                !FRD_FRAUD_CATEGORIES.includes(category)
+                !ALL_CLASSIFICATION_CATEGORIES.includes(category)
               }
               onClick={() => verifyMutation.mutate()}
             >

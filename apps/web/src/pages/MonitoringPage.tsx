@@ -1,5 +1,5 @@
 import { WorkflowProgress } from '@/components/WorkflowProgress';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
 import { usePermissions } from '@/auth/access';
 import { request, traceApi } from '@/api/client';
@@ -17,6 +17,8 @@ export function MonitoringPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const location = useLocation();
+  const focusId = (location.state as { id?: string } | null)?.id;
 
   const {
     data: alerts = [],
@@ -52,20 +54,41 @@ export function MonitoringPage() {
 
   const download = useMutation({
     mutationFn: async (xlsx: boolean) => {
+      if (!demo && user?.accessToken) {
+        const format = xlsx ? 'xlsx' : 'csv';
+        const resp = await request(`/v1/alerts/export?format=${format}`, user.accessToken);
+        save(await resp.blob(), `monitoring_alerts.${format}`);
+        return;
+      }
+      const esc = (v: unknown) => {
+        const s = String(v ?? '');
+        return /^[=+@-]/.test(s) ? "'" + s : s;
+      };
       const rows = [
         ['Timestamp', 'Severity', 'Alert', 'Acknowledged', 'Changes'],
         ...filtered.map((a) => [
-          a.created_at,
-          a.severity,
-          defang(a.title),
+          esc(a.created_at),
+          esc(a.severity),
+          esc(defang(a.title)),
           String(a.acknowledged),
-          JSON.stringify(a.diff_summary),
+          esc(JSON.stringify(a.diff_summary)),
         ]),
       ];
       if (!xlsx) return csvFile(rows, 'alerts');
       const { Workbook } = await import('exceljs');
       const wb = new Workbook();
-      wb.addWorksheet('TRACE').addRows(rows);
+      const ws = wb.addWorksheet('TRACE');
+      ws.addRows(rows);
+      // Fit each column to its widest cell (capped) so text no longer clips.
+      const cols = rows[0].length;
+      for (let c = 0; c < cols; c++) {
+        const width = Math.max(...rows.map((r) => String(r[c] ?? '').length));
+        ws.getColumn(c + 1).width = Math.min(60, Math.max(12, width + 2));
+      }
+      // Wrap the long JSON "Changes" column instead of overflowing.
+      ws.getColumn(cols).alignment = { wrapText: true, vertical: 'top' };
+      ws.getRow(1).font = { bold: true };
+      ws.views = [{ state: 'frozen', ySplit: 1 }];
       save(new Blob([await wb.xlsx.writeBuffer()]), 'alerts.xlsx');
     },
   });
@@ -128,7 +151,10 @@ export function MonitoringPage() {
 
       <div className="space-y-3">
         {filtered.map((al) => (
-          <Card key={al.id} className="pad space-y-3">
+          <Card
+            key={al.id}
+            className={`pad space-y-3 ${focusId === al.id ? 'ring-2 ring-[var(--navy)]' : ''}`}
+          >
             <div className="spread">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">

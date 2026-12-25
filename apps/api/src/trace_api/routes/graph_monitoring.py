@@ -200,6 +200,10 @@ async def get_indicator_graph(
         **result,
         "hypotheses": hypotheses,
         "suppression": dict(suppression) if suppression else None,
+        "disclaimer": (
+            "Graph edges reflect technical infrastructure or content similarity only; "
+            "a shared hosting or correlation link is not proof of common ownership."
+        ),
     }
 
 

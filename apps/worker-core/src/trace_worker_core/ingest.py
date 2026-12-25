@@ -160,7 +160,10 @@ def prepare_ingest_batch(
                 missing_vals.append("complaint_id")
             if not narrative:
                 missing_vals.append("narrative")
-            if not suspect_details:
+            narrative_extract = (
+                extract_indicators(narrative, include_tanglish=False) if narrative else None
+            )
+            if not suspect_details and not (narrative_extract and narrative_extract.indicators):
                 missing_vals.append("suspect_details")
             if missing_vals:
                 rejections.append(
@@ -199,7 +202,7 @@ def prepare_ingest_batch(
                 else datetime.now(UTC)
             )
 
-            # Separate victim PII fields (encrypted Core Zone only, NEVER fed to extraction)
+            # Separate victim PII fields (encrypted Core Zone only, NEVER fed to extraction).
             victim_pii: dict[str, str] = {}
             for pii_field in ("victim_name", "victim_phone", "victim_email"):
                 if pii_field in col_map:
@@ -208,14 +211,12 @@ def prepare_ingest_batch(
                         victim_pii[pii_field] = val
             victim_pii_payload = json.dumps(victim_pii, sort_keys=True) if victim_pii else None
 
-            # Idempotency digest (ING-6)
             canonical_content = f"{ncrp_id}|{narrative}|{suspect_details}"
             content_sha256 = hashlib.sha256(canonical_content.encode("utf-8")).hexdigest()
 
             extraction = extract_indicators(
                 f"{narrative}\n{suspect_details}", include_tanglish=False
             )
-            # Only explicitly attributed suspect identifiers can enter the registry.
             candidates = extract_indicators(suspect_details, include_tanglish=False)
             known = {
                 i.canonical_value
@@ -223,19 +224,42 @@ def prepare_ingest_batch(
                 for i in extract_indicators(value, include_tanglish=False).indicators
             }
             suspect = {i.canonical_value for i in candidates.indicators}
+
+            # Only explicitly victim-attributed identifiers are redacted as victim PII;
+            # unattributed narrative platform refs stay out of suspect_indicators without
+            # leaking into victim_pii.
+            _INFRA_NO_SUSPECT_COL_TYPES = frozenset(
+                {
+                    "url",
+                    "domain",
+                    "ip",
+                    "upi_vpa",
+                    "bank_account",
+                    "ifsc",
+                    "crypto_address",
+                    "payment_link",
+                    "app_package",
+                }
+            )
+            has_suspect_col = bool(suspect_details.strip())
             redacted = extraction.normalized_text
-            private = set()
+            victim_only = set()
+            unattributed = set()
             for item in extraction.indicators:
                 value = item.canonical_value
-                if value in known or value not in suspect:
-                    private.add(value)
+                if value in known:
+                    victim_only.add(value)
+                elif value not in suspect and (
+                    has_suspect_col or item.indicator_type.value not in _INFRA_NO_SUSPECT_COL_TYPES
+                ):
+                    unattributed.add(value)
             for item in sorted(extraction.indicators, key=lambda i: -len(i.raw_value)):
-                if item.canonical_value in private:
+                if item.canonical_value in victim_only:
                     redacted = redacted.replace(item.raw_value, "[REDACTED]")
             for value in victim_pii.values():
                 redacted = redacted.replace(value, "[REDACTED]")
-            if private:
-                victim_pii["restricted_identifiers"] = json.dumps(sorted(private))
+            if victim_only:
+                victim_pii["restricted_identifiers"] = json.dumps(sorted(victim_only))
                 victim_pii_payload = json.dumps(victim_pii, sort_keys=True)
             valid_rows.append(
                 ParsedComplaintRow(
@@ -254,7 +278,10 @@ def prepare_ingest_batch(
                     reported_at=reported_at,
                     victim_pii_payload=victim_pii_payload,
                     extracted_indicators=tuple(
-                        i for i in extraction.indicators if i.canonical_value not in private
+                        i
+                        for i in extraction.indicators
+                        if i.canonical_value not in victim_only
+                        and i.canonical_value not in unattributed
                     ),
                 )
             )

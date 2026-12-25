@@ -22,10 +22,12 @@ async def run_temporal_worker() -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from trace_api.db.session import get_app_sessionmaker
 
+    from trace_agents import ConstrainedLLMClient
     from trace_evidence import WORMStore
     from trace_worker_core.dispatch import dispatch_loop
     from trace_worker_core.durable_activities import DurableActivities
     from trace_worker_core.durable_bridge import DurableBridge
+    from trace_worker_core.watcher import is_watch_folder_enabled, run_watch_daemon
 
     key = Ed25519PrivateKey.from_private_bytes(
         bytes.fromhex(os.environ["TRACE_CORE_ED25519_PRIVATE_KEY_HEX"])
@@ -53,10 +55,40 @@ async def run_temporal_worker() -> None:
         namespace=os.getenv("TRACE_TEMPORAL_NAMESPACE", "default"),
     )
     nc = await nats.connect(os.environ["TRACE_NATS_URL"])
+    llm_url = os.environ.get("TRACE_LLM_BASE_URL", "").strip()
+    llm_client = (
+        ConstrainedLLMClient(
+            base_url=llm_url,
+            model_name=os.environ.get("TRACE_LLM_MODEL", "qwen3-8b-instruct"),
+        )
+        if llm_url
+        else None
+    )
+    watch_task: asyncio.Task[None] | None = None
+    watch_stop = asyncio.Event()
+    if is_watch_folder_enabled():
+        watch_dir = os.environ.get("TRACE_WATCH_DIR", "/var/lib/trace/watch")
+
+        async def _watch_ingest_handler(file_path: object, raw_bytes: bytes) -> None:
+            from trace_api.services.ingest_service import ingest_batch_file
+
+            async with sessions() as sess:
+                await ingest_batch_file(
+                    sess,
+                    raw_bytes=raw_bytes,
+                    filename=str(getattr(file_path, "name", "watch.csv")),
+                    actor="watch-daemon",
+                    confirm_schema=True,
+                )
+
+        watch_task = asyncio.create_task(
+            run_watch_daemon(watch_dir, _watch_ingest_handler, stop_event=watch_stop)
+        )
+
     try:
         bridge = DurableBridge(sessions, nc.jetstream(), key, trusted, store)
         await bridge.subscribe()
-        acts = DurableActivities(sessions, bridge)
+        acts = DurableActivities(sessions, bridge, llm_client=llm_client)
         worker = Worker(
             client,
             task_queue=TASK_QUEUE,
@@ -71,6 +103,9 @@ async def run_temporal_worker() -> None:
         async with worker:
             await dispatch_loop(sessions, client, lambda: nc.is_connected)
     finally:
+        watch_stop.set()
+        if watch_task is not None:
+            watch_task.cancel()
         await nc.drain()
 
 

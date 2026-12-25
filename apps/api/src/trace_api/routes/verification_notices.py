@@ -6,6 +6,7 @@ import json
 import os
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -51,7 +52,7 @@ from trace_api.documents import (
 from trace_api.documents.templates import REQUIRED_APPENDIX_B_FIELDS
 from trace_api.routes.evidence import capture_index, profile_for
 from trace_api.services.ingest_service import _load_effective_whitelist, is_domain_whitelisted
-from trace_domain import UserPrincipal, VerificationStatus
+from trace_domain import RegistryStatus, UserPrincipal, VerificationStatus
 from trace_evidence import WORMStore
 from trace_scoring import RiskScoringEngine
 
@@ -233,22 +234,36 @@ async def get_consolidated_indicator_record(
         ),
         None,
     )
+    _bl_payload = dict(_bl_obs.payload or {}) if _bl_obs is not None else {}
     if _bl_obs is not None and ind.blacklist_status not in ("unknown", None):
-        _blacklist_source = (_bl_obs.payload or {}).get("source") or _bl_obs.source
+        _blacklist_source = _bl_payload.get("source") or _bl_obs.source
     elif ind.blacklist_status not in ("unknown", "not_found", None):
         _blacklist_source = "internal_ccw"
     else:
         _blacklist_source = None
 
-    _dom_obs = next(
-        (o for o in observations if o.observation_type in ("domain_intel", "dns", "rdap")),
-        None,
-    )
-    _dom_obs_payload = (_dom_obs.payload or {}) if _dom_obs else {}
-    _created_at = dom_snap.get("created_at") or _dom_obs_payload.get("created_at")
+    _dom_observations = [
+        o
+        for o in observations
+        if o.observation_type in ("domain_intel", "dns", "rdap", "tls", "historical_dns")
+    ]
+    _dom_obs_merged: dict[str, Any] = {}
+    _dom_records: dict[str, Any] = {}
+    _dom_sources: list[str] = []
+    for _do in reversed(_dom_observations):  # oldest -> newest so latest wins
+        _p = dict(_do.payload or {})
+        _dom_obs_merged.update({k: v for k, v in _p.items() if v not in (None, "", [], {})})
+        if isinstance(_p.get("records"), dict):
+            for rk, rv in _p["records"].items():
+                if rv:
+                    _dom_records[rk] = rv
+        if _do.source and _do.source not in _dom_sources:
+            _dom_sources.append(_do.source)
+
+    _created_at = dom_snap.get("created_at") or _dom_obs_merged.get("created_at")
     _domain_age_days = dom_snap.get("domain_age_days")
     if _domain_age_days is None:
-        _domain_age_days = _dom_obs_payload.get("domain_age_days")
+        _domain_age_days = _dom_obs_merged.get("domain_age_days")
     if _domain_age_days is None and isinstance(_created_at, str) and _created_at.strip():
         try:
             _parsed_dt = datetime.fromisoformat(_created_at.replace("Z", "+00:00"))
@@ -259,17 +274,12 @@ async def get_consolidated_indicator_record(
         except ValueError:
             _domain_age_days = None
 
-    _hosting_ips = list(dom_snap.get("ips") or _dom_obs_payload.get("ips") or [])
+    _hosting_ips = list(dom_snap.get("ips") or _dom_obs_merged.get("ips") or [])
     _gateways = list(pay_snap.get("gateways", []))
     _gw_identified = bool(_gateways or pay_snap.get("gateway_identified"))
 
-    # B(e) domain intelligence — expose registration/DNS/hosting/certificate fields.
-    # Values may arrive flat (mock connector / RDAP) or nested under `records` (live DNS).
-    _raw_records = _dom_obs_payload.get("records")
-    _dom_records: dict[str, Any] = _raw_records if isinstance(_raw_records, dict) else {}
-
     def _dom_val(*keys: str, record_type: str | None = None) -> Any:
-        for src in (dom_snap, _dom_obs_payload):
+        for src in (dom_snap, _dom_obs_merged):
             for key in keys:
                 val = src.get(key)
                 if val:
@@ -280,6 +290,43 @@ async def get_consolidated_indicator_record(
 
     _nameservers = list(_dom_val("nameservers", record_type="NS") or [])
     _mx_records = list(_dom_val("mx_records", "mx", record_type="MX") or [])
+    _suspicious_pay_ids = list(pay_snap.get("vpas", [])) + list(
+        pay_snap.get("crypto_addresses", [])
+    )
+    _pay_insufficient = (
+        latest_ass is None
+        or bool(pay_bd.get("insufficient_evidence"))
+        or (pay_bd.get("applicable_weight_sum") == 0)
+    )
+    _overall_insufficient = (
+        latest_ass is None
+        or bool(overall_bd.get("insufficient_evidence"))
+        or (overall_bd.get("applicable_weight_sum") == 0)
+    )
+    if _pay_insufficient and not pay_snap.get("modes") and not _suspicious_pay_ids:
+        _suspicious_pay_str = "Unknown"
+    elif payment_red_flags or _suspicious_pay_ids or pay_snap.get("anonymous_transfer"):
+        _suspicious_pay_str = "Yes"
+    else:
+        _suspicious_pay_str = "No"
+
+    _p08_flag = next((f for f in all_flags if f.get("id") == "P08"), None)
+    _illegal_unauth = str(pay_snap.get("gateway_unauthorised_status") or "").strip()
+    if not _illegal_unauth:
+        if _p08_flag and _p08_flag.get("triggered"):
+            _illegal_unauth = "Yes"
+        elif _gw_identified:
+            _illegal_unauth = "Requires Verification"
+        else:
+            _illegal_unauth = "No"
+
+    _cls_conf_raw = cls_payload.get("confidence")
+    _ai_conf = (
+        None
+        if (latest_ass is None or _cls_conf_raw is None or _overall_insufficient)
+        else float(_cls_conf_raw)
+    )
+    _domain_intel_ts = _dom_observations[0].observed_at.isoformat() if _dom_observations else None
 
     return {
         "indicator_id": str(ind.id),
@@ -297,35 +344,64 @@ async def get_consolidated_indicator_record(
         "registry_status": ind.registry_status,
         "blacklist_status": ind.blacklist_status,
         "blacklist_source": _blacklist_source,
+        "blacklist_observed_at": (_bl_obs.observed_at.isoformat() if _bl_obs is not None else None),
+        "blacklist_reason": _bl_payload.get("reason") or _bl_payload.get("threat"),
+        "blacklist_confidence": _bl_payload.get("confidence") or _bl_payload.get("admiralty_grade"),
         "domain_age_days": _domain_age_days,
         "domain_created_at": _created_at,
+        "domain_expiry_date": _dom_val("expiry_date", "domain_expiry_date", "expires_at"),
+        "domain_status": _dom_val("domain_status", "status") or [],
         "registrar": _dom_val("registrar"),
         "registrar_abuse_email": _dom_val("registrar_abuse_email", "abuse_contact"),
         "nameservers": _nameservers,
         "mx_records": _mx_records,
         "hosting_ips": _hosting_ips,
+        "historical_dns_ip": list(_dom_val("historical_ips", "historical_dns_ip") or []),
         "hosting_provider": _dom_val("hosting_provider"),
         "hosting_asn": _dom_val("hosting_asn", "asn"),
+        "cdn_provider": _dom_val("cdn_provider", "cdn"),
         "tls_issuer": _dom_val("tls_issuer", "certificate_issuer"),
         "tls_valid_until": _dom_val("tls_valid_until", "certificate_valid_until"),
+        "domain_intel_sources": _dom_sources,
+        "domain_intel_timestamp": _domain_intel_ts,
         "payment_modes": pay_snap.get("modes", []),
         "payment_gateway": "Identified" if _gw_identified else "Not Identified",
         "payment_gateway_names": _gateways,
+        "gateway_domain": pay_snap.get("gateway_domain"),
+        "beneficiary_information": pay_snap.get("beneficiary_information")
+        or ("Visible" if _suspicious_pay_ids else "Not Visible"),
         "anonymous_transfer": bool(pay_snap.get("anonymous_transfer", False)),
-        "suspicious_payment_indicators": (
-            list(pay_snap.get("vpas", [])) + list(pay_snap.get("crypto_addresses", []))
-        ),
+        "illegal_unauthorised_gateway": _illegal_unauth,
+        "suspicious_payment_indicator": _suspicious_pay_str,
+        "suspicious_payment_indicators": _suspicious_pay_ids,
         "payment_red_flags": payment_red_flags,
         "website_red_flags": website_red_flags,
-        "payment_risk_percentage": float(pay_bd.get("percentage", 0.0) or 0.0),
-        "red_flag_percentage": float(latest_ass.risk_score) if latest_ass else 0.0,
-        "risk_level": rat.get("final_level", "low"),
-        "ai_confidence": float(cls_payload.get("confidence", 0.0) or 0.0),
+        "payment_risk_percentage": (
+            None if _pay_insufficient else float(pay_bd.get("percentage", 0.0) or 0.0)
+        ),
+        "red_flag_percentage": (
+            None
+            if _overall_insufficient
+            else float(latest_ass.risk_score if latest_ass is not None else 0.0)
+        ),
+        "applicable_criteria_count": int(overall_bd.get("applicable_count", 0) or 0),
+        "weighted_risk_score": float(overall_bd.get("weighted_score", 0.0) or 0.0),
+        "applicable_weight_sum": float(overall_bd.get("applicable_weight_sum", 0.0) or 0.0),
+        "risk_level": "unknown" if _overall_insufficient else rat.get("final_level", "low"),
+        "ai_confidence": _ai_conf,
+        "http_status": latest_cap.http_status if latest_cap else None,
+        "failure_code": latest_cap.failure_code if latest_cap else None,
+        "failure_detail": latest_cap.failure_detail if latest_cap else None,
+        "title": latest_cap.title if latest_cap else None,
+        "redirect_chain": list(latest_cap.redirect_chain or []) if latest_cap else [],
+        "page_flags": dict(latest_cap.page_flags or {}) if latest_cap else {},
         "evidence_available": artefact_count > 0,
         "evidence_artefact_count": artefact_count,
         "human_verification_status": latest_ass.verification_status if latest_ass else "pending",
         "reviewer_remarks": latest_ver.notes if latest_ver else "",
-        "action_recommended": rat.get("recommended_action", "monitor"),
+        "action_recommended": rat.get(
+            "recommended_action", "verify" if _overall_insufficient else "monitor"
+        ),
         "captured_at": latest_cap.captured_at.isoformat() if latest_cap else None,
         "cluster_id": str(ind.cluster_id) if ind.cluster_id else None,
         **state,
@@ -943,7 +1019,15 @@ async def _render_and_store_notice_docs(
     version_label: str,
     version: UUID,
 ) -> list[dict[str, object]]:
-    templates = ensure_default_templates()
+    templates_dir_env = os.environ.get("TRACE_TEMPLATES_DIR")
+    require_tpl = os.environ.get("TRACE_REQUIRE_TEMPLATE") == "1"
+    try:
+        templates = ensure_default_templates(
+            Path(templates_dir_env) if templates_dir_env else None,
+            require_existing=require_tpl,
+        )
+    except FileNotFoundError as exc:
+        raise NoticeValidationError(str(exc)) from exc
     store = WORMStore()
 
     context = await _resolve_notice(
@@ -1262,6 +1346,8 @@ async def approve_notice_action(
     await _record(session, assessment, user, action.id, payload.final_remarks)
     action.status = "final"
     action.approved_by = user.user_id
+    if not ind.is_whitelisted:
+        ind.registry_status = RegistryStatus.PREVIOUSLY_ACTIONED.value
     await session.commit()
 
     async with get_audit_sessionmaker()() as audit_sess:

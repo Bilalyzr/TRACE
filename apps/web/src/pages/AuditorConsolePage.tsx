@@ -3,10 +3,11 @@ import { idSchema } from '@/lib/validation';
 import { demo } from '@/lib/mode';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
-import { CheckCircle2, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Lock, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/auth';
 import { Badge, Button, Card, Input } from '@/components/ui';
+import { CopyButton, Truncate } from '@/components/Shared';
 import { shortHash } from '@/lib/utils';
 
 export function AuditorConsolePage() {
@@ -71,6 +72,17 @@ export function AuditorConsolePage() {
     mutationFn: (chain: boolean) => (chain ? handleVerifyChain() : handleVerifyEvidence()),
   });
 
+  const resetFilters = () => {
+    setAction('');
+    setDate('');
+    setSearch('');
+  };
+  const auditChips = [
+    date && { key: 'date', name: t('desk.from'), value: date, clear: () => setDate('') },
+    action && { key: 'action', name: t('desk.type'), value: action, clear: () => setAction('') },
+    search && { key: 'q', name: t('common.search'), value: search, clear: () => setSearch('') },
+  ].filter(Boolean) as { key: string; name: string; value: string; clear: () => void }[];
+
   return (
     <div className="space-y-4">
       <div className="spread border-b border-[var(--line)] pb-3">
@@ -108,16 +120,30 @@ export function AuditorConsolePage() {
       {chainStatus && (
         <div
           data-testid="chain-status-banner"
-          className={chainStatus.valid ? 'message low' : 'message critical'}
+          className={`status-block ${chainStatus.valid ? 'low' : 'critical'}`}
         >
-          {chainStatus.valid ? <CheckCircle2 size={15} /> : <ShieldAlert size={15} />}
-          <span>
-            {chainStatus.valid ? t('auditor.chainValid') : t('auditor.chainBroken')} (
-            <span className="font-forensic">{chainStatus.checked}</span>){' '}
-            {chainStatus.first_broken_seq != null && (
-              <code className="font-forensic">#{chainStatus.first_broken_seq}</code>
+          {chainStatus.valid ? (
+            <CheckCircle2 size={18} className="sb-icon" />
+          ) : (
+            <ShieldAlert size={18} className="sb-icon" />
+          )}
+          <div className="sb-body">
+            <span className="sb-title">
+              {chainStatus.valid ? t('auditor.chainValid') : t('auditor.chainBroken')}
+            </span>
+            <span className="sb-text">{t('auditor.events', { count: chainStatus.checked })}</span>
+            {!chainStatus.valid && chainStatus.first_broken_seq != null && (
+              <span className="sb-ref">
+                {t('auditor.firstBroken')}:{' '}
+                <code className="font-forensic">#{chainStatus.first_broken_seq}</code>
+                <CopyButton value={String(chainStatus.first_broken_seq)} />
+              </span>
             )}
-          </span>
+            <span className="sb-next">
+              <strong>{t('auditor.nextStep')}:</strong>{' '}
+              {chainStatus.valid ? t('auditor.chainNextValid') : t('auditor.chainNextBroken')}
+            </span>
+          </div>
         </div>
       )}
 
@@ -157,49 +183,63 @@ export function AuditorConsolePage() {
           </Button>
         </div>
         {evidenceResult && (
-          <div className={`message ${evidenceResult.valid ? 'low' : 'critical'}`}>
-            <span className="font-forensic">
-              Capture {evidenceResult.capture_id}: {evidenceResult.valid ? 'VALID' : 'TAMPERED'} (
-              {evidenceResult.artefacts_checked} artefacts)
-            </span>
+          <div className={`status-block ${evidenceResult.valid ? 'low' : 'critical'}`}>
+            {evidenceResult.valid ? (
+              <ShieldCheck size={18} className="sb-icon" />
+            ) : (
+              <ShieldAlert size={18} className="sb-icon" />
+            )}
+            <div className="sb-body">
+              <span className="sb-title font-forensic">
+                {evidenceResult.valid ? t('auditor.evidenceValid') : t('auditor.evidenceTampered')} ·{' '}
+                {t('auditor.artefactsChecked', { count: evidenceResult.artefacts_checked })}
+              </span>
+              <span className="sb-ref">
+                {t('auditor.capture')}:{' '}
+                <code className="font-forensic">{evidenceResult.capture_id}</code>
+                <CopyButton value={evidenceResult.capture_id} />
+              </span>
+              <span className="sb-next">
+                <strong>{t('auditor.nextStep')}:</strong>{' '}
+                {evidenceResult.valid
+                  ? t('auditor.evidenceNextValid')
+                  : t('auditor.evidenceNextTampered')}
+              </span>
+            </div>
           </div>
         )}
       </Card>
 
       {/* Immutable Audit Ledger */}
-      <Card className="overflow-hidden">
+      <Card className="table-pin overflow-hidden">
         <div className="head space-y-3">
-          <div className="actions justify-between">
+          <div className="filter-summary">
             <div className="actions">
-              <input
-                aria-label={t('desk.from')}
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-              />
-              <select
-                value={action}
-                aria-label={t('desk.type')}
-                onChange={(e) => setAction(e.target.value)}
-              >
-                <option value="">{t('desk.all')}</option>
-                {Array.from(new Set(logs.map((l) => l.action))).map((a) => (
-                  <option key={a}>{a}</option>
-                ))}
-              </select>
+              <label className="field">
+                <span>{t('desk.from')}</span>
+                <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>{t('desk.type')}</span>
+                <select value={action} onChange={(e) => setAction(e.target.value)}>
+                  <option value="">{t('desk.all')}</option>
+                  {Array.from(new Set(logs.map((l) => l.action))).map((a) => (
+                    <option key={a}>{a}</option>
+                  ))}
+                </select>
+              </label>
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => {
-                  setAction('');
-                  setDate('');
-                  setSearch('');
-                }}
+                disabled={!auditChips.length}
+                onClick={resetFilters}
               >
                 {t('desk.reset')}
               </Button>
             </div>
-            <span className="font-forensic pill">{filtered.length}</span>
+            <span className="result-count" aria-live="polite">
+              <b>{filtered.length}</b> / {logs.length}
+            </span>
           </div>
           <Input
             maxLength={256}
@@ -207,37 +247,75 @@ export function AuditorConsolePage() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('auditor.searchPlaceholder')}
           />
-        </div>
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Timestamp</th>
-                <th>Actor</th>
-                <th>Action</th>
-                <th>Object</th>
-                <th>Hash</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((ev) => (
-                <tr key={ev.id}>
-                  <td className="font-forensic">{ev.id}</td>
-                  <td className="font-forensic text-[var(--slate)]">{ev.ts}</td>
-                  <td className="font-forensic">{ev.actor}</td>
-                  <td>
-                    <Badge className="font-forensic">{ev.action}</Badge>
-                  </td>
-                  <td className="font-forensic text-[var(--navy)]">{ev.object_ref}</td>
-                  <td>
-                    <span className="pill low font-forensic">{shortHash(ev.hash, 16)}</span>
-                  </td>
-                </tr>
+          {auditChips.length > 0 && (
+            <div className="active-filters">
+              <span className="micro-label">{t('queue.activeFilters')}</span>
+              {auditChips.map((c) => (
+                <span key={c.key} className="filter-chip">
+                  {c.name}: <span className="fc-val">{c.value}</span>
+                  <button
+                    type="button"
+                    aria-label={t('queue.clearFilter', { name: c.name })}
+                    onClick={c.clear}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
               ))}
-            </tbody>
-          </table>
+            </div>
+          )}
         </div>
+        {filtered.length ? (
+          <div className="scroll max-h-[620px]">
+            <table className="min-w-[760px]">
+              <thead className="sticky top-0 z-10">
+                <tr>
+                  <th className="col-pin-left">{t('auditor.colSeq')}</th>
+                  <th>{t('auditor.colTimestamp')}</th>
+                  <th>{t('auditor.colActor')}</th>
+                  <th>{t('auditor.colAction')}</th>
+                  <th>{t('auditor.colObject')}</th>
+                  <th>{t('auditor.colHash')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((ev) => (
+                  <tr key={ev.id}>
+                    <td className="col-pin-left font-forensic">
+                      <span
+                        className="cell-ellipsis"
+                        style={{ maxWidth: 96 }}
+                        title={String(ev.seq_no ?? ev.id)}
+                      >
+                        #{ev.seq_no ?? ev.id}
+                      </span>
+                    </td>
+                    <td className="cell-nowrap font-forensic text-[var(--slate)]">{ev.ts}</td>
+                    <td className="cell-nowrap font-forensic">{ev.actor}</td>
+                    <td>
+                      <Badge className="font-forensic">{ev.action}</Badge>
+                    </td>
+                    <td>
+                      <Truncate
+                        copy
+                        value={ev.object_ref}
+                        className="font-forensic text-[var(--navy)]"
+                      />
+                    </td>
+                    <td>
+                      <span className="cell-copy">
+                        <span className="pill low font-forensic">{shortHash(ev.hash, 16)}</span>
+                        <CopyButton value={ev.hash} />
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty">{t('common.empty')}</div>
+        )}
       </Card>
     </div>
   );

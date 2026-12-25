@@ -7,6 +7,7 @@ import base64
 import json
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid5
 
@@ -19,21 +20,28 @@ from trace_api.db.models import (
     Assessment,
     Capture,
     Cluster,
+    ConfigVersion,
     Edge,
     Indicator,
     MonitorJob,
     Observation,
 )
 
-from trace_domain import CollectResult, EnrichResult
+from trace_domain import CollectResult, EnrichResult, RegistryStatus
 from trace_evidence import CaptureManifest, WORMStore
+from trace_extract import LookalikeEngine
 from trace_graph import (
     IndicatorSignalBundle,
     compute_incremental_clusters,
     extract_infrastructure_edges,
 )
+from trace_scoring import RiskScoringEngine, parse_ruleset_yaml
 from trace_worker_core.durable_bridge import DurableBridge, verify_capture
-from trace_worker_core.monitoring import tier_schedule_for_level
+from trace_worker_core.monitoring import (
+    MonitorSnapshot,
+    compute_monitor_diff,
+    tier_schedule_for_level,
+)
 from trace_worker_core.workflows.activities import CoreWorkflowActivities
 from trace_worker_core.workflows.models import (
     CaptureOutcome,
@@ -46,12 +54,22 @@ from trace_worker_core.workflows.models import (
 
 
 def hydrate(store: WORMStore, manifest: CaptureManifest, result: CollectResult) -> CaptureOutcome:
+    redirects = [
+        str(hop.get("url") or hop.get("location") or "")
+        for hop in result.redirect_chain
+        if isinstance(hop, dict) and (hop.get("url") or hop.get("location"))
+    ]
+    raw_refs = list(result.page_flags.get("download_links", []))
     cap = CaptureOutcome(
-        True,
+        bool(result.success and result.failure_code is None),
         manifest.final_url,
         result.http_status,
+        failure_code=str(result.failure_code) if result.failure_code else None,
+        title=str(result.title or result.page_flags.get("title") or ""),
         page_flags=result.page_flags,
         evidence_ids=[str(manifest.capture_id)],
+        redirect_targets=redirects,
+        page_references=[str(r) for r in raw_refs if r],
     )
     for entry in manifest.artefacts:
         kind = entry.artifact_type
@@ -78,25 +96,91 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
     dns = obs.get("dns", {})
     records = dns.get("records", {})
     rdap = obs.get("rdap", {})
+    tls_wrap = obs.get("tls", {})
+    tls_info = tls_wrap.get("tls", {}) if isinstance(tls_wrap, dict) else {}
+    asn_info = dns.get("asn", {}) if isinstance(dns.get("asn"), dict) else {}
+
+    created_raw = rdap.get("registration_date") or rdap.get("created") or rdap.get("created_at")
+    exp_raw = rdap.get("expiration_date") or rdap.get("expires_at")
+    status_raw = rdap.get("status")
+    domain_status = [str(s) for s in status_raw] if isinstance(status_raw, list) else []
+
+    lookalike_engine = LookalikeEngine()
+    lookalike_matches = lookalike_engine.check_domain(result.domain)
+    top_lookalike = lookalike_matches[0] if lookalike_matches else None
+    matched_brand_category = (
+        next(
+            (
+                w.category
+                for w in lookalike_engine.watchlist
+                if w.brand == top_lookalike.target_brand
+            ),
+            None,
+        )
+        if top_lookalike is not None
+        else None
+    )
+    hist_ips: list[str] = []
+    for o in result.observations:
+        if o["observation_type"] in ("threat_intel", "domain_intel", "historical_dns"):
+            payload = o.get("payload") or {}
+            if isinstance(payload.get("historical_ips"), list):
+                hist_ips.extend(str(ip) for ip in payload["historical_ips"] if ip)
+
     enr = EnrichmentOutcome(
         result.domain,
-        ips=records.get("A", []),
-        nameservers=records.get("NS", []),
-        cdn_providers=[dns["cdn_waf"]] if dns.get("cdn_waf") else [],
-        cert_sans=obs.get("tls", {}).get("ct_names", []),
-        created_at=rdap.get("created") or None,
-        whois_privacy_or_unavailable=not rdap.get("created"),
-        lookalike_checked=False,
+        ips=list(records.get("A", []) or dns.get("ips", [])),
+        historical_ips=sorted(set(hist_ips)),
+        nameservers=list(records.get("NS", []) or rdap.get("nameservers", [])),
+        mx_records=list(records.get("MX", []) or []),
+        cdn_providers=[str(dns["cdn_waf"])] if dns.get("cdn_waf") else [],
+        cert_sans=list(tls_wrap.get("ct_names", []) or []),
+        registrant_pattern=str(rdap.get("registrar") or "") or None,
+        created_at=str(created_raw) if created_raw else None,
+        expiration_date=str(exp_raw) if exp_raw else None,
+        domain_status=domain_status,
+        registrar_abuse_email=(
+            str(rdap.get("abuse_contact")) if rdap.get("abuse_contact") else None
+        ),
+        whois_privacy_or_unavailable=not bool(created_raw),
+        lookalike_checked=True,
+        is_lookalike=bool(lookalike_matches),
+        matched_brand=top_lookalike.target_brand if top_lookalike else None,
+        brand_category=matched_brand_category,
+        hosting_provider=str(asn_info.get("org") or dns.get("hosting_provider") or ""),
+        hosting_asn=str(asn_info.get("asn") or dns.get("hosting_asn") or ""),
+        registrar=str(rdap.get("registrar") or ""),
+        tls_issuer=str(tls_info.get("issuer") or ""),
+        tls_valid_until=str(tls_info.get("not_after")) if tls_info.get("not_after") else None,
+        tls_fingerprint=str(tls_info.get("sha256") or ""),
+        dns_records={str(k): list(v) for k, v in records.items() if isinstance(v, list)},
         dns_checked="dns" in obs,
         rdap_checked="rdap" in obs,
         tls_checked="tls" in obs,
     )
-    hits = [
-        o["source"]
-        for o in result.observations
-        if o["observation_type"] == "threat_intel" and o["payload"].get("matched")
+    ti_obs = [o for o in result.observations if o["observation_type"] == "threat_intel"]
+    hits = [o["source"] for o in ti_obs if (o.get("payload") or {}).get("matched")]
+    states = [
+        str((o.get("payload") or {}).get("blacklist_state") or "")
+        for o in ti_obs
+        if (o.get("payload") or {}).get("blacklist_state")
     ]
-    return enr, ThreatIntelOutcome(checked="threat_intel" in obs, matched=bool(hits), sources=hits)
+    if "confirmed_blacklisted" in states:
+        bl_status = "confirmed_blacklisted"
+    elif "reported" in states or hits:
+        bl_status = "reported"
+    elif "suspected" in states:
+        bl_status = "suspected"
+    elif "not_found" in states or ti_obs:
+        bl_status = "not_found"
+    else:
+        bl_status = "unknown"
+    return enr, ThreatIntelOutcome(
+        checked=bool(ti_obs),
+        matched=bool(hits),
+        sources=hits,
+        blacklist_status=bl_status,
+    )
 
 
 async def previous_signals(session: AsyncSession, ind: Indicator) -> list[IndicatorSignalBundle]:
@@ -185,9 +269,15 @@ async def persist_graph(
 
 
 class DurableActivities:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession], bridge: DurableBridge) -> None:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        bridge: DurableBridge,
+        llm_client: Any = None,
+    ) -> None:
         self.sessions = sessions
         self.bridge = bridge
+        self.llm_client = llm_client
 
     async def _attempt(self, operation_id: str) -> None:
         info = activity.info()
@@ -253,17 +343,57 @@ class DurableActivities:
         job = jobs["collect.result"]
         result = CollectResult.model_validate(job.result)
         info = EnrichResult.model_validate(jobs["enrich.result"].result)
-        manifest, size = await asyncio.to_thread(
-            verify_capture, self.bridge.store, result, job.signer
-        )
-        cap = await asyncio.to_thread(hydrate, self.bridge.store, manifest, result)
         enr, ti = enrichment(info)
+        capture_failed = not result.success or result.failure_code is not None
+        manifest: CaptureManifest | None = None
+        size = 0
+        if result.manifest_uri and result.manifest_sha256:
+            manifest, size = await asyncio.to_thread(
+                verify_capture, self.bridge.store, result, job.signer
+            )
+            cap = await asyncio.to_thread(hydrate, self.bridge.store, manifest, result)
+        elif capture_failed:
+            cap = CaptureOutcome(
+                False,
+                result.final_url or str(result.url),
+                result.http_status,
+                failure_code=str(result.failure_code or "F01_UNAVAILABLE"),
+                title=str(result.title or ""),
+                page_flags=result.page_flags,
+            )
+        else:
+            raise ValueError("Missing manifest on successful capture")
+
         # Stateless per-capture calculation. Authoritative records live in PostgreSQL.
-        calc = CoreWorkflowActivities(enclave_bridge=self.bridge)
+        dyn_engine = RiskScoringEngine()
+        async with self.sessions() as session:
+            cfg_row = (
+                await session.execute(
+                    select(ConfigVersion)
+                    .where(ConfigVersion.config_type == "ruleset")
+                    .order_by(ConfigVersion.published_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if cfg_row is not None and isinstance(cfg_row.payload, dict):
+                yaml_txt = cfg_row.payload.get("yaml_content")
+                if isinstance(yaml_txt, str) and yaml_txt.strip():
+                    dyn_engine = RiskScoringEngine(parse_ruleset_yaml(yaml_txt))
+        calc = CoreWorkflowActivities(
+            enclave_bridge=self.bridge,
+            classification_llm=self.llm_client,
+            scoring_engine=dyn_engine,
+        )
         async with self.sessions() as session:
             calc.state.bundles = {b.indicator_id: b for b in await previous_signals(session, ind)}
-        pay = await calc.analyze_payment_activity(inp, cap)
-        cnt = await calc.analyze_content_kit_activity(inp, cap)
+        if capture_failed:
+            from trace_worker_core.workflows.models import ContentKitOutcome, PaymentOutcome
+
+            pay = PaymentOutcome()
+            cnt = ContentKitOutcome()
+        else:
+            pay = await calc.analyze_payment_activity(inp, cap)
+            cnt = await calc.analyze_content_kit_activity(inp, cap)
         classification = await calc.classify_agent_activity(inp, cap, pay, cnt, ti)
         reg = RegistryResolution(
             inp.indicator_id,
@@ -274,31 +404,63 @@ class DurableActivities:
         )
         score = await calc.score_rules_activity(reg, enr, ti, pay, cnt)
         breakdown = calc.scoring_engine.score(score.input_snapshot)
+        capture_uuid = (
+            manifest.capture_id if manifest is not None else uuid5(result.job_id, "failed-capture")
+        )
+
         signals = IndicatorSignalBundle(
             indicator_id=inp.indicator_id,
             canonical_value=ind.canonical_value,
             indicator_type=ind.indicator_type,
             primary_category=classification.primary_category,
             ips=enr.ips,
+            historical_ips=enr.historical_ips,
             nameservers=enr.nameservers,
             cdn_providers=enr.cdn_providers,
             cert_fingerprints_or_sans=enr.cert_sans,
+            registrant_pattern=enr.registrant_pattern,
             gateway_merchant_ids=pay.merchant_ids,
             vpas=pay.vpas,
+            redirect_targets=cap.redirect_targets,
+            page_references=cap.page_references,
             favicon_mmh3=cnt.favicon_mmh3,
             dom_simhash=cnt.dom_simhash,
             screenshot_phash=cnt.screenshot_phash,
             text_embedding=cnt.text_embedding,
             evidence_ids=cap.evidence_ids,
         )
-        snapshot = dict(
-            payment=sorted(
-                set(pay.vpas + pay.bank_accounts + pay.crypto_addresses + pay.merchant_ids)
+        dom_sha = (
+            next((a.sha256 for a in manifest.artefacts if a.artifact_type == "dom_html"), "")
+            if manifest is not None
+            else ""
+        )
+        mon_snap = MonitorSnapshot(
+            indicator_id=str(ind.id),
+            domain=enr.domain,
+            captured_at=(
+                datetime.fromisoformat(manifest.captured_at_utc)
+                if manifest is not None
+                else datetime.now(UTC)
             ),
             ips=sorted(enr.ips),
+            dns_records=enr.dns_records,
+            hosting_provider=enr.hosting_provider,
+            registrar=enr.registrar,
+            tls_fingerprint=enr.tls_fingerprint,
+            content_sha256=dom_sha,
+            payment_gateways=list(pay.scoring_context.get("gateways", [])),
+            payment_ids=sorted(
+                set(pay.vpas + pay.bank_accounts + pay.crypto_addresses + pay.merchant_ids)
+            ),
+            related_domains=sorted(set(cap.redirect_targets + cap.page_references)),
+            blacklist_status=ti.blacklist_status,
             http_status=result.http_status,
-            dom=next(a.sha256 for a in manifest.artefacts if a.artifact_type == "dom_html"),
+            available=not capture_failed,
+            favicon_mmh3=cnt.favicon_mmh3,
+            dom_simhash=cnt.dom_simhash,
         )
+        snapshot = mon_snap.model_dump(mode="json")
+
         async with self.sessions.begin() as session:
             op = (
                 (
@@ -316,42 +478,52 @@ class DurableActivities:
                 raise ValueError("closed operation")
             session.add(
                 Capture(
-                    id=manifest.capture_id,
+                    id=capture_uuid,
                     job_id=result.job_id,
                     indicator_id=ind.id,
-                    target_url=manifest.target_url,
-                    final_url=manifest.final_url,
+                    target_url=manifest.target_url if manifest else str(result.url),
+                    final_url=manifest.final_url if manifest else result.final_url,
                     http_status=result.http_status,
-                    captured_at=datetime.fromisoformat(manifest.captured_at_utc),
+                    failure_code=str(result.failure_code) if result.failure_code else None,
+                    failure_detail=result.failure_detail,
+                    title=str(result.title or result.page_flags.get("title") or "") or None,
+                    redirect_chain=list(result.redirect_chain),
+                    page_flags=dict(result.page_flags),
+                    captured_at=(
+                        datetime.fromisoformat(manifest.captured_at_utc)
+                        if manifest
+                        else datetime.now(UTC)
+                    ),
                 )
             )
             await session.flush()
-            for entry in manifest.artefacts:
+            if manifest is not None:
+                for entry in manifest.artefacts:
+                    session.add(
+                        Artifact(
+                            capture_id=capture_uuid,
+                            artifact_type=entry.artifact_type,
+                            sha256=entry.sha256,
+                            storage_uri=entry.storage_key,
+                            size_bytes=entry.size_bytes,
+                            quarantine_status="clean"
+                            if entry.artifact_type.startswith(
+                                ("screenshot", "dom_html", "visible_text", "har", "favicon")
+                            )
+                            else "pending",
+                        )
+                    )
                 session.add(
                     Artifact(
-                        capture_id=manifest.capture_id,
-                        artifact_type=entry.artifact_type,
-                        sha256=entry.sha256,
-                        storage_uri=entry.storage_key,
-                        size_bytes=entry.size_bytes,
-                        quarantine_status="clean"
-                        if entry.artifact_type.startswith(
-                            ("screenshot", "dom_html", "visible_text")
-                        )
-                        else "pending",
+                        capture_id=capture_uuid,
+                        artifact_type="manifest",
+                        sha256=str(result.manifest_sha256),
+                        storage_uri=str(result.manifest_uri),
+                        size_bytes=size,
+                        ed25519_sig_hex=manifest.signature_hex,
+                        quarantine_status="clean",
                     )
                 )
-            session.add(
-                Artifact(
-                    capture_id=manifest.capture_id,
-                    artifact_type="manifest",
-                    sha256=result.manifest_sha256,
-                    storage_uri=result.manifest_uri,
-                    size_bytes=size,
-                    ed25519_sig_hex=manifest.signature_hex,
-                    quarantine_status="clean",
-                )
-            )
             for obs in info.observations:
                 session.add(
                     Observation(
@@ -361,6 +533,10 @@ class DurableActivities:
                         payload=obs["payload"],
                     )
                 )
+            if ti.blacklist_status != "unknown":
+                ind.blacklist_status = ti.blacklist_status
+                if ti.blacklist_status == "confirmed_blacklisted" and not ind.is_whitelisted:
+                    ind.registry_status = RegistryStatus.BLACKLISTED.value
             cid = await persist_graph(session, ind, signals)
             assessment_id = None
             state = "review"
@@ -381,9 +557,44 @@ class DurableActivities:
                     .mappings()
                     .first()
                 )
-                if previous:
+                if (
+                    previous
+                    and isinstance(previous.snapshot, dict)
+                    and "domain" in previous.snapshot
+                ):
+                    prev_snap = MonitorSnapshot.model_validate(previous.snapshot)
+                    diff_outcome = compute_monitor_diff(prev_snap, mon_snap)
+                    if diff_outcome.changed_dimensions:
+                        top_sev = "medium"
+                        if any(a.severity == "critical" for a in diff_outcome.mandated_alerts):
+                            top_sev = "critical"
+                        elif (
+                            any(a.severity == "high" for a in diff_outcome.mandated_alerts)
+                            or "payment_identifiers" in diff_outcome.changed_dimensions
+                        ):
+                            top_sev = "high"
+                        session.add(
+                            Alert(
+                                id=oid,
+                                monitor_job_id=monitor.id,
+                                indicator_id=ind.id,
+                                title=(
+                                    diff_outcome.mandated_alerts[0].title
+                                    if diff_outcome.mandated_alerts
+                                    else "Monitored evidence changed"
+                                ),
+                                severity=top_sev,
+                                details=dict(
+                                    changed_dimensions=list(diff_outcome.changed_dimensions),
+                                    diff=diff_outcome.diff,
+                                    previous_capture=str(previous.capture_id),
+                                    capture=str(capture_uuid),
+                                ),
+                            )
+                        )
+                elif previous and isinstance(previous.snapshot, dict):
                     delta = {
-                        k: {"old": previous.snapshot[k], "new": v}
+                        k: {"old": previous.snapshot.get(k), "new": v}
                         for k, v in snapshot.items()
                         if previous.snapshot.get(k) != v
                     }
@@ -394,11 +605,11 @@ class DurableActivities:
                                 monitor_job_id=monitor.id,
                                 indicator_id=ind.id,
                                 title="Monitored evidence changed",
-                                severity="high" if "payment" in delta else "medium",
+                                severity="high" if "payment_ids" in delta else "medium",
                                 details=dict(
                                     diff=delta,
                                     previous_capture=str(previous.capture_id),
-                                    capture=str(manifest.capture_id),
+                                    capture=str(capture_uuid),
                                 ),
                             )
                         )
@@ -413,7 +624,9 @@ class DurableActivities:
                     "classification": asdict(classification),
                     "payment": breakdown.payment.model_dump(mode="json"),
                     "overall": breakdown.overall.model_dump(mode="json"),
-                    "capture_id": str(manifest.capture_id),
+                    "capture_id": str(capture_uuid),
+                    "capture_failure": str(result.failure_code) if result.failure_code else None,
+                    "failure_detail": result.failure_detail,
                     "evidence_analysis": {
                         key: bool(pay.scoring_context.get(key))
                         for key in ("qr_decoded", "ocr_detected")
@@ -440,7 +653,7 @@ class DurableActivities:
               WHERE id=:id"""),
                 dict(
                     state=state,
-                    cap=manifest.capture_id,
+                    cap=capture_uuid,
                     signals=signals.model_dump_json(),
                     snapshot=json.dumps(snapshot),
                     aid=assessment_id,
@@ -481,6 +694,9 @@ class DurableActivities:
             ):
                 raise ValueError("Review changed after dispatch")
             if signal.decision == "confirmed":
+                ind_row = await session.get(Indicator, op.indicator_id, with_for_update=True)
+                if ind_row is not None and not ind_row.is_whitelisted:
+                    ind_row.registry_status = RegistryStatus.UNDER_MONITORING.value
                 tier, cron, seconds = tier_schedule_for_level(assessment.rationale["final_level"])
                 await session.merge(
                     MonitorJob(

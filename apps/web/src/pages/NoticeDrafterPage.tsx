@@ -8,7 +8,7 @@ import { save, jsonFile } from '@/lib/download';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Download, FileCheck2, Lock, ShieldAlert } from 'lucide-react';
+import { Check, CheckCircle2, Download, FileCheck2, Lock, Minus, ShieldAlert, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { NoticeDocumentItem } from '@/api/types';
 import { useAuth } from '@/auth/auth';
@@ -306,6 +306,34 @@ export function NoticeDrafterPage() {
         </p>
       )}
 
+      {rec && (
+        <div
+          className={`status-block ${rec.human_verification_status === 'confirmed' ? 'low' : 'high'}`}
+        >
+          {rec.human_verification_status === 'confirmed' ? (
+            <CheckCircle2 size={18} className="sb-icon" />
+          ) : (
+            <ShieldAlert size={18} className="sb-icon" />
+          )}
+          <div className="sb-body">
+            <span className="sb-title">
+              {t('notice.verificationStatus')}:{' '}
+              {t('desk.' + rec.human_verification_status, {
+                defaultValue: rec.human_verification_status,
+              })}
+            </span>
+            <span className="sb-text">
+              {rec.human_verification_status === 'confirmed'
+                ? t('notice.confirmedReady')
+                : t('notice.notConfirmed')}
+            </span>
+            {rec.verified_by && (
+              <span className="sb-ref">{t('notice.verifiedByLabel', { name: rec.verified_by })}</span>
+            )}
+          </div>
+        </div>
+      )}
+
       {rec?.is_whitelisted && (
         <div className="message hold">
           <ShieldAlert size={16} />
@@ -366,6 +394,7 @@ export function NoticeDrafterPage() {
               <label>
                 {t('notice.addressee')}
                 <select
+                  id="notice-addressee"
                   disabled={busy}
                   value={addressee}
                   onChange={(e) => setAddressee(e.target.value)}
@@ -391,6 +420,7 @@ export function NoticeDrafterPage() {
               <label className="font-semibold text-[var(--navy)]">
                 {t('notice.justificationLabel')}
                 <Textarea
+                  id="notice-justification"
                   className="mt-1.5"
                   disabled={busy}
                   value={justification}
@@ -408,27 +438,60 @@ export function NoticeDrafterPage() {
             </label>
           )}
 
-          {/* 20-Placeholder Appendix B Completeness Checklist */}
-          <div className="space-y-2 rounded-md border border-[var(--line)] bg-[var(--canvas)] p-3">
+          {/* 20-Placeholder Appendix B Completeness Checklist — plain labels,
+              editable missing fields link to their input */}
+          <div className="space-y-2.5 rounded-md border border-[var(--line)] bg-[var(--canvas)] p-3">
             <div className="spread">
               <span className="micro-label text-[var(--ink)]">{t('desk.checklist')} · 20</span>
               <span className={`pill ${checklistMissing ? 'high' : 'low'}`}>
                 {checklistMissing ? t('notice.checklistIncomplete') : t('notice.checklistComplete')}
               </span>
             </div>
-            <div className="grid2">
-              {APPENDIX_B_FIELDS.map((k) => (
-                <code
-                  key={k}
-                  className={
-                    'pill font-forensic ' + (known[k] ? 'low' : k in known ? 'critical' : 'info')
-                  }
-                >
-                  {known[k] ? '✓' : k in known ? '×' : '…'} {k}
-                </code>
-              ))}
+            <div className="checklist-grid">
+              {APPENDIX_B_FIELDS.map((k) => {
+                const present = !!known[k];
+                const tracked = k in known;
+                const tone = present ? 'low' : tracked ? 'critical' : 'info';
+                const Icon = present ? Check : tracked ? X : Minus;
+                const focusId =
+                  k === 'justification_facts'
+                    ? 'notice-justification'
+                    : k === 'addressee_role'
+                      ? 'notice-addressee'
+                      : '';
+                const body = (
+                  <>
+                    <span className="check-ic">
+                      <Icon size={13} />
+                    </span>
+                    <span className="check-text">
+                      <span className="check-label">{t('appendixB.' + k)}</span>
+                      <span className="check-code">{k}</span>
+                    </span>
+                  </>
+                );
+                return focusId && !present ? (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`check-item ${tone}`}
+                    title={t('notice.checklistFocusHint')}
+                    onClick={() => {
+                      const el = document.getElementById(focusId);
+                      el?.focus();
+                      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                    }}
+                  >
+                    {body}
+                  </button>
+                ) : (
+                  <div key={k} className={`check-item ${tone}`} title={t('appendixB.' + k)}>
+                    {body}
+                  </div>
+                );
+              })}
             </div>
-            <p className="meta">{t('desk.server')}</p>
+            <p className="meta">{t('notice.checklistDerivedHint')}</p>
           </div>
 
           {failed && (

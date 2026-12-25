@@ -205,13 +205,54 @@ def convert_docx_to_pdf(docx_bytes: bytes) -> tuple[bytes, str]:
     return _fallback_minimal_pdf(text), "fallback_pdf"
 
 
+def _find_unicode_font() -> str | None:
+    """Locate a local TTF/TTC font capable of rendering Tamil + Latin Unicode glyphs."""
+    candidates = (
+        "/usr/share/fonts/truetype/lohit-tamil/Lohit-Tamil.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansTamil-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        r"C:\Windows\Fonts\Nirmala.ttc",
+        r"C:\Windows\Fonts\latha.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+    )
+    for c in candidates:
+        if Path(c).is_file():
+            return c
+    return None
+
+
 def _fallback_minimal_pdf(text: str) -> bytes:
-    """Create a valid minimal PDF containing ASCII lines when LibreOffice is absent on host."""
-    lines = [
-        line.encode("ascii", errors="replace").decode("ascii")
-        for line in text.splitlines()
-        if line.strip()
-    ][:45]
+    """Create a valid PDF preserving Unicode (Tamil/English) when LibreOffice is absent."""
+    raw_lines = [line for line in text.splitlines() if line.strip()][:60]
+    has_non_ascii = any(ord(ch) > 127 for line in raw_lines for ch in line)
+    if has_non_ascii:
+        font_path = _find_unicode_font()
+        if font_path:
+            from PIL import Image, ImageDraw, ImageFont
+
+            font = ImageFont.truetype(font_path, 22)
+            pages: list[Image.Image] = []
+            lines_per_page = 38
+            for start in range(0, max(1, len(raw_lines)), lines_per_page):
+                img = Image.new("RGB", (1240, 1754), "white")
+                draw = ImageDraw.Draw(img)
+                y = 60
+                for ln in raw_lines[start : start + lines_per_page]:
+                    draw.text((60, y), ln[:120], fill=(20, 24, 31), font=font)
+                    y += 40
+                pages.append(img)
+            out_buf = io.BytesIO()
+            pages[0].save(
+                out_buf,
+                format="PDF",
+                resolution=150.0,
+                save_all=len(pages) > 1,
+                append_images=pages[1:],
+            )
+            return out_buf.getvalue()
+
+    lines = [line.encode("ascii", errors="replace").decode("ascii") for line in raw_lines][:45]
     escaped = [ln.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") for ln in lines]
     stream_cmds = ["BT", "/F1 10 Tf", "40 760 Td", "14 TL"]
     for idx, ln in enumerate(escaped):

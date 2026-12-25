@@ -122,6 +122,19 @@ _LOGIN_RE = re.compile(
     r"log\s+in\s+to\s+continue)",
     re.IGNORECASE,
 )
+_PRIVATE_PROFILE_RE = re.compile(
+    r"(this\s+(?:account|profile|page)\s+is\s+private|private\s+profile|content\s+isn'?t\s+available)",
+    re.IGNORECASE,
+)
+_SUSPENDED_RE = re.compile(
+    r"(account\s+suspended|profile\s+(?:suspended|disabled|terminated)|page\s+has\s+been\s+suspended|"
+    r"channel\s+(?:has\s+been\s+)?terminated)",
+    re.IGNORECASE,
+)
+_EXPIRED_DOMAIN_RE = re.compile(
+    r"(this\s+domain\s+(?:has\s+)?expired|domain\s+name\s+has\s+expired|renewal\s+grace\s+period)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -182,6 +195,7 @@ class CollectionOutput:
     artefacts: tuple[EvidenceArtifactEntry, ...]
     dom_html: str
     visible_text: str
+    failure_detail: str | None = None
 
 
 def detect_page_elements(html: str, base_url: str) -> dict[str, Any]:
@@ -227,6 +241,63 @@ def detect_page_elements(html: str, base_url: str) -> dict[str, Any]:
     }
 
 
+def classify_failure_detail(
+    *,
+    http_status: int | None,
+    html: str,
+    url: str,
+    error_text: str | None = None,
+    quarantine_results: list[QuarantineResult] | None = None,
+) -> tuple[FailureCode | None, str | None]:
+    """Classify capture outcomes into FailureCode plus sub-reason detail (B(d), COL-7)."""
+    if quarantine_results and any(q.status == "quarantined_malicious" for q in quarantine_results):
+        return FailureCode.F14_QUARANTINE_MALWARE, "quarantined_malicious"
+
+    if error_text:
+        err = error_text.lower()
+        if "expired" in err:
+            return FailureCode.F03_DNS_NXDOMAIN, "domain_expired"
+        if "err_name_not_resolved" in err or "nxdomain" in err:
+            return FailureCode.F03_DNS_NXDOMAIN, "dns_nxdomain"
+        if "timeout" in err or "timed out" in err:
+            return FailureCode.F04_TIMEOUT, "timeout"
+        if "ssl" in err or "cert" in err or "tls" in err:
+            return FailureCode.F05_TLS_ERROR, "tls_error"
+        if "too many redirects" in err or "redirect" in err:
+            return FailureCode.F11_REDIRECT_LOOP, "redirect_loop"
+        if "guardrail" in err:
+            return FailureCode.F13_EGRESS_GUARD_BLOCKED, "egress_guard_blocked"
+        return FailureCode.F01_UNAVAILABLE, "unavailable"
+
+    if _CAPTCHA_RE.search(html):
+        return FailureCode.F06_CAPTCHA_BOT_PROTECTION, "captcha_bot_protection"
+    if _SUSPENDED_RE.search(html):
+        return FailureCode.F08_HTTP_4XX_FORBIDDEN, "account_suspended"
+    if _PRIVATE_PROFILE_RE.search(html):
+        return FailureCode.F02_LOGIN_REQUIRED, "private_profile"
+    if _LOGIN_RE.search(html):
+        return FailureCode.F02_LOGIN_REQUIRED, "login_required"
+    if _EXPIRED_DOMAIN_RE.search(html):
+        return FailureCode.F03_DNS_NXDOMAIN, "domain_expired"
+    if http_status in (401,):
+        return FailureCode.F02_LOGIN_REQUIRED, "login_required"
+    if http_status in (404, 410):
+        return FailureCode.F01_UNAVAILABLE, "page_unavailable"
+    if http_status == 403:
+        return FailureCode.F08_HTTP_4XX_FORBIDDEN, "access_denied"
+    if http_status == 451:
+        return FailureCode.F07_GEO_BLOCKED, "geo_blocked"
+    if http_status is not None and 400 <= http_status < 500:
+        return FailureCode.F08_HTTP_4XX_FORBIDDEN, f"http_{http_status}"
+    if http_status is not None and http_status >= 500:
+        return FailureCode.F09_HTTP_5XX_SERVER_ERROR, f"http_{http_status}"
+    if _PARKED_RE.search(html):
+        return FailureCode.F15_PARKED_DOMAIN, "parked_domain"
+    if not html.strip():
+        return FailureCode.F10_EMPTY_OR_CORRUPT_RESPONSE, "empty_or_corrupt"
+    return None, None
+
+
 def classify_failure(
     *,
     http_status: int | None,
@@ -236,42 +307,14 @@ def classify_failure(
     quarantine_results: list[QuarantineResult] | None = None,
 ) -> FailureCode | None:
     """Classify capture outcomes cleanly into the 16-code FailureCode taxonomy (COL-7)."""
-    if quarantine_results and any(q.status == "quarantined_malicious" for q in quarantine_results):
-        return FailureCode.F14_QUARANTINE_MALWARE
-
-    if error_text:
-        err = error_text.lower()
-        if "err_name_not_resolved" in err or "nxdomain" in err:
-            return FailureCode.F03_DNS_NXDOMAIN
-        if "timeout" in err or "timed out" in err:
-            return FailureCode.F04_TIMEOUT
-        if "ssl" in err or "cert" in err or "tls" in err:
-            return FailureCode.F05_TLS_ERROR
-        if "too many redirects" in err or "redirect" in err:
-            return FailureCode.F11_REDIRECT_LOOP
-        if "guardrail" in err:
-            return FailureCode.F13_EGRESS_GUARD_BLOCKED
-        return FailureCode.F01_UNAVAILABLE
-
-    if _CAPTCHA_RE.search(html):
-        return FailureCode.F06_CAPTCHA_BOT_PROTECTION
-    if _LOGIN_RE.search(html):
-        return FailureCode.F02_LOGIN_REQUIRED
-    if http_status in (401,):
-        return FailureCode.F02_LOGIN_REQUIRED
-    if http_status == 403:
-        return FailureCode.F08_HTTP_4XX_FORBIDDEN
-    if http_status == 451:
-        return FailureCode.F07_GEO_BLOCKED
-    if http_status is not None and 400 <= http_status < 500:
-        return FailureCode.F08_HTTP_4XX_FORBIDDEN
-    if http_status is not None and http_status >= 500:
-        return FailureCode.F09_HTTP_5XX_SERVER_ERROR
-    if _PARKED_RE.search(html):
-        return FailureCode.F15_PARKED_DOMAIN
-    if not html.strip():
-        return FailureCode.F10_EMPTY_OR_CORRUPT_RESPONSE
-    return None
+    code, _detail = classify_failure_detail(
+        http_status=http_status,
+        html=html,
+        url=url,
+        error_text=error_text,
+        quarantine_results=quarantine_results,
+    )
+    return code
 
 
 def _build_warc_bytes(url: str, status: int, headers: dict[str, str], html: str) -> bytes:
@@ -557,13 +600,15 @@ async def collect_url(
     if any(not result.clamav_scanned for result in quarantine_results):
         raise RuntimeError("Download quarantined: ClamAV scan incomplete")
 
-    failure_code = classify_failure(
+    failure_code, failure_detail = classify_failure_detail(
         http_status=http_status,
         html=dom_html,
         url=final_url,
         error_text=nav_error,
         quarantine_results=quarantine_results,
     )
+    if failure_detail:
+        page_flags["failure_detail"] = failure_detail
 
     manifest = build_and_sign_manifest(
         capture_id=cid,
@@ -592,4 +637,5 @@ async def collect_url(
         artefacts=tuple(artefacts),
         dom_html=dom_html,
         visible_text=visible_text,
+        failure_detail=failure_detail,
     )

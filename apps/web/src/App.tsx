@@ -22,6 +22,7 @@ import { LoginPage } from './pages/LoginPage';
 import { LookupPage } from './pages/LookupPage';
 import { MonitoringPage } from './pages/MonitoringPage';
 import { NoticeDrafterPage } from './pages/NoticeDrafterPage';
+import { ProfilePage } from './pages/ProfilePage';
 import { ReviewQueuePage } from './pages/ReviewQueuePage';
 import { HomePage } from './pages/public/HomePage';
 import { ProcessPage } from './pages/public/ProcessPage';
@@ -103,6 +104,7 @@ function AppRoutes() {
           <Route element={<AppShell />}>
             <Route element={<RequireRole />}>
               <Route path="/dashboard" element={<DashboardPage />} />
+              <Route path="/profile" element={<ProfilePage />} />
               <Route path="/ingest" element={<IngestPage />} />
               <Route path="/lookup" element={<LookupPage />} />
               <Route path="/queue" element={<ReviewQueuePage />} />

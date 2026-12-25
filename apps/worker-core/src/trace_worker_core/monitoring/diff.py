@@ -200,6 +200,15 @@ def compute_monitor_diff(
                 details={"http_status": curr.http_status},
             )
         )
+    elif not actioned and "availability" in diff:
+        alerts.append(
+            MandatedAlert(
+                severity="medium",
+                rule_code="MON_AVAILABILITY_CHANGED",
+                title=f"Availability changed on {curr.domain}",
+                details=diff["availability"],
+            )
+        )
 
     # Reappearance under a new domain sharing kit hash or VPA with an actioned site (MON-5)
     curr_ids = set(_sorted_set(curr.payment_ids))

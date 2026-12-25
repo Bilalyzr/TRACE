@@ -354,12 +354,16 @@ async def seed_synthetic_fixtures(
                 district=district,
                 ruleset_version="tn-ccw-default-v1",
                 rationale={
-                    "final_level": "low",
-                    "recommended_action": "recollect",
+                    "final_level": "unknown",
+                    "status": "insufficient_evidence",
+                    "recommended_action": "verify",
+                    "capture_failure": SYN_002["capture_failure"],
                     "input_snapshot": {
                         "domain": dom2.details,
                         "payment": {"modes": [SYN_002["payment_mode"]], "gateways": []},
                     },
+                    "payment": {"insufficient_evidence": True, "applicable_count": 0},
+                    "overall": {"insufficient_evidence": True, "applicable_count": 0},
                     "classification": {
                         "primary_category": SYN_002["fraud_category"],
                         "website_type": "investment_portal",

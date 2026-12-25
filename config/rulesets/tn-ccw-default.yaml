@@ -102,7 +102,7 @@ rules:
     group: payment
     title: "Cryptocurrency-only or hard-to-trace payment"
     applicable: "payment.info_found == true"
-    condition: "'crypto' in payment.modes"
+    condition: "payment.crypto_only == true"
     weight: 8
     explain: "Site demands cryptocurrency-only settlement ({payment.crypto_addresses})."
 

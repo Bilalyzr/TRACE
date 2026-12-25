@@ -20,6 +20,7 @@ class EdgeType(StrEnum):
     """Typed infrastructure correlation edges (PRD M15: INF-1)."""
 
     SHARED_IP = "shared_ip"
+    HISTORICAL_IP = "historical_ip"
     SHARED_NS = "shared_ns"
     SHARED_CERT_SAN = "shared_cert_san"
     SHARED_REGISTRANT_PATTERN = "shared_registrant_pattern"
@@ -57,6 +58,7 @@ class IndicatorSignalBundle(BaseModel):
     indicator_type: str = "url"
     primary_category: str = "other_cyber_fraud"
     ips: list[str] = Field(default_factory=list)
+    historical_ips: list[str] = Field(default_factory=list)
     cdn_providers: list[str] = Field(default_factory=list)
     nameservers: list[str] = Field(default_factory=list)
     cert_fingerprints_or_sans: list[str] = Field(default_factory=list)

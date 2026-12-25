@@ -85,6 +85,7 @@ def _detect_modes(
     crypto_addresses: list[str],
     payment_links: list[str],
     gateways: GatewayFingerprintResult,
+    qr_payloads: list[str] | None = None,
 ) -> tuple[str, ...]:
     corpus = f"{text}\n{html}"
     modes: list[str] = []
@@ -97,6 +98,8 @@ def _detect_modes(
         _add("upi")
     if upi_qrs:
         _add("upi_qr")
+    if qr_payloads or upi_qrs or re.search(r"\bqr[\s-]?code\b", corpus, re.IGNORECASE):
+        _add("qr")
     if bank_accounts or ifscs or _BANK_TRANSFER_RE.search(corpus):
         _add("bank_transfer")
     if re.search(r"\b(imps|neft|rtgs)\b", corpus, re.IGNORECASE):
@@ -117,6 +120,8 @@ def _detect_modes(
         _add("payment_links")
     if _INTL_RE.search(corpus):
         _add("international")
+    if not modes and re.search(r"\b(pay\s+now|checkout|payment|remit|fee|deposit)\b", corpus, re.I):
+        _add("other")
 
     return tuple(modes)
 
@@ -201,6 +206,7 @@ def analyze_payment(
         crypto_addresses=crypto_addrs,
         payment_links=pay_links,
         gateways=gw_res,
+        qr_payloads=qr_payloads,
     )
 
     primary_beneficiary = beneficiaries[0] if beneficiaries else ""
@@ -254,8 +260,28 @@ def analyze_payment(
         if not lnk.lower().startswith("upi://")
     )
     gateway_domain_mismatch = bool(
-        gw_res.checkout_domains
+        gw_res.gateways
+        and gw_res.checkout_domains
         and any(d != site_domain and d not in site_domain for d in gw_res.checkout_domains)
+    )
+    payment_page_off_domain = bool(
+        gw_res.checkout_domains
+        and any(
+            d != site_domain and d not in site_domain and not any(g in d for g in gw_res.gateways)
+            for d in gw_res.checkout_domains
+        )
+    )
+    gateway_unauthorised = bool(
+        gw_res.gateways
+        and (
+            (not gw_res.merchant_ids and gw_res.unidentified_gateway_activity)
+            or bool(gw_res.merchant_ids and (gateway_domain_mismatch or payment_page_off_domain))
+        )
+    )
+    gateway_unauthorised_status = (
+        "Yes"
+        if gateway_unauthorised
+        else ("Requires Verification" if gw_res.unidentified_gateway_activity else "No")
     )
     embedded_image_or_raw = bool(
         ocr_res.bank_accounts
@@ -308,12 +334,18 @@ def analyze_payment(
             gw_res.gateways or gw_res.checkout_urls or gw_res.merchant_ids
         ),
         "gateways": list(gw_res.gateways),
+        "gateway_domain": gw_res.checkout_domains[0] if gw_res.checkout_domains else None,
+        "gateway_domains": list(gw_res.checkout_domains),
+        "beneficiary_information": "Visible"
+        if (primary_beneficiary or vpa_list)
+        else "Not Visible",
         "gateway_identified": bool(gw_res.gateways),
         "gateway_unidentified": gw_res.unidentified_gateway_activity,
-        "gateway_unauthorised": bool(gw_res.merchant_ids and gateway_domain_mismatch),
+        "gateway_unauthorised": gateway_unauthorised,
+        "gateway_unauthorised_status": gateway_unauthorised_status,
         "gateway_domain_mismatch": gateway_domain_mismatch,
         "payment_page_found": bool(gw_res.checkout_urls),
-        "payment_page_off_domain": gateway_domain_mismatch,
+        "payment_page_off_domain": payment_page_off_domain,
         "crypto_only": crypto_only,
         "qr_unidentified_beneficiary": qr_unidentified_beneficiary,
         "method_inconsistent_with_business": method_inconsistent,
@@ -333,8 +365,8 @@ def analyze_payment(
         ("P07", gw_res.unidentified_gateway_activity),
         ("P08", ctx["gateway_unauthorised"]),
         ("P09", gateway_domain_mismatch),
-        ("P10", gateway_domain_mismatch),
-        ("P11", "crypto" in modes),
+        ("P10", payment_page_off_domain),
+        ("P11", crypto_only),
         ("P12", "gift_cards" in modes),
         ("P13", qr_unidentified_beneficiary),
         ("P14", method_inconsistent),

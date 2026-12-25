@@ -5,17 +5,7 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import {
-  Search,
-  Menu,
-  MapPin,
-  ChevronRight,
-  Clock3,
-  LogOut,
-  Keyboard,
-  HelpCircle,
-  X,
-} from 'lucide-react';
+import { Search, Menu, MapPin, ChevronRight, Clock3, HelpCircle, X } from 'lucide-react';
 import { traceApi } from '@/api/client';
 import { useAuth } from '@/auth/auth';
 import { paths, sections, usePermissions } from '@/auth/access';
@@ -39,8 +29,13 @@ export function AppShell() {
 
   const key = pathname.startsWith('/indicators/')
     ? 'queue'
-    : (Object.keys(paths).find((k) => paths[k] === pathname) ?? 'dashboard');
-  const group = sections.find((s) => s.some((k) => k === key))?.[0] ?? 'operations';
+    : pathname === '/profile'
+      ? 'profile'
+      : (Object.keys(paths).find((k) => paths[k] === pathname) ?? 'dashboard');
+  const group =
+    key === 'profile'
+      ? 'account'
+      : (sections.find((s) => s.some((k) => k === key))?.[0] ?? 'operations');
 
   const { data: records = [] } = useQuery({
     queryKey: ['indicators', 'risk'],
@@ -112,7 +107,10 @@ export function AppShell() {
           counts={counts}
           unitLabel={unitLabel}
           onNavigate={close}
-          onOpenAccount={() => setPopup('account')}
+          onOpenAccount={() => {
+            close();
+            navigate('/profile');
+          }}
         />
       </div>
 
@@ -184,7 +182,8 @@ export function AppShell() {
             type="button"
             className="user-pill-btn"
             aria-label={user?.displayName}
-            onClick={() => setPopup('account')}
+            title={t('profile.title')}
+            onClick={() => navigate('/profile')}
           >
             <span className="pill wide">{user?.roles[0].replace('_', ' ')}</span>
             <span className="avatar">{user?.displayName.slice(0, 2).toUpperCase()}</span>
@@ -218,7 +217,10 @@ export function AppShell() {
             counts={counts}
             unitLabel={unitLabel}
             onNavigate={close}
-            onOpenAccount={() => setPopup('account')}
+            onOpenAccount={() => {
+              close();
+              navigate('/profile');
+            }}
           />
         </Modal>
       )}
@@ -279,27 +281,6 @@ export function AppShell() {
               {t('nav.lookup')}
             </Button>
           )}
-        </Modal>
-      )}
-
-      {popup === 'account' && (
-        <Modal title={user?.displayName ?? ''} close={close}>
-          <div className="rounded-md border border-[var(--line)] bg-[var(--stone)] p-3 text-xs">
-            <div className="font-semibold text-[var(--ink)]">{user?.roles.join(', ')}</div>
-            <div className="font-forensic mt-1 text-[11px] text-[var(--slate)]">
-              {user?.unit} / {user?.district} · {t('desk.session')}: {clock}
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => setPopup('help')}>
-              <Keyboard size={15} />
-              {t('desk.help')} (?)
-            </Button>
-            <Button variant="danger" onClick={logout}>
-              <LogOut size={15} />
-              {t('app.signOut')}
-            </Button>
-          </div>
         </Modal>
       )}
 

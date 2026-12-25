@@ -9,8 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class RiskLevel(StrEnum):
-    """Four standardized risk levels (PRD Appendix A.3)."""
+    """Standardized risk levels (PRD Appendix A.3) plus explicit unknown."""
 
+    UNKNOWN = "unknown"
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
@@ -36,6 +37,7 @@ class RuleGroup(StrEnum):
 
 
 LEVEL_RANK: dict[RiskLevel, int] = {
+    RiskLevel.UNKNOWN: -1,
     RiskLevel.LOW: 0,
     RiskLevel.MEDIUM: 1,
     RiskLevel.HIGH: 2,
@@ -116,6 +118,7 @@ class ScoreBreakdown(BaseModel):
     applicable_weight_sum: int = Field(ge=0)
     percentage: float = Field(ge=0.0, le=100.0)
     level: RiskLevel
+    insufficient_evidence: bool = False
     flags: list[EvaluatedFlag] = Field(default_factory=list)
 
 

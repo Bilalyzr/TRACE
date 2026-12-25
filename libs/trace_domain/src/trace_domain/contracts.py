@@ -45,7 +45,10 @@ class CollectResult(BaseModel):
     success: bool
     http_status: int | None = None
     failure_code: FailureCode | None = None
+    failure_detail: str | None = None
     final_url: str | None = None
+    title: str | None = None
+    redirect_chain: list[dict[str, Any]] = Field(default_factory=list)
     manifest_uri: str | None = Field(default=None, max_length=1024)
     manifest_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     artefacts: list[dict[str, Any]] = Field(default_factory=list)

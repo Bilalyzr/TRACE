@@ -42,3 +42,7 @@ categories:
     label: "Mule Account / Payment Gateway Infrastructure"
   - id: other_cyber_fraud
     label: "Other Cyber Fraud"
+  - id: suspicious_undetermined
+    label: "Suspicious / Undetermined"
+  - id: benign_legitimate
+    label: "Legitimate / Benign"

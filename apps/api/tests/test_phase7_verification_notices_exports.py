@@ -1179,3 +1179,125 @@ async def test_no02_blocked_notice_states_return_non_200() -> None:
                 row = await cleanup.get(Indicator, iid)
                 if row is not None:
                     await cleanup.delete(row)
+
+
+@pytest.mark.asyncio
+async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> None:
+    """OUT-01 / RV-01: Section C record exposes 24 fields, unknown when unassessed, & CSV cols."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(key.public_key())
+    sup_tok = _token(key, user_id="usr-sup-out01", role="supervisor", unit="cyber-chennai")
+
+    sessions = get_app_sessionmaker()
+    ids: dict[str, Any] = {}
+    empty_iid = uuid4()
+    try:
+        async with sessions.begin() as sess:
+            ids = await seed_synthetic_fixtures(sess, unit="cyber-chennai", district="chennai")
+            sess.add(
+                Indicator(
+                    id=empty_iid,
+                    indicator_type="url",
+                    canonical_value=f"https://unassessed-{empty_iid.hex[:6]}.example.in/",
+                    unit="cyber-chennai",
+                    district="chennai",
+                )
+            )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            r1 = await client.get(
+                f"/v1/indicators/{ids['syn001_indicator_id']}",
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert r1.status_code == 200
+            rec1 = r1.json()
+            for field in (
+                "complaint_ids",
+                "url",
+                "final_url",
+                "domain",
+                "website_type_ai",
+                "fraud_type_ai",
+                "website_type_verified",
+                "registry_status",
+                "blacklist_status",
+                "blacklist_source",
+                "domain_age_days",
+                "registrar",
+                "hosting_ips",
+                "hosting_provider",
+                "payment_modes",
+                "payment_gateway",
+                "beneficiary_information",
+                "anonymous_transfer",
+                "illegal_unauthorised_gateway",
+                "suspicious_payment_indicator",
+                "payment_red_flags",
+                "website_red_flags",
+                "payment_risk_percentage",
+                "red_flag_percentage",
+                "applicable_criteria_count",
+                "weighted_risk_score",
+                "risk_level",
+                "ai_confidence",
+                "evidence_available",
+                "human_verification_status",
+                "reviewer_remarks",
+                "action_recommended",
+            ):
+                assert field in rec1
+
+            # SYN-002 has insufficient evidence / failure capture
+            r2 = await client.get(
+                f"/v1/indicators/{ids['syn002_indicator_id']}",
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert r2.status_code == 200
+            rec2 = r2.json()
+            assert rec2["risk_level"] == "unknown"
+            assert rec2["red_flag_percentage"] is None
+            assert rec2["failure_code"] == "page_unavailable"
+
+            # Unassessed indicator has null score and unknown risk_level
+            r3 = await client.get(
+                f"/v1/indicators/{empty_iid}",
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert r3.status_code == 200
+            rec3 = r3.json()
+            assert rec3["risk_level"] == "unknown"
+            assert rec3["red_flag_percentage"] is None
+            assert rec3["payment_risk_percentage"] is None
+
+            # Export CSV includes Section C columns and strips victim PII
+            exp = await client.get(
+                "/v1/exports?format=csv",
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert exp.status_code == 200
+            header_line = exp.text.splitlines()[0]
+            for col in (
+                "fraud_type_ai",
+                "payment_gateway",
+                "applicable_criteria_count",
+                "reviewer_remarks",
+            ):
+                assert col in header_line
+    finally:
+        app.dependency_overrides.clear()
+        async with sessions.begin() as cleanup:
+            empty_row = await cleanup.get(Indicator, empty_iid)
+            if empty_row is not None:
+                await cleanup.delete(empty_row)
+            if ids:
+                for k in ("syn001_indicator_id", "syn002_indicator_id", "shared_reported_id"):
+                    row = await cleanup.get(Indicator, ids[k])
+                    if row is not None:
+                        await cleanup.delete(row)
+                await cleanup.execute(
+                    text("DELETE FROM complaint WHERE batch_id = :bid"), {"bid": ids["batch_id"]}
+                )
+                batch = await cleanup.get(IngestBatch, ids["batch_id"])
+                if batch is not None:
+                    await cleanup.delete(batch)

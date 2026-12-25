@@ -254,6 +254,8 @@ services:
       TRACE_OPA_AGENT_TOOLS_URL: http://opa:8181/v1/data/trace/agents/allow_tool
       TRACE_VALKEY_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
       TRACE_EVIDENCE_DIR: /var/lib/trace/evidence
+      TRACE_LLM_BASE_URL: http://llama-server:8081
+      TRACE_TEI_URL: http://tei:80
     volumes:
       - evidence-data:/var/lib/trace/evidence
     depends_on:

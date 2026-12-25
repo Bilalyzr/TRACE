@@ -74,11 +74,15 @@ export function DashboardPage() {
 
   const k = kpi.data;
   const batch = demo ? localBatch : k?.recent_batches?.[0];
-  const pct = (v: number | null | undefined) => (v == null ? '—' : `${Math.round(v * 100)}%`);
+  const asPct = (v: number | null | undefined) => (v == null ? '' : String(Math.round(v * 100)));
 
-  const inbox = (alerts.data ?? []).filter(
-    (a) => !a.acknowledged || a.severity === 'critical' || a.severity === 'high',
-  );
+  // "Open" == unacknowledged, matching the Monitoring page's Open filter so the
+  // dashboard count and Monitoring reconcile against the same source. High/critical
+  // acknowledged alerts remain visible on the Monitoring page (not "open").
+  const severityRank: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+  const inbox = (alerts.data ?? [])
+    .filter((a) => !a.acknowledged)
+    .sort((a, b) => (severityRank[a.severity] ?? 9) - (severityRank[b.severity] ?? 9));
 
   // Pilot Goal Metrics (G1-G6)
   const slaRatio = k?.g3_sla_ratio ?? (demo ? 0.92 : null);
@@ -103,7 +107,9 @@ export function DashboardPage() {
           id: 'g1',
           label: t('dashboard.g1Saved'),
           target: '30d',
-          value: g1Minutes != null ? `${g1Minutes}m` : t('desk.unavailable'),
+          available: g1Minutes != null,
+          value: g1Minutes != null ? String(g1Minutes) : '',
+          unit: t('dashboard.kpiUnitMin'),
           sub: `${k.total_indicators} ${t('dashboard.totalIndicators').toLowerCase()}`,
           progress: g1Minutes != null ? Math.min(100, Math.round((g1Minutes / 500) * 100)) : 0,
           fill: 'var(--brand-primary)',
@@ -114,7 +120,9 @@ export function DashboardPage() {
           id: 'g2',
           label: t('dashboard.g2Repeat'),
           target: '≥35%',
-          value: pct(g2Ratio),
+          available: g2Ratio != null,
+          value: asPct(g2Ratio),
+          unit: '%',
           sub: `${k.g2_repeat_indicator_count} repeats`,
           progress: g2Ratio != null ? Math.round(g2Ratio * 100) : 0,
           fill: 'var(--brand-primary)',
@@ -124,7 +132,9 @@ export function DashboardPage() {
           id: 'g3',
           label: t('dashboard.g3Sla'),
           target: '≤4h SLA',
-          value: pct(slaRatio),
+          available: slaRatio != null,
+          value: asPct(slaRatio),
+          unit: '%',
           sub:
             k.g3_sla_eligible != null
               ? `${k.g3_sla_met ?? 0}/${k.g3_sla_eligible}`
@@ -138,7 +148,9 @@ export function DashboardPage() {
           id: 'g4',
           label: t('dashboard.g4Evidence'),
           target: '100%',
-          value: pct(evRate),
+          available: evRate != null,
+          value: asPct(evRate),
+          unit: '%',
           sub: 'SHA-256 WORM',
           progress: evRate != null ? Math.round(evRate * 100) : 0,
           fill:
@@ -151,7 +163,9 @@ export function DashboardPage() {
           id: 'g5',
           label: t('dashboard.g5Whitelist'),
           target: '0 leaks',
+          available: true,
           value: String(g5Count),
+          unit: '',
           sub: 'override locked',
           progress: g5Count > 0 ? 100 : 0,
           fill: g5Count > 0 ? 'var(--guardrail-whitelist-ink)' : 'var(--brand-primary)',
@@ -161,7 +175,9 @@ export function DashboardPage() {
           id: 'g6',
           label: t('dashboard.g6Cluster'),
           target: '≥2.0',
-          value: g6Avg != null ? g6Avg.toFixed(1) : '—',
+          available: g6Avg != null,
+          value: g6Avg != null ? g6Avg.toFixed(1) : '',
+          unit: '',
           sub: `${activeClusters} ${t('dashboard.activeClusters')}`,
           progress: g6Avg != null ? Math.min(100, Math.round((g6Avg / 5) * 100)) : 0,
           fill: 'var(--brand-primary)',
@@ -175,11 +191,17 @@ export function DashboardPage() {
   const extractedCount = Math.min(ingestedCount, batch?.valid_rows ?? allIndicators.length);
   const capturedCount = Math.min(
     extractedCount,
-    allIndicators.filter((ind) => detailById.get(ind.id)?.evidence_available ?? true).length,
+    allIndicators.filter((ind) => {
+      const det = detailById.get(ind.id);
+      return det ? det.evidence_available : false;
+    }).length,
   );
-  const scoredCount = Math.min(capturedCount, allIndicators.length);
+  const scoredCount = Math.min(
+    allIndicators.length,
+    allIndicators.filter((ind) => ind.risk_score != null).length,
+  );
   const verifiedCount = Math.min(
-    scoredCount,
+    allIndicators.length,
     allIndicators.filter((i) => i.verification_status === 'confirmed').length,
   );
   const noticedCount = Math.min(verifiedCount, k?.final_notices_issued ?? 0);
@@ -202,7 +224,8 @@ export function DashboardPage() {
   const categoryCounts = new Map<string, number>();
   allIndicators.forEach((ind) => {
     const det = detailById.get(ind.id);
-    const cat = det?.website_type_verified || det?.website_type_ai || ind.indicator_type;
+    const cat =
+      det?.website_type_verified || det?.fraud_type_ai || det?.website_type_ai || ind.indicator_type;
     categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + Math.max(1, ind.complaint_count));
   });
   const topCategories = Array.from(categoryCounts.entries())
@@ -264,35 +287,65 @@ export function DashboardPage() {
         <>
           <State error={kpi.error} loading={kpi.isLoading} />
 
-          {/* Row 1 — Precision KPI Ledger Strip (6 cards) */}
-          <section aria-label={t('dashboard.investigationMetrics')} className="metrics">
-            {ledgerCards.map((card) => (
-              <div key={card.id} className={`kpi-card ${card.attention}`}>
-                <div className="flex min-h-[28px] items-start justify-between gap-2">
-                  <span className="micro-label line-clamp-2 leading-[1.3]">{card.label}</span>
-                  <span className="font-forensic shrink-0 rounded bg-[var(--stone)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted)]">
-                    {card.target}
-                  </span>
-                </div>
-                <strong data-testid={card.testId} className="kpi-card-value">
-                  {card.value}
-                </strong>
-                <div className="space-y-1.5">
-                  <div className="kpi-hairline-track" aria-hidden>
-                    <div
-                      className="kpi-hairline-fill"
-                      style={{
-                        width: `${Math.min(100, Math.max(4, card.progress))}%`,
-                        background: card.fill,
-                      }}
-                    />
+          {/* Row 1 — Precision KPI Ledger Strip (container-responsive 2–6 cols) */}
+          <section aria-label={t('dashboard.investigationMetrics')} className="space-y-2.5">
+            <div className="metrics-head">
+              <span className="micro-label text-[var(--ink)]">{t('dashboard.kpiStripTitle')}</span>
+              {!!kpi.dataUpdatedAt && (
+                <span className="kpi-updated">
+                  <span className="size-1.5 rounded-full bg-[var(--low)]" aria-hidden />
+                  {t('dashboard.asOf', {
+                    time: new Date(kpi.dataUpdatedAt).toLocaleTimeString(
+                      i18n.language === 'ta' ? 'ta-IN' : 'en-IN',
+                      { hour: '2-digit', minute: '2-digit' },
+                    ),
+                  })}
+                </span>
+              )}
+            </div>
+            <div className="metrics">
+              {ledgerCards.map((card) => (
+                <div key={card.id} className={`kpi-card ${card.attention}`}>
+                  <div className="flex min-h-[28px] items-start justify-between gap-2">
+                    <span className="micro-label line-clamp-2 leading-[1.3]">{card.label}</span>
+                    <span className="font-forensic shrink-0 rounded bg-[var(--stone)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted)]">
+                      {card.target}
+                    </span>
                   </div>
-                  <div className="font-forensic truncate text-[10.5px] text-[var(--muted)]">
-                    {card.sub}
+                  {card.available ? (
+                    <div className="kpi-value-row">
+                      <strong data-testid={card.testId} className="kpi-card-value">
+                        {card.value}
+                      </strong>
+                      {card.unit && <span className="kpi-unit">{card.unit}</span>}
+                    </div>
+                  ) : (
+                    <div>
+                      <div data-testid={card.testId} className="kpi-na">
+                        {t('common.na')}
+                      </div>
+                      <div className="kpi-reason">{t('dashboard.naReason')}</div>
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <div className="kpi-hairline-track" aria-hidden>
+                      <div
+                        className="kpi-hairline-fill"
+                        style={{
+                          width: card.available
+                            ? `${Math.min(100, Math.max(4, card.progress))}%`
+                            : '0%',
+                          background: card.fill,
+                        }}
+                      />
+                    </div>
+                    <div className="font-forensic truncate text-[10.5px] text-[var(--muted)]">
+                      {card.sub}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </section>
 
           {/* Row 2 — Operational Split (8 cols Priority Review / 4 cols Open Alerts + Verification Summary) */}
@@ -324,9 +377,10 @@ export function DashboardPage() {
                     <tbody>
                       {topPriority.map((r) => {
                         const detail = detailById.get(r.id);
-                        const payPct = detail?.payment_risk_percentage ?? r.risk_score;
+                        const payPct = detail ? detail.payment_risk_percentage : r.risk_score;
                         const cat =
                           detail?.website_type_verified ||
+                          detail?.fraud_type_ai ||
                           detail?.website_type_ai ||
                           r.indicator_type;
                         const defanged = defang(r.canonical_value);
@@ -358,16 +412,17 @@ export function DashboardPage() {
                             <td>
                               <div className="flex items-center gap-2 whitespace-nowrap">
                                 <span className="font-forensic text-xs font-medium">
-                                  {payPct}%
+                                  {payPct != null ? `${payPct}%` : '—'}
                                 </span>
                                 <span className="risk-meter" aria-hidden>
-                                  <span style={{ width: `${Math.min(100, payPct)}%` }} />
+                                  <span style={{ width: `${Math.min(100, payPct ?? 0)}%` }} />
                                 </span>
                               </div>
                             </td>
                             <td>
                               <span className={'pill font-forensic ' + r.risk_level}>
-                                {r.risk_score}% · {t('desk.' + r.risk_level)}
+                                {r.risk_score != null ? `${r.risk_score}%` : '—'} ·{' '}
+                                {t('desk.' + r.risk_level)}
                               </span>
                             </td>
                             <td className="font-forensic text-right font-medium">
@@ -398,6 +453,7 @@ export function DashboardPage() {
                   <div className="row">
                     <Bell size={14} className="text-[var(--navy)]" />
                     <h2>{t('desk.inbox')}</h2>
+                    <span className="font-forensic pill">{inbox.length}</span>
                   </div>
                   <Link className="textlink" to="/monitoring">
                     {t('desk.all')} <ArrowRight size={13} />

@@ -142,19 +142,33 @@ class DurableBridge:
         if str(getattr(result, target)) != job.request[target]:
             return await self.reject(session, msg, "wrong_target")
         error = None
-        if not result.success or result.failure_code:
+        store_result = True
+        if isinstance(result, CollectResult) and result.failure_code is not None:
+            # Expected target failure (F01..F99): persist CollectResult for Capture.
+            if result.manifest_uri and result.manifest_sha256:
+                try:
+                    await asyncio.to_thread(
+                        verify_capture, self.store, result, envelope.public_key_hex
+                    )
+                except (ValueError, OSError):
+                    error = "invalid_manifest"
+                    store_result = False
+                    await self.reject(session, msg, error)
+        elif not result.success or result.failure_code:
             error = str(result.failure_code or "enclave_failed")
+            store_result = False
         elif isinstance(result, CollectResult):
             try:
                 await asyncio.to_thread(verify_capture, self.store, result, envelope.public_key_hex)
             except (ValueError, OSError):
                 error = "invalid_manifest"
+                store_result = False
                 await self.reject(session, msg, error)
         await session.execute(
             text("""UPDATE enclave_job SET result=CAST(:data AS jsonb),
           error_code=:error,signer=:signer,received_at=now() WHERE job_id=:id"""),
             dict(
-                data=result.model_dump_json() if not error else None,
+                data=result.model_dump_json() if store_result else None,
                 signer=envelope.public_key_hex,
                 error=error,
                 id=result.job_id,
@@ -169,7 +183,11 @@ class DurableBridge:
         job = await self.request(inp, "collect")
         result = CollectResult.model_validate(job.result)
         return CaptureOutcome(
-            True, result.final_url or url, result.http_status, page_flags=result.page_flags
+            bool(result.success and result.failure_code is None),
+            result.final_url or url,
+            result.http_status,
+            failure_code=str(result.failure_code) if result.failure_code else None,
+            page_flags=result.page_flags,
         )
 
     async def enrich(self, indicator_id: str, domain: str) -> EnrichmentOutcome:

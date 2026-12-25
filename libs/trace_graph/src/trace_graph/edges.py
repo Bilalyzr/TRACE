@@ -293,6 +293,35 @@ def extract_infrastructure_edges(
                     )
                 )
 
+            # 2.5 Historical IP relationship (B(m): weak unless corroborated)
+            shared_hist_ips = sorted(
+                (set(a.historical_ips) & set(b.historical_ips))
+                | (set(a.historical_ips) & set(b.ips))
+                | (set(a.ips) & set(b.historical_ips))
+            )
+            non_cdn_hist_ips = [
+                ip
+                for ip in shared_hist_ips
+                if not is_cdn_or_shared_ip(
+                    ip,
+                    a,
+                    b,
+                    ip_degree=ip_counts.get(ip, 1),
+                    high_degree_ip_threshold=high_degree_ip_threshold,
+                )
+            ]
+            if non_cdn_hist_ips:
+                pair_non_ip_edges.append(
+                    _make_edge(
+                        a,
+                        b,
+                        EdgeType.HISTORICAL_IP,
+                        EdgeStrength.WEAK,
+                        0.65,
+                        {"historical_ips": non_cdn_hist_ips},
+                    )
+                )
+
             all_edges.extend(pair_non_ip_edges)
 
             # 3. Shared IP edge with INF-4 CDN/shared-hosting noise suppression

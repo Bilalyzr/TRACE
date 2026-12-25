@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { FRD_FRAUD_CATEGORIES, getRiskBadgeClass, getRiskLevel } from '@/api/types';
+import {
+  ALL_CLASSIFICATION_CATEGORIES,
+  FRD_FRAUD_CATEGORIES,
+  getRiskBadgeClass,
+  getRiskLevel,
+} from '@/api/types';
 import { maskPii, shortHash } from '@/lib/utils';
 
 describe('Scoring & display helpers', () => {
@@ -14,12 +19,15 @@ describe('Scoring & display helpers', () => {
     expect(getRiskLevel(100)).toBe('critical');
   });
 
-  it('returns distinct badge styles and includes all 21 FRD fraud categories', () => {
+  it('returns distinct badge styles and includes all 21 FRD fraud categories plus dispositions', () => {
     expect(getRiskBadgeClass('critical')).toContain('red');
     expect(getRiskBadgeClass('high')).toContain('orange');
     expect(getRiskBadgeClass('medium')).toContain('amber');
     expect(getRiskBadgeClass('low')).toContain('emerald');
+    expect(getRiskBadgeClass('unknown')).toContain('muted');
     expect(FRD_FRAUD_CATEGORIES).toHaveLength(21);
+    expect(ALL_CLASSIFICATION_CATEGORIES).toContain('benign_legitimate');
+    expect(ALL_CLASSIFICATION_CATEGORIES).toContain('suspicious_undetermined');
   });
 
   it('masks victim PII and truncates SHA-256 hashes cleanly', () => {

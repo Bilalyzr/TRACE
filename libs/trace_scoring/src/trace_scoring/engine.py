@@ -96,18 +96,16 @@ def _build_breakdown(flags: list[EvaluatedFlag], levels: dict[RiskLevel, float])
     triggered_flags = [f for f in applicable_flags if f.triggered]
     weighted_score = sum(f.weight for f in triggered_flags)
     applicable_weight_sum = sum(f.weight for f in applicable_flags)
-    pct = (
-        round((weighted_score / applicable_weight_sum) * 100.0, 2)
-        if applicable_weight_sum > 0
-        else 0.0
-    )
+    insufficient = applicable_weight_sum == 0
+    pct = round((weighted_score / applicable_weight_sum) * 100.0, 2) if not insufficient else 0.0
     return ScoreBreakdown(
         triggered_count=len(triggered_flags),
         applicable_count=len(applicable_flags),
         weighted_score=weighted_score,
         applicable_weight_sum=applicable_weight_sum,
         percentage=pct,
-        level=_percentage_to_level(pct, levels),
+        level=RiskLevel.UNKNOWN if insufficient else _percentage_to_level(pct, levels),
+        insufficient_evidence=insufficient,
         flags=flags,
     )
 
@@ -183,7 +181,7 @@ class RiskScoringEngine:
         overall_bd = _build_breakdown(all_flags, self.ruleset.levels)
 
         final_level = overall_bd.level
-        status = "scored"
+        status = "insufficient_evidence" if overall_bd.insufficient_evidence else "scored"
         notice_blocked = False
         overrides_applied: list[str] = []
 
@@ -204,7 +202,7 @@ class RiskScoringEngine:
             if ovr.block_notice:
                 notice_blocked = True
 
-        if notice_blocked:
+        if notice_blocked or (overall_bd.insufficient_evidence and not overrides_applied):
             action = ActionRecommendation.VERIFY
         elif final_level in (RiskLevel.HIGH, RiskLevel.CRITICAL):
             action = ActionRecommendation.NOTICE

@@ -107,12 +107,13 @@ class CoreWorkflowActivities:
         classification_llm: LLMClientProtocol | None = None,
         triage_llm: LLMClientProtocol | None = None,
         state: InMemoryGraphState | None = None,
+        scoring_engine: RiskScoringEngine | None = None,
     ) -> None:
         self.enclave_bridge = enclave_bridge
         self.classification_llm = classification_llm
         self.triage_llm = triage_llm
         self.state = state or InMemoryGraphState()
-        self.scoring_engine = RiskScoringEngine()
+        self.scoring_engine = scoring_engine or RiskScoringEngine()
 
     @activity.defn
     async def resolve_registry(self, inp: IndicatorWorkflowInput) -> RegistryResolution:
@@ -196,8 +197,41 @@ class CoreWorkflowActivities:
     async def navigate_agent(
         self, inp: IndicatorWorkflowInput, cap: CaptureOutcome
     ) -> CaptureOutcome:
-        # Enclave navigation hook when landing page lacks payment/registration forms
-        return cap
+        """Bounded same-site navigation toward payment/registration/contact pages (NAV-1..5)."""
+        import re as _re
+        from urllib.parse import urljoin
+
+        base_url = cap.final_url or inp.url_or_value
+        base_host = (urlsplit(base_url).hostname or "").lower()
+        hrefs = _re.findall(r'href=["\']([^"\'#]+)["\']', cap.dom_html or "", flags=_re.I)
+        priority_words = ("pay", "deposit", "checkout", "register", "apply", "contact", "login")
+        targets: list[str] = []
+        for raw in hrefs:
+            abs_url = urljoin(base_url, raw)
+            parsed = urlsplit(abs_url)
+            if (
+                parsed.scheme not in ("http", "https")
+                or (parsed.hostname or "").lower() != base_host
+            ):
+                continue
+            if any(w in parsed.path.lower() for w in priority_words) and abs_url not in targets:
+                targets.append(abs_url)
+        if not targets:
+            return cap
+        merged_refs = list(dict.fromkeys([*cap.page_references, *targets[:3]]))
+        if self.enclave_bridge is None:
+            cap.page_references = merged_refs
+            return cap
+        sub = await self.enclave_bridge.collect(inp.indicator_id, targets[0], inp.egress_profile)
+        if not sub.success:
+            cap.page_references = merged_refs
+            return cap
+        sub.images_b64 = [*cap.images_b64, *sub.images_b64]
+        sub.evidence_ids = list(dict.fromkeys([*cap.evidence_ids, *sub.evidence_ids]))
+        sub.redirect_targets = list(dict.fromkeys([*cap.redirect_targets, *sub.redirect_targets]))
+        sub.page_references = merged_refs
+        self.state.captures[inp.indicator_id] = sub
+        return sub
 
     @activity.defn
     async def analyze_payment_activity(
@@ -235,6 +269,10 @@ class CoreWorkflowActivities:
     async def analyze_content_kit_activity(
         self, inp: IndicatorWorkflowInput, cap: CaptureOutcome
     ) -> ContentKitOutcome:
+        if not cap.success and not cap.dom_html.strip() and not cap.visible_text.strip():
+            out = ContentKitOutcome(scoring_context={"analyzed": False})
+            self.state.contents[inp.indicator_id] = out
+            return out
         fav = base64.b64decode(cap.favicon_b64) if cap.favicon_b64 else None
         shot = base64.b64decode(cap.images_b64[0]) if cap.images_b64 else None
         js_blobs = [base64.b64decode(b) for b in cap.js_blobs_b64 if b]
@@ -423,6 +461,16 @@ class CoreWorkflowActivities:
             except ValueError:
                 domain_age_days = None
 
+        has_signal_evidence = bool(
+            cnt.scoring_context.get("analyzed")
+            or pay.scoring_context.get("info_found")
+            or enr.dns_checked
+            or enr.rdap_checked
+            or enr.tls_checked
+            or enr.ips
+            or reg.prior_observations > 0
+            or ti.matched
+        )
         snapshot = {
             "indicator": {"is_whitelisted": reg.is_whitelisted},
             "payment": pay.scoring_context,
@@ -438,14 +486,14 @@ class CoreWorkflowActivities:
                 "is_lookalike": enr.is_lookalike,
                 "matched_brand": enr.matched_brand,
                 "brand_category": enr.brand_category,
-                "ti_checked": ti.checked,
+                "ti_checked": ti.checked and has_signal_evidence,
                 "ti_matched": ti.matched,
                 "tls_checked": enr.tls_checked,
                 "tls_suspicious": enr.tls_suspicious,
             },
             "content": cnt.scoring_context,
             "intelligence": {
-                "checked": True,
+                "checked": has_signal_evidence,
                 "prior_ncrp_complaints": reg.prior_observations,
                 "similar_fraud_sites": len(cnt.similar_sites),
             },

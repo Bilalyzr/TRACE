@@ -5,13 +5,119 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import cytoscape from 'cytoscape';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ShieldCheck, X } from 'lucide-react';
+import {
+  AtSign,
+  Bitcoin,
+  Check,
+  CreditCard,
+  Globe,
+  Landmark,
+  type LucideIcon,
+  Mail,
+  Network,
+  Phone,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  User,
+  X,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { traceApi } from '@/api/client';
 import type { WeakEdgeHypothesis } from '@/api/types';
 import { usePermissions } from '@/auth/access';
 import { useAuth } from '@/auth/auth';
+import { Combobox } from '@/components/Shared';
 import { Badge, Button, Card, Textarea } from '@/components/ui';
+
+// ---- Node type → logo + colour ---------------------------------------------
+// Inline (offline-safe) stroke-SVG glyphs baked into each Cytoscape node so a
+// node visually reads as the kind of value it holds.
+const ICON_PATHS: Record<string, string> = {
+  url: '<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3c2.6 2.5 2.6 15.5 0 18M12 3c-2.6 2.5-2.6 15.5 0 18"/>',
+  domain:
+    '<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3c2.6 2.5 2.6 15.5 0 18M12 3c-2.6 2.5-2.6 15.5 0 18"/>',
+  ip: '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><line x1="7" y1="7.5" x2="7.02" y2="7.5"/><line x1="7" y1="16.5" x2="7.02" y2="16.5"/>',
+  email: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+  phone:
+    '<path d="M5 3h4l2 5-2.5 1.5a12 12 0 0 0 5 5L16 11l5 2v4a2 2 0 0 1-2 2A17 17 0 0 1 3 5a2 2 0 0 1 2-2z"/>',
+  upi_vpa: '<circle cx="12" cy="12" r="4"/><path d="M16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.4 7.05"/>',
+  payment_link: '<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/>',
+  bank_account:
+    '<line x1="3" y1="21" x2="21" y2="21"/><line x1="4" y1="10" x2="20" y2="10"/><polyline points="12,3 20,7 4,7 12,3"/><line x1="6" y1="10" x2="6" y2="18"/><line x1="10" y1="10" x2="10" y2="18"/><line x1="14" y1="10" x2="14" y2="18"/><line x1="18" y1="10" x2="18" y2="18"/>',
+  crypto:
+    '<circle cx="12" cy="12" r="9"/><path d="M9.5 7.5h4a2.25 2.25 0 0 1 0 4.5h-4zM9.5 12h4.25a2.25 2.25 0 0 1 0 4.5H9.5zM9.5 7.5v9M11 6v1.5M11 16.5v1.5M13 6v1.5M13 16.5v1.5"/>',
+  social: '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/>',
+  default: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>',
+};
+
+const TYPE_COLOR: Record<string, string> = {
+  url: '#0F223D',
+  domain: '#0891B2',
+  ip: '#2563EB',
+  email: '#0D9488',
+  phone: '#0D9488',
+  upi_vpa: '#B45309',
+  payment_link: '#6B21A8',
+  bank_account: '#475569',
+  crypto: '#D97706',
+  social: '#DB2777',
+  default: '#0F223D',
+};
+
+const TYPE_ICON: Record<string, LucideIcon> = {
+  url: Globe,
+  domain: Globe,
+  ip: Server,
+  email: Mail,
+  phone: Phone,
+  upi_vpa: AtSign,
+  payment_link: CreditCard,
+  bank_account: Landmark,
+  crypto: Bitcoin,
+  social: User,
+  default: Network,
+};
+
+function iconKey(type = ''): string {
+  const s = type.toLowerCase();
+  if (s.includes('upi') || s.includes('vpa')) return 'upi_vpa';
+  if (s.includes('payment') || s.includes('card')) return 'payment_link';
+  if (s.includes('domain')) return 'domain';
+  if (s.includes('url') || s.includes('link')) return 'url';
+  if (s.includes('ip')) return 'ip';
+  if (s.includes('mail')) return 'email';
+  if (s.includes('phone') || s.includes('msisdn') || s.includes('mobile')) return 'phone';
+  if (s.includes('crypto') || s.includes('wallet') || s.includes('btc') || s.includes('eth'))
+    return 'crypto';
+  if (s.includes('bank') || s.includes('account') || s.includes('ifsc')) return 'bank_account';
+  if (
+    s.includes('social') ||
+    s.includes('handle') ||
+    s.includes('telegram') ||
+    s.includes('insta') ||
+    s.includes('whatsapp')
+  )
+    return 'social';
+  return 'default';
+}
+
+function nodeColor(type: string, risk: string): string {
+  if (risk === 'critical') return '#BE123C';
+  return TYPE_COLOR[iconKey(type)] ?? TYPE_COLOR.default;
+}
+
+function nodeIcon(type: string, color: string): string {
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color}" ` +
+    `stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[iconKey(type)] ?? ICON_PATHS.default}</svg>`;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+function NodeGlyph({ type, risk, size = 13 }: { type: string; risk: string; size?: number }) {
+  const Ic = TYPE_ICON[iconKey(type)] ?? Network;
+  return <Ic size={size} className="shrink-0" style={{ color: nodeColor(type, risk) }} aria-hidden />;
+}
 
 export function GraphExplorerPage() {
   const { t } = useTranslation();
@@ -30,6 +136,7 @@ export function GraphExplorerPage() {
   const [depth, setDepth] = useState(2);
   const [layout, setLayout] = useState('cose');
   const [strength, setStrength] = useState('');
+  const [showLabels, setShowLabels] = useState(true);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [selectedNode, setSelectedNode] = useState<Record<string, string> | null>(null);
   const cache = useQueryClient();
@@ -63,11 +170,14 @@ export function GraphExplorerPage() {
             labelFull.length > 20
               ? labelFull.slice(0, 11) + '…' + labelFull.slice(-6)
               : labelFull;
+          const color = nodeColor(n.indicator_type ?? '', n.risk_level ?? '');
           return {
             data: {
               ...n,
               label: labelFull,
               dispLabel,
+              icon: nodeIcon(n.indicator_type ?? '', color),
+              borderColor: color,
               ...(n.cluster_id ? { parent: 'cluster-' + n.cluster_id } : {}),
             },
           };
@@ -92,42 +202,54 @@ export function GraphExplorerPage() {
         {
           selector: 'node',
           style: {
-            label: 'data(dispLabel)',
+            label: showLabels ? 'data(dispLabel)' : '',
             color: '#0F172A',
             'font-size': 10,
+            'font-weight': 500,
             'font-family': 'IBM Plex Mono, monospace',
             'text-valign': 'bottom',
-            'text-margin-y': 6,
+            'text-margin-y': 7,
             'text-wrap': 'ellipsis',
-            'text-max-width': '130px',
+            'text-max-width': '120px',
             'text-background-color': '#FFFFFF',
-            'text-background-opacity': 0.72,
+            'text-background-opacity': 0.85,
             'text-background-padding': '2px',
+            // White chip carrying the type logo, ringed in the type colour.
             'background-color': '#FFFFFF',
+            'background-image': 'data(icon)',
+            'background-fit': 'none',
+            'background-width': '56%',
+            'background-height': '56%',
+            'background-clip': 'node',
             shape: 'round-rectangle',
-            width: 30,
-            height: 30,
-            'border-width': 2,
-            'border-color': '#0F223D',
+            width: 46,
+            height: 46,
+            'border-width': 2.5,
+            'border-color': 'data(borderColor)',
           },
         },
         {
-          selector: 'node[indicator_type = "upi_vpa"]',
-          style: { 'border-color': '#B45309' },
-        },
-        {
-          selector: 'node[indicator_type = "payment_link"]',
-          style: { 'border-color': '#6B21A8', shape: 'round-rectangle' },
+          // Seed indicator — cyan ring, slightly larger so the focus is obvious.
+          selector: 'node[?is_seed]',
+          style: {
+            width: 58,
+            height: 58,
+            'border-width': 4,
+            'border-color': '#0EA5E9',
+            'background-width': '52%',
+            'background-height': '52%',
+          },
         },
         {
           selector: 'node[risk_level = "critical"]',
-          style: { 'border-color': '#BE123C', 'border-width': 3 },
+          style: { 'border-width': 3.5 },
         },
         {
           selector: ':parent',
           style: {
             'background-color': '#EEF2F7',
             'background-opacity': 0.55,
+            'background-image': 'none',
             'border-color': '#CBD5E1',
             'border-width': 1,
             padding: '20px',
@@ -172,7 +294,24 @@ export function GraphExplorerPage() {
       graph.current = null;
       cy.destroy();
     };
-  }, [data, layout, strength]);
+  }, [data, layout, strength, showLabels]);
+
+  // Accessible, keyboard-navigable index of the graph nodes (the canvas itself
+  // is not screen-reader accessible).
+  const nodeList = (data?.nodes ?? []).map((n) => ({
+    id: n.data.id,
+    label: defang(n.data.label),
+    type: n.data.indicator_type ?? '',
+    risk: n.data.risk_level ?? '',
+  }));
+  const focusNode = (id: string) => {
+    const cy = graph.current;
+    const el = cy?.getElementById(id);
+    if (cy && el && el.length) {
+      cy.animate({ center: { eles: el }, zoom: Math.max(cy.zoom(), 1) }, { duration: 300 });
+      setSelectedNode(el.data() as Record<string, string>);
+    }
+  };
 
   const handleDecision = async (h: WeakEdgeHypothesis, status: 'approved' | 'rejected') => {
     setBusy(true);
@@ -200,19 +339,18 @@ export function GraphExplorerPage() {
           <h1>{t('graph.title')}</h1>
           <p className="meta mt-0.5">{t('graph.subtitle')}</p>
         </div>
-        <select
-          aria-label={t('desk.choose')}
+        <Combobox
+          id="graph-indicator"
+          className="w-full min-w-[260px] sm:w-[360px]"
           value={seedId}
-          onChange={(e) => setChosen(e.target.value)}
-          className="min-w-[260px]"
-        >
-          <option value="">{t('desk.choose')}</option>
-          {registry.data?.map((i) => (
-            <option value={i.id} key={i.id}>
-              {defang(i.canonical_value)}
-            </option>
-          ))}
-        </select>
+          onChange={setChosen}
+          placeholder={t('desk.choose')}
+          searchPlaceholder={t('graph.searchIndicator')}
+          options={(registry.data ?? []).map((i) => ({
+            id: i.id,
+            label: defang(i.canonical_value),
+          }))}
+        />
       </div>
 
       {(registry.isError || isError) && (
@@ -221,37 +359,73 @@ export function GraphExplorerPage() {
         </p>
       )}
 
-      {/* Light Floating Controls & Suppression Bar */}
-      <Card className="pad actions justify-between">
-        <div className="actions">
-          <label className="flex items-center gap-1.5">
-            <span>{t('desk.layout')}</span>
-            <select value={layout} onChange={(e) => setLayout(e.target.value)}>
-              {['cose', 'grid', 'circle', 'breadthfirst'].map((l) => (
-                <option key={l}>{l}</option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-1.5">
-            <span>{t('desk.depth')}</span>
-            <select value={depth} onChange={(e) => setDepth(+e.target.value)}>
-              {[1, 2, 3].map((d) => (
-                <option key={d}>{d}</option>
-              ))}
-            </select>
-          </label>
-          <select aria-label={t('desk.type')} onChange={(e) => setStrength(e.target.value)}>
-            <option value="">{t('desk.all')}</option>
-            <option value="exact">{t('graph.legendExact')}</option>
-            <option value="weak">{t('graph.legendWeak')}</option>
-          </select>
+      <div className="message info text-xs" data-testid="graph-disclaimer">
+        {data?.disclaimer || t('graph.disclaimer')}
+      </div>
+
+      {/* Light Floating Controls, Legends & Suppression Bar */}
+      <Card className="pad space-y-3">
+        <div className="actions justify-between">
+          <div className="actions">
+            <div className="row gap-1.5">
+              <span className="whitespace-nowrap text-xs font-medium text-[var(--slate)]">
+                {t('desk.layout')}
+              </span>
+              <select
+                aria-label={t('desk.layout')}
+                value={layout}
+                onChange={(e) => setLayout(e.target.value)}
+              >
+                {['cose', 'grid', 'circle', 'breadthfirst'].map((l) => (
+                  <option key={l}>{l}</option>
+                ))}
+              </select>
+            </div>
+            <div className="row gap-1.5">
+              <span className="whitespace-nowrap text-xs font-medium text-[var(--slate)]">
+                {t('desk.depth')}
+              </span>
+              <select
+                aria-label={t('desk.depth')}
+                value={depth}
+                onChange={(e) => setDepth(+e.target.value)}
+              >
+                {[1, 2, 3].map((d) => (
+                  <option key={d}>{d}</option>
+                ))}
+              </select>
+            </div>
+            <div className="row gap-1.5">
+              <span className="whitespace-nowrap text-xs font-medium text-[var(--slate)]">
+                {t('graph.strengthFilter')}
+              </span>
+              <select
+                aria-label={t('graph.strengthFilter')}
+                value={strength}
+                onChange={(e) => setStrength(e.target.value)}
+              >
+                <option value="">{t('desk.all')}</option>
+                <option value="exact">{t('graph.legendExact')}</option>
+                <option value="weak">{t('graph.legendWeak')}</option>
+              </select>
+            </div>
+            <label className="row gap-1.5 text-xs font-medium text-[var(--slate)]">
+              <input
+                type="checkbox"
+                checked={showLabels}
+                onChange={(e) => setShowLabels(e.target.checked)}
+              />
+              {t('graph.showLabels')}
+            </label>
+          </div>
           {data && (
-            <>
+            <div className="actions">
               {[0.8, 1.25].map((f) => (
                 <Button
                   key={f}
                   size="sm"
                   variant="outline"
+                  aria-label={f < 1 ? 'Zoom out' : 'Zoom in'}
                   onClick={() => {
                     const cy = graph.current;
                     if (cy)
@@ -283,25 +457,57 @@ export function GraphExplorerPage() {
               <Button size="sm" variant="outline" onClick={() => jsonFile(data, 'graph')}>
                 JSON
               </Button>
-            </>
+            </div>
           )}
         </div>
 
-        <div className="actions">
-          <Badge className="info">——— {t('graph.legendExact')}</Badge>
-          <Badge>- - - {t('graph.legendWeak')}</Badge>
-          {!demo && data?.suppression && (
-            <Badge className="low font-forensic">
-              <ShieldCheck size={11} />
-              {t('graph.suppressed')}: {data.suppression.suppressed_cdn_ip_edges}
-            </Badge>
-          )}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[var(--line)] pt-2.5">
+          <span className="micro-label">{t('graph.nodeTypes')}</span>
+          <div className="node-legend">
+            <span className="node-legend-item">
+              <Globe size={14} style={{ color: TYPE_COLOR.domain }} aria-hidden />
+              {t('graph.legendUrl')}
+            </span>
+            <span className="node-legend-item">
+              <AtSign size={14} style={{ color: TYPE_COLOR.upi_vpa }} aria-hidden />
+              {t('graph.legendUpi')}
+            </span>
+            <span className="node-legend-item">
+              <CreditCard size={14} style={{ color: TYPE_COLOR.payment_link }} aria-hidden />
+              {t('graph.legendPayment')}
+            </span>
+            <span className="node-legend-item">
+              <ShieldAlert size={14} style={{ color: '#BE123C' }} aria-hidden />
+              {t('graph.legendCritical')}
+            </span>
+          </div>
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            <Badge className="info">——— {t('graph.legendExact')}</Badge>
+            <Badge>- - - {t('graph.legendWeak')}</Badge>
+            {!demo && data?.suppression && (
+              <Badge className="low font-forensic">
+                <ShieldCheck size={11} />
+                {t('graph.suppressed')}: {data.suppression.suppressed_cdn_ip_edges}
+              </Badge>
+            )}
+          </span>
         </div>
       </Card>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card className="overflow-hidden p-2 xl:col-span-2">
+        <Card className="relative overflow-hidden p-2 xl:col-span-2">
           <div ref={containerRef} data-testid="cytoscape-canvas" className="dots" />
+          {!data && (
+            <div className="graph-empty absolute inset-0 bg-[var(--canvas)]">
+              <span className="graph-empty-icon">
+                <Network size={22} />
+              </span>
+              <div>
+                <p className="font-semibold text-[var(--ink)]">{t('graph.blankTitle')}</p>
+                <p className="meta mx-auto mt-1 max-w-xs">{t('graph.blankBody')}</p>
+              </div>
+            </div>
+          )}
         </Card>
 
         <div className="space-y-4">
@@ -310,15 +516,17 @@ export function GraphExplorerPage() {
             {selectedNode ? (
               <div className="space-y-1.5 rounded border border-[var(--line)] bg-[var(--canvas)] p-3 text-xs">
                 <div>
-                  <span className="micro-label block">Label</span>
+                  <span className="micro-label block">{t('graph.nodeLabel')}</span>
                   <span className="font-forensic font-medium text-[var(--ink)]">
-                    {selectedNode.label}
+                    {selectedNode.label || selectedNode.id}
                   </span>
                 </div>
                 <div className="spread pt-1">
                   <span>
-                    <span className="meta">Type:</span>{' '}
-                    <span className="font-forensic">{selectedNode.indicator_type}</span>
+                    <span className="meta">{t('desk.type')}:</span>{' '}
+                    <span className="font-forensic">
+                      {selectedNode.indicator_type || t('graph.clusterLabel')}
+                    </span>
                   </span>
                   <span>
                     <span className="meta">{t('graph.clusterLabel')}:</span>{' '}
@@ -330,6 +538,27 @@ export function GraphExplorerPage() {
               <p className="meta">{t('graph.noNodeSelected')}</p>
             )}
           </Card>
+
+          {!!nodeList.length && (
+            <Card className="pad space-y-2">
+              <div className="spread">
+                <h2>{t('graph.nodeIndex')}</h2>
+                <span className="font-forensic pill">
+                  {t('graph.nodeCount', { count: nodeList.length })}
+                </span>
+              </div>
+              <p className="meta">{t('graph.nodeIndexHint')}</p>
+              <div className="node-index" role="list" aria-label={t('graph.nodeIndex')}>
+                {nodeList.map((n) => (
+                  <button key={n.id} type="button" onClick={() => focusNode(n.id)}>
+                    <NodeGlyph type={n.type} risk={n.risk} />
+                    <span className="cell-ellipsis font-forensic flex-1">{n.label}</span>
+                    <span className="meta shrink-0">{n.type}</span>
+                  </button>
+                ))}
+              </div>
+            </Card>
+          )}
 
           <Card className="pad space-y-3">
             <h2>{t('graph.hypothesesTitle')}</h2>

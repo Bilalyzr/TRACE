@@ -19,6 +19,7 @@ export const paths: Record<string, string> = {
   monitoring: '/monitoring',
   config: '/config',
   auditor: '/auditor',
+  profile: '/profile',
 };
 
 const routePermissions: Record<string, Permission> = {
@@ -38,7 +39,7 @@ const routePermissions: Record<string, Permission> = {
 
 export function permitted(user: AuthUser | null, key: string) {
   if (!user) return false;
-  if (key === 'dashboard') return true;
+  if (key === 'dashboard' || key === 'profile') return true;
   if (key === 'config') return user.roles.includes('config_admin');
   if (key === 'auditor' || key === 'audit') return user.roles.includes('auditor');
   return hasPermission(user, routePermissions[key]);

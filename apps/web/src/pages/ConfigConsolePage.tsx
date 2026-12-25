@@ -73,7 +73,11 @@ export function ConfigConsolePage() {
           notice_templates: t('config.tabTemplates'),
           connectors: t('config.tabConnectors'),
           whitelists: t('queue.filterWhitelist'),
-          psp_handles: 'PSP',
+          psp_handles: t('config.tabPsp'),
+          categories: t('config.tabCategories'),
+          weights_thresholds: t('config.tabWeights'),
+          brand_watchlist: t('config.tabBrands'),
+          monitoring_tiers: t('config.tabMonitoringTiers'),
         }).map(([k, label]) => (
           <Button
             key={k}
@@ -184,8 +188,27 @@ function Editor({ kind }: { kind: string }) {
       <Card className="pad space-y-3">
         <div className="spread">
           <h2 className="font-forensic">{kind}</h2>
-          <code className="pill font-forensic">{versions.data?.[0]?.version_tag ?? 'v1'}</code>
+          <code className="pill font-forensic">
+            {versions.data?.[0]?.version_tag ??
+              (demo
+                ? 'v1'
+                : versions.isLoading
+                  ? '…'
+                  : versions.isError
+                    ? '—'
+                    : t('config.draftTag'))}
+          </code>
         </div>
+        {/* Distinguish loading vs error vs genuinely-empty so a blank editor is never ambiguous */}
+        {!demo && versions.isLoading && <p className="empty">{t('common.loading')}</p>}
+        {!demo && versions.isError && (
+          <p role="alert" className="message danger">
+            {t('desk.requestError')}
+          </p>
+        )}
+        {!demo && !versions.isLoading && !versions.isError && !(versions.data?.length ?? 0) && (
+          <p className="message info">{t('config.noVersion')}</p>
+        )}
         <Textarea
           disabled={busy}
           aria-label={kind}

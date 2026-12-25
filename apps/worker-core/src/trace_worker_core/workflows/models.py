@@ -62,11 +62,16 @@ class CaptureOutcome:
 class EnrichmentOutcome:
     domain: str
     ips: list[str] = field(default_factory=list)
+    historical_ips: list[str] = field(default_factory=list)
     nameservers: list[str] = field(default_factory=list)
+    mx_records: list[str] = field(default_factory=list)
     cdn_providers: list[str] = field(default_factory=list)
     cert_sans: list[str] = field(default_factory=list)
     registrant_pattern: str | None = None
     created_at: str | None = None
+    expiration_date: str | None = None
+    domain_status: list[str] = field(default_factory=list)
+    registrar_abuse_email: str | None = None
     whois_privacy_or_unavailable: bool = False
     tls_suspicious: bool = False
     lookalike_checked: bool = True
@@ -74,8 +79,12 @@ class EnrichmentOutcome:
     matched_brand: str | None = None
     brand_category: str | None = None
     hosting_provider: str = ""
+    hosting_asn: str = ""
     registrar: str = ""
+    tls_issuer: str = ""
+    tls_valid_until: str | None = None
     tls_fingerprint: str = ""
+    dns_records: dict[str, list[str]] = field(default_factory=dict)
     dns_checked: bool = True
     tls_checked: bool = True
     rdap_checked: bool = True

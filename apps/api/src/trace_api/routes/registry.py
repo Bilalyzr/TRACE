@@ -105,11 +105,18 @@ async def list_indicators(
     for r in inds:
         ass = latest_ass.get(r.id)
         rat = dict(ass.rationale or {}) if ass else {}
-        lvl = str(rat.get("final_level") or "low")
+        overall_bd = dict(rat.get("overall") or {})
+        insufficient = (
+            ass is None
+            or bool(overall_bd.get("insufficient_evidence"))
+            or (overall_bd.get("applicable_weight_sum") == 0)
+        )
+        lvl = "unknown" if insufficient else str(rat.get("final_level") or "low")
         vstatus = ass.verification_status if ass else "pending"
-        score = float(ass.risk_score) if ass else 0.0
+        score: float | None = None if insufficient or ass is None else float(ass.risk_score)
         cls_payload = dict(rat.get("classification") or {})
-        ai_conf = float(cls_payload.get("confidence", 0.0) or 0.0)
+        conf_raw = cls_payload.get("confidence")
+        ai_conf: float | None = None if (insufficient or conf_raw is None) else float(conf_raw)
 
         if risk_level and lvl.lower() != risk_level.lower():
             continue

@@ -69,6 +69,8 @@ class ClassificationOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     primary_category: str = Field(min_length=1)
+    website_type: str | None = None
+    fraud_type: str | None = None
     secondary_categories: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     claims: list[ClassificationClaim] = Field(min_length=1)

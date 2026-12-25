@@ -104,11 +104,11 @@ export const traceApi = {
       items = items.filter((i) => i.verification_status === params.verification_status);
     }
     if (params.sort_by === 'confidence') {
-      items.sort((a, b) => b.ai_confidence - a.ai_confidence);
+      items.sort((a, b) => (b.ai_confidence ?? -1) - (a.ai_confidence ?? -1));
     } else if (params.sort_by === 'age') {
       items.sort((a, b) => a.first_seen_at.localeCompare(b.first_seen_at));
     } else {
-      items.sort((a, b) => b.risk_score - a.risk_score);
+      items.sort((a, b) => (b.risk_score ?? -1) - (a.risk_score ?? -1));
     }
     return items;
   },
@@ -128,19 +128,29 @@ export const traceApi = {
       final_url: summary.canonical_value,
       domain: summary.canonical_value.replace(/^https?:\/\//, '').split('/')[0],
       website_type_ai: 'other_cyber_fraud',
+      fraud_type_ai: 'other_cyber_fraud',
       website_type_verified: summary.verification_status === 'confirmed' ? 'other_cyber_fraud' : null,
+      registry_status: summary.registry_status,
       blacklist_status: summary.registry_status,
       blacklist_source: 'internal_ccw',
+      domain_age_days: 12,
       domain_created_at: summary.first_seen_at,
       hosting_ips: ['198.51.100.10'],
       payment_modes: ['upi'],
-      payment_gateway: [],
+      payment_gateway: 'Not Identified',
+      payment_gateway_names: [],
+      beneficiary_information: 'Not Visible',
       anonymous_transfer: false,
+      illegal_unauthorised_gateway: 'No',
+      suspicious_payment_indicator: 'No',
       suspicious_payment_indicators: [],
       payment_red_flags: [],
       website_red_flags: [],
       payment_risk_percentage: summary.risk_score,
       red_flag_percentage: summary.risk_score,
+      applicable_criteria_count: 1,
+      weighted_risk_score: 0,
+      applicable_weight_sum: 10,
       risk_level: summary.risk_level,
       ai_confidence: summary.ai_confidence,
       evidence_available: true,
@@ -165,6 +175,11 @@ export const traceApi = {
     flags: ExplainFlag[];
     overrides_applied?: unknown[];
     notice_blocked?: boolean;
+    applicable_count?: number;
+    triggered_count?: number;
+    weighted_score?: number;
+    applicable_weight_sum?: number;
+    insufficient_evidence?: boolean;
   }> {
     const live = await tryFetch<{ ruleset_version: string; flags: ExplainFlag[] }>(
       `/v1/assessments/${_assessmentId}/explain`,
@@ -172,20 +187,45 @@ export const traceApi = {
     );
     if (live) {
       const raw = live as typeof live & {
-        overall?: { flags?: ExplainFlag[] };
+        overall?: {
+          flags?: ExplainFlag[];
+          applicable_count?: number;
+          triggered_count?: number;
+          weighted_score?: number;
+          applicable_weight_sum?: number;
+          insufficient_evidence?: boolean;
+        };
         payment?: { flags?: ExplainFlag[] };
         overrides_applied?: unknown[];
       };
       const flags = raw.flags ?? [...(raw.payment?.flags ?? []), ...(raw.overall?.flags ?? [])];
       return {
         ...raw,
+        applicable_count: raw.overall?.applicable_count,
+        triggered_count: raw.overall?.triggered_count,
+        weighted_score: raw.overall?.weighted_score,
+        applicable_weight_sum: raw.overall?.applicable_weight_sum,
+        insufficient_evidence: raw.overall?.insufficient_evidence,
         flags: flags.map((f: ExplainFlag & { explanation?: string; title?: string }) => ({
           ...f,
           description: f.description ?? f.explanation ?? f.title ?? f.id,
         })),
       };
     }
-    return { ruleset_version: 'tn-ccw-default-v1', flags: MOCK_EXPLAIN_FLAGS };
+    return {
+      ruleset_version: 'tn-ccw-default-v1',
+      flags: MOCK_EXPLAIN_FLAGS,
+      applicable_count: MOCK_EXPLAIN_FLAGS.filter((f) => f.applicable).length,
+      triggered_count: MOCK_EXPLAIN_FLAGS.filter((f) => f.triggered).length,
+      weighted_score: MOCK_EXPLAIN_FLAGS.filter((f) => f.triggered).reduce(
+        (acc, f) => acc + f.weight,
+        0,
+      ),
+      applicable_weight_sum: MOCK_EXPLAIN_FLAGS.filter((f) => f.applicable).reduce(
+        (acc, f) => acc + f.weight,
+        0,
+      ),
+    };
   },
 
   async getTimeline(indicatorId: string, token?: string): Promise<Array<Record<string, unknown>>> {
@@ -225,6 +265,7 @@ export const traceApi = {
       final_category: string;
       confirmed_flags: string[];
       rejected_flags: string[];
+      supporting_evidence_ids?: string[];
       remarks: string;
       actor: string;
     },
@@ -241,6 +282,7 @@ export const traceApi = {
           final_category: payload.final_category,
           confirmed_flags: payload.confirmed_flags,
           rejected_flags: payload.rejected_flags,
+          supporting_evidence_ids: payload.supporting_evidence_ids ?? [],
           remarks: payload.remarks,
         }),
       },
@@ -287,7 +329,7 @@ export const traceApi = {
     });
     if (live) return live.cleared_count;
     indicatorsStore = indicatorsStore.map((item) =>
-      ids.includes(item.id) && item.risk_score < 25
+      ids.includes(item.id) && item.risk_score != null && item.risk_score < 25
         ? { ...item, verification_status: 'benign_false_positive' }
         : item,
     );
@@ -316,17 +358,28 @@ export const traceApi = {
     edges: GraphEdge[];
     hypotheses: WeakEdgeHypothesis[];
     suppression?: { suppressed_cdn_ip_edges: number; evaluated_at: string } | null;
+    disclaimer?: string | null;
   }> {
     const live = await tryFetch<{
       elements: { nodes: GraphNode[]; edges: GraphEdge[] };
       hypotheses: WeakEdgeHypothesis[];
       suppression?: { suppressed_cdn_ip_edges: number; evaluated_at: string } | null;
+      disclaimer?: string | null;
     }>(`/v1/indicators/${indicatorId}/graph?depth=${depth}`, { headers: makeHeaders(token) });
     if (live?.elements) {
-      return { ...live.elements, hypotheses: live.hypotheses, suppression: live.suppression };
+      return {
+        ...live.elements,
+        hypotheses: live.hypotheses,
+        suppression: live.suppression,
+        disclaimer: live.disclaimer,
+      };
     }
     if (live) return { ...(live as unknown as typeof MOCK_GRAPH_ELEMENTS), hypotheses: [] };
-    return { ...MOCK_GRAPH_ELEMENTS, hypotheses: hypothesesStore };
+    return {
+      ...MOCK_GRAPH_ELEMENTS,
+      hypotheses: hypothesesStore,
+      disclaimer: 'Correlation reflects shared infrastructure or similarity signals only — never assumed legal ownership.',
+    };
   },
 
   async decideHypothesis(
@@ -561,7 +614,12 @@ export const traceApi = {
       const rows = (Array.isArray(live) ? live : live.items) as Array<
         AuditLogItem & { seq_no: number; event_hash: string }
       >;
-      return rows.map((a) => ({ ...a, id: a.id ?? a.seq_no, hash: a.hash ?? a.event_hash }));
+      return rows.map((a) => ({
+        ...a,
+        id: a.seq_no ?? a.id,
+        seq_no: a.seq_no ?? a.id,
+        hash: a.hash ?? a.event_hash,
+      }));
     }
     return [...auditStore];
   },

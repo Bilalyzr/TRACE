@@ -218,14 +218,30 @@ def default_templates_dir() -> Path:
     return candidates[-1]
 
 
-def ensure_default_templates(templates_dir: Path | None = None) -> dict[str, Path]:
+def ensure_default_templates(
+    templates_dir: Path | None = None, *, require_existing: bool = False
+) -> dict[str, Path]:
     """Ensure English/Tamil Sec 79(3)(b) & BSA 2023 DOCX templates exist on disk."""
     base = templates_dir or default_templates_dir()
-    base.mkdir(parents=True, exist_ok=True)
     en_path = base / "sec79_notice_en.docx"
     ta_path = base / "sec79_notice_ta.docx"
     bsa_path = base / "bsa2023_certificate_en.docx"
 
+    if require_existing:
+        missing = [
+            name
+            for name, p in (
+                ("sec79_en", en_path),
+                ("sec79_ta", ta_path),
+                ("bsa2023_en", bsa_path),
+            )
+            if not p.exists()
+        ]
+        if missing:
+            raise FileNotFoundError(f"Missing required notice template(s): {', '.join(missing)}")
+        return {"sec79_en": en_path, "sec79_ta": ta_path, "bsa2023_en": bsa_path}
+
+    base.mkdir(parents=True, exist_ok=True)
     if not en_path.exists():
         build_sec79_english_template(en_path)
     if not ta_path.exists():

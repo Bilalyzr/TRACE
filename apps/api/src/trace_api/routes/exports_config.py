@@ -28,9 +28,13 @@ from trace_api.db.models import (
     Assessment,
     Capture,
     Cluster,
+    Complaint,
     ConfigVersion,
     Indicator,
     IngestBatch,
+    Mention,
+    Observation,
+    Verification,
 )
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_api.documents import (
@@ -121,6 +125,11 @@ async def export_indicators_and_ti(
     ind_ids = [r.id for r in inds]
 
     latest_ass: dict[Any, Assessment] = {}
+    latest_cap: dict[Any, Capture] = {}
+    latest_ver: dict[Any, Verification] = {}
+    complaint_refs: dict[Any, list[str]] = {}
+    blacklist_sources: dict[Any, str] = {}
+    evidence_counts: dict[Any, int] = {}
     if ind_ids:
         ass_rows = (
             (
@@ -142,12 +151,110 @@ async def export_indicators_and_ti(
             if a.indicator_id not in latest_ass:
                 latest_ass[a.indicator_id] = a
 
+        cap_rows = (
+            (
+                await session.execute(
+                    select(Capture)
+                    .where(Capture.indicator_id.in_(ind_ids))
+                    .order_by(Capture.captured_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for c in cap_rows:
+            if c.indicator_id not in latest_cap:
+                latest_cap[c.indicator_id] = c
+
+        cap_ids = [c.id for c in latest_cap.values()]
+        if cap_ids:
+            art_rows = (
+                await session.execute(
+                    select(Artifact.capture_id).where(Artifact.capture_id.in_(cap_ids))
+                )
+            ).all()
+            cap_counts: dict[Any, int] = {}
+            for (cid,) in art_rows:
+                cap_counts[cid] = cap_counts.get(cid, 0) + 1
+            for iid, cap_row in latest_cap.items():
+                evidence_counts[iid] = cap_counts.get(cap_row.id, 0)
+
+        ass_ids = [a.id for a in latest_ass.values()]
+        if ass_ids:
+            ver_rows = (
+                (
+                    await session.execute(
+                        select(Verification)
+                        .where(Verification.assessment_id.in_(ass_ids))
+                        .order_by(Verification.verified_at.desc(), Verification.id.desc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            ver_by_ass: dict[Any, Verification] = {}
+            for v in ver_rows:
+                if v.assessment_id not in ver_by_ass:
+                    ver_by_ass[v.assessment_id] = v
+            for iid, a in latest_ass.items():
+                if a.id in ver_by_ass:
+                    latest_ver[iid] = ver_by_ass[a.id]
+
+        comp_rows = (
+            await session.execute(
+                select(Mention.indicator_id, Complaint.external_ref)
+                .join(Complaint, Mention.complaint_id == Complaint.id)
+                .where(
+                    Mention.indicator_id.in_(ind_ids),
+                    Mention.mention_role != "victim",
+                )
+            )
+        ).all()
+        for iid, ext_ref in comp_rows:
+            if ext_ref:
+                refs = complaint_refs.setdefault(iid, [])
+                if ext_ref not in refs:
+                    refs.append(ext_ref)
+
+        obs_rows = (
+            (
+                await session.execute(
+                    select(Observation)
+                    .where(
+                        Observation.indicator_id.in_(ind_ids),
+                        Observation.observation_type.in_(("blacklist", "threat_intel")),
+                    )
+                    .order_by(Observation.observed_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for o in obs_rows:
+            if o.indicator_id not in blacklist_sources:
+                src = (o.payload or {}).get("source") or o.source
+                if src:
+                    blacklist_sources[o.indicator_id] = str(src)
+
     records: list[dict[str, Any]] = []
     for ind in inds:
         ass = latest_ass.get(ind.id)
+        cap: Capture | None = latest_cap.get(ind.id)
+        ver = latest_ver.get(ind.id)
         rat = dict(ass.rationale or {}) if ass else {}
+        snap = dict(rat.get("input_snapshot") or {})
+        pay_snap = dict(snap.get("payment") or {})
+        dom_snap = dict(snap.get("domain") or {})
+        cls_payload = dict(rat.get("classification") or {})
+        pay_bd = dict(rat.get("payment") or {})
+        overall_bd = dict(rat.get("overall") or {})
+        insufficient = (
+            ass is None
+            or bool(overall_bd.get("insufficient_evidence"))
+            or (overall_bd.get("applicable_weight_sum") == 0)
+        )
         vstat = ass.verification_status if ass else VerificationStatus.PENDING.value
-        lvl = str(rat.get("final_level") or "low")
+        lvl = "unknown" if insufficient else str(rat.get("final_level") or "low")
         if verification_status and vstat != verification_status:
             continue
         if risk_level and lvl != risk_level:
@@ -158,20 +265,88 @@ async def export_indicators_and_ti(
             or (ass is not None and ass.whitelisted_conflict)
         ):
             continue
+        all_flags = list(overall_bd.get("flags") or [])
+        pay_flags = [
+            f["id"] for f in all_flags if f.get("group") == "payment" and f.get("triggered")
+        ]
+        web_flags = [
+            f["id"] for f in all_flags if f.get("group") != "payment" and f.get("triggered")
+        ]
+        gws = list(pay_snap.get("gateways") or [])
+        bl_src = (
+            blacklist_sources.get(ind.id) if ind.blacklist_status not in ("unknown", None) else None
+        )
+        if bl_src is None and ind.blacklist_status not in ("unknown", "not_found", None):
+            bl_src = "internal_ccw"
+        pay_insufficient = (
+            ass is None
+            or bool(pay_bd.get("insufficient_evidence"))
+            or (pay_bd.get("applicable_weight_sum") == 0)
+        )
+        susp_ids = list(pay_snap.get("vpas") or []) + list(pay_snap.get("crypto_addresses") or [])
         records.append(
             {
                 "indicator_id": str(ind.id),
+                "complaint_ids": ",".join(complaint_refs.get(ind.id, [])),
                 "indicator_type": ind.indicator_type,
                 "canonical_value": ind.canonical_value,
+                "final_url": cap.final_url if cap else ind.canonical_value,
                 "domain": urlsplit(ind.canonical_value).hostname or ind.canonical_value,
+                "website_type_ai": cls_payload.get("website_type")
+                or cls_payload.get("primary_category"),
+                "fraud_type_ai": cls_payload.get("fraud_type")
+                or cls_payload.get("primary_category"),
+                "fraud_category": (
+                    ass.fraud_category
+                    if ass and ass.verification_status == VerificationStatus.CONFIRMED.value
+                    else (ass.fraud_category if ass else "other_cyber_fraud")
+                ),
                 "registry_status": ind.registry_status,
                 "blacklist_status": ind.blacklist_status,
-                "complaint_count": ind.complaint_count,
-                "fraud_category": ass.fraud_category if ass else "other_cyber_fraud",
-                "risk_score": float(ass.risk_score) if ass else 0.0,
+                "blacklist_source": bl_src or "",
+                "domain_age_days": dom_snap.get("domain_age_days"),
+                "registrar": dom_snap.get("registrar") or "",
+                "hosting_ips": ",".join(str(ip) for ip in (dom_snap.get("ips") or [])),
+                "hosting_provider": dom_snap.get("hosting_provider") or "",
+                "payment_modes": ",".join(str(m) for m in (pay_snap.get("modes") or [])),
+                "payment_gateway": (
+                    "Identified"
+                    if (gws or pay_snap.get("gateway_identified"))
+                    else "Not Identified"
+                ),
+                "payment_gateway_names": ",".join(str(g) for g in gws),
+                "anonymous_transfer": bool(pay_snap.get("anonymous_transfer", False)),
+                "suspicious_payment_indicator": (
+                    "Unknown"
+                    if (pay_insufficient and not pay_snap.get("modes") and not susp_ids)
+                    else (
+                        "Yes"
+                        if (pay_flags or susp_ids or pay_snap.get("anonymous_transfer"))
+                        else "No"
+                    )
+                ),
+                "payment_red_flags": ",".join(pay_flags),
+                "website_red_flags": ",".join(web_flags),
+                "payment_risk_percentage": (
+                    "" if pay_insufficient else float(pay_bd.get("percentage", 0.0) or 0.0)
+                ),
+                "risk_score": "" if (insufficient or ass is None) else float(ass.risk_score),
+                "applicable_criteria_count": int(overall_bd.get("applicable_count", 0) or 0),
+                "weighted_risk_score": float(overall_bd.get("weighted_score", 0.0) or 0.0),
                 "risk_level": lvl,
+                "ai_confidence": (
+                    ""
+                    if (insufficient or cls_payload.get("confidence") is None)
+                    else float(cls_payload.get("confidence", 0.0))
+                ),
+                "evidence_available": evidence_counts.get(ind.id, 0) > 0,
                 "verification_status": vstat,
+                "reviewer_remarks": ver.notes if ver else "",
+                "action_recommended": rat.get(
+                    "recommended_action", "verify" if insufficient else "monitor"
+                ),
                 "ruleset_version": ass.ruleset_version if ass else None,
+                "complaint_count": ind.complaint_count,
                 "cluster_id": str(ind.cluster_id) if ind.cluster_id else "",
                 "first_seen_at": ind.first_seen_at.isoformat(),
                 "last_seen_at": ind.last_seen_at.isoformat(),
@@ -227,17 +402,40 @@ async def export_indicators_and_ti(
 
     cols = [
         "indicator_id",
+        "complaint_ids",
         "indicator_type",
         "canonical_value",
+        "final_url",
         "domain",
+        "website_type_ai",
+        "fraud_type_ai",
+        "fraud_category",
         "registry_status",
         "blacklist_status",
-        "complaint_count",
-        "fraud_category",
+        "blacklist_source",
+        "domain_age_days",
+        "registrar",
+        "hosting_ips",
+        "hosting_provider",
+        "payment_modes",
+        "payment_gateway",
+        "payment_gateway_names",
+        "anonymous_transfer",
+        "suspicious_payment_indicator",
+        "payment_red_flags",
+        "website_red_flags",
+        "payment_risk_percentage",
         "risk_score",
+        "applicable_criteria_count",
+        "weighted_risk_score",
         "risk_level",
+        "ai_confidence",
+        "evidence_available",
         "verification_status",
+        "reviewer_remarks",
+        "action_recommended",
         "ruleset_version",
+        "complaint_count",
         "cluster_id",
         "first_seen_at",
         "last_seen_at",
@@ -545,6 +743,14 @@ async def update_config_kind(
     )
     session.add(rec)
     await session.commit()
+    if kind == "categories":
+        from trace_agents import load_fraud_categories
+
+        load_fraud_categories.cache_clear()
+    elif kind == "psp_handles":
+        from trace_extract.validators import load_psp_handles
+
+        load_psp_handles.cache_clear()
 
     async with get_audit_sessionmaker()() as audit_sess:
         await AuditService.append_event(
@@ -655,6 +861,14 @@ async def rollback_config_kind(
     )
     session.add(rec)
     await session.commit()
+    if kind == "categories":
+        from trace_agents import load_fraud_categories
+
+        load_fraud_categories.cache_clear()
+    elif kind == "psp_handles":
+        from trace_extract.validators import load_psp_handles
+
+        load_psp_handles.cache_clear()
 
     async with get_audit_sessionmaker()() as audit_sess:
         await AuditService.append_event(

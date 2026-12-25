@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, Download, FileUp, LockKeyhole } from 'lucide-react';
+import { AlertTriangle, Check, Download, FileCheck2, FileUp, LockKeyhole } from 'lucide-react';
 import { traceApi, request } from '@/api/client';
 import type { BatchSummary } from '@/api/types';
 import { Button, Card, Input } from '@/components/ui';
@@ -158,7 +158,9 @@ export function IngestPage() {
             <FileUp size={18} />
           </div>
           <h2>{file?.name ?? t('ingest.dropHint')}</h2>
-          <span className="font-forensic meta">XLSX / XLS / CSV · max 200 MB · UTF-8 / UTF-16</span>
+          <span className="font-forensic meta">
+            {file ? t('ingest.replaceHint') : 'XLSX / XLS / CSV · max 200 MB · UTF-8 / UTF-16'}
+          </span>
           <input
             className="sr-only"
             type="file"
@@ -169,16 +171,53 @@ export function IngestPage() {
           />
         </label>
 
-        {error && (
-          <div role="alert" className="message danger">
-            {t('desk.' + error)}
+        {/* Selected-file summary: name + size + readiness */}
+        {file && !batch && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="file-tag">
+              <FileCheck2 size={14} className="shrink-0 text-[var(--navy)]" />
+              <span className="ft-name">{file.name}</span>
+              <span className="ft-size">{(file.size / 1048576).toFixed(2)} MB</span>
+            </span>
+            {!busy && (
+              <span className={`step-note ${error === 'invalid' ? 'text-[var(--critical)]' : ''}`}>
+                {error === 'invalid' ? (
+                  <AlertTriangle size={13} />
+                ) : (
+                  <Check size={13} className="text-[var(--low)]" />
+                )}
+                {error === 'invalid' ? t('ingest.invalidFile') : t('ingest.fileReady')}
+              </span>
+            )}
           </div>
         )}
 
-        {busy && <progress aria-label={t('ingest.uploading')} value={progress} max={100} />}
+        {error === 'requestError' && (
+          <div role="alert" className="message danger">
+            {t('desk.requestError')}
+          </div>
+        )}
+
+        {/* Progress with explicit percentage */}
+        {busy && (
+          <div className="space-y-1.5">
+            <span className="step-note">{t('ingest.progressLabel', { pct: Math.round(progress) })}</span>
+            <progress aria-label={t('ingest.uploading')} value={progress} max={100} />
+          </div>
+        )}
 
         {!batch && (
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+            {/* Why the action is unavailable */}
+            {!busy && !demo && !file && (
+              <span className="step-note">{t('ingest.disabledNoFile')}</span>
+            )}
+            {!busy && error === 'invalid' && (
+              <span className="step-note text-[var(--critical)]">
+                <AlertTriangle size={13} />
+                {t('ingest.disabledInvalid')}
+              </span>
+            )}
             <Button
               data-testid="ingest-upload-btn"
               disabled={busy || (!demo && !file) || (!!error && error === 'invalid')}
@@ -213,6 +252,7 @@ export function IngestPage() {
               {t('ingest.confirmMapping')}
             </Button>
           </div>
+          <p className="meta border-b border-[var(--line)] px-4 py-2.5">{t('ingest.mappingHint')}</p>
           <div className="scroll">
             <table>
               <thead>
@@ -265,6 +305,15 @@ export function IngestPage() {
           </div>
           {!!batch.rejections.length && (
             <div className="space-y-2.5">
+              <div className="status-block high">
+                <AlertTriangle size={18} className="sb-icon" />
+                <div className="sb-body">
+                  <span className="sb-title">
+                    {t('ingest.rejectionsHeading', { count: batch.rejected_rows })}
+                  </span>
+                  <span className="sb-text">{t('ingest.rejectionsHint')}</span>
+                </div>
+              </div>
               <Input
                 maxLength={256}
                 placeholder={t('common.search')}

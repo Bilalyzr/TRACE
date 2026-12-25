@@ -82,6 +82,7 @@ class Complaint(Base):
         String(64), nullable=False, default="other_cyber_fraud"
     )
     narrative_redacted: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    suspect_details: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # pgcrypto pgp_sym_encrypt encrypted victim PII payload (Core Zone only)
     victim_pii_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     reported_at: Mapped[datetime] = mapped_column(
@@ -193,7 +194,13 @@ class Capture(Base):
     target_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
     failure_code: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    failure_detail: Mapped[str | None] = mapped_column(String(64), nullable=True)
     final_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    redirect_chain: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+    page_flags: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     captured_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

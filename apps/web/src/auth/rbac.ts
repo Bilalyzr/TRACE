@@ -114,8 +114,8 @@ export function canApproveNotice(
   return { allowed: true };
 }
 
-export function canBulkVerifyBenign(riskScore: number): boolean {
-  return riskScore < 25;
+export function canBulkVerifyBenign(riskScore: number | null | undefined): boolean {
+  return riskScore != null && riskScore < 25;
 }
 
 export function isRecentAuth(user: AuthUser | null, maxAgeSeconds = 300): boolean {

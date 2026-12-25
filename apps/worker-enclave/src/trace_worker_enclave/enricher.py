@@ -300,13 +300,15 @@ class DomainEnricher:
 
 
 class GuardedEnricher(DomainEnricher):
-    """Production enrichment uses the restricted resolver and an optional site gateway."""
+    """Production enrichment uses restricted DNS + RDAP/TLS/enabled connectors, or gateway."""
 
     async def enrich_domain(
         self, domain: str, *, enabled_connectors: dict[str, bool] | None = None
     ) -> EnrichmentBundle:
         dns_data = await self.query_dns(domain)
-        observations = [{"source": "dns_asn_cdn", "observation_type": "dns", "payload": dns_data}]
+        observations: list[dict[str, Any]] = [
+            {"source": "dns_asn_cdn", "observation_type": "dns", "payload": dns_data}
+        ]
         endpoint = os.getenv("TRACE_ENRICHMENT_GATEWAY")
         if endpoint:
             from urllib.parse import urlsplit
@@ -346,4 +348,27 @@ class GuardedEnricher(DomainEnricher):
                             "payload": item["payload"],
                         }
                     )
+        else:
+            rdap_res, tls_res = await asyncio.gather(
+                self.query_rdap_whois(domain),
+                self.query_tls_and_ct(domain),
+            )
+            observations.extend(
+                [
+                    {"source": "rdap_whois", "observation_type": "rdap", "payload": rdap_res},
+                    {"source": "tls_ct", "observation_type": "tls", "payload": tls_res},
+                ]
+            )
+            connectors = discover_connectors()
+            for name, conn in sorted(connectors.items()):
+                if not conn.is_enabled(enabled_connectors):
+                    continue
+                obs = await conn.lookup(IndicatorType.DOMAIN, domain)
+                observations.append(
+                    {
+                        "source": f"ti:{name}",
+                        "observation_type": "threat_intel",
+                        "payload": obs.model_dump(mode="json"),
+                    }
+                )
         return EnrichmentBundle(domain=domain, observations=tuple(observations))

@@ -31,12 +31,21 @@ type Index = {
 
 type Capture = { capture_id: string; ts: string; profiles: string[]; artifact_refs: string[] };
 
-function CaptureDetails({ capture, citation }: { capture: string; citation?: string }) {
+function CaptureDetails({
+  capture,
+  citation,
+  onSelectEvidenceId,
+}: {
+  capture: string;
+  citation?: string;
+  onSelectEvidenceId?: (sha: string) => void;
+}) {
   const { t } = useTranslation();
   const { user } = useAuth();
   const token = user!.accessToken;
   const [profile, setProfile] = useState('desktop');
   const [chosen, setChosen] = useState<string>();
+  const [textArtifactId, setTextArtifactId] = useState<string>();
   const [followCitation, setFollowCitation] = useState(true);
   const [image, setImage] = useState<{ url: string; blob: Blob }>();
   const [zoomed, setZoomed] = useState(false);
@@ -75,6 +84,30 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
         selected!.sha256,
         'image/png',
       ),
+    gcTime: 0,
+    staleTime: 0,
+  });
+
+  const textArtifact =
+    index.data?.artifacts.find((a) => a.id === textArtifactId && a.downloadable) ??
+    index.data?.artifacts.find(
+      (a) =>
+        a.downloadable &&
+        a.media_type.startsWith('text/') &&
+        (a.profile === profile || !a.profile),
+    );
+
+  const textPreview = useQuery({
+    queryKey: ['capture-text-preview', user?.id, capture, textArtifact?.id],
+    enabled: !!textArtifact && !integrityFailed,
+    queryFn: async () => {
+      const blob = await checkedBlob(
+        await request('/v1/evidence/' + capture + '/artefacts/' + textArtifact!.sha256, token),
+        textArtifact!.sha256,
+        textArtifact!.media_type,
+      );
+      return (await blob.text()).slice(0, 6000);
+    },
     gcTime: 0,
     staleTime: 0,
   });
@@ -170,6 +203,20 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
         </Modal>
       )}
 
+      {textArtifact && textPreview.data && !integrityFailed && (
+        <details className="rounded-md border border-[var(--line)] bg-[var(--canvas)] p-3">
+          <summary className="cursor-pointer text-xs font-medium text-[var(--ink)]">
+            {t('workbench.capturedText')} · <code className="font-forensic">{textArtifact.kind}</code>
+          </summary>
+          <pre
+            data-testid="capture-visible-text"
+            className="font-forensic mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded border border-[var(--line)] bg-[var(--surface)] p-2.5 text-[11px] text-[var(--ink)]"
+          >
+            {textPreview.data}
+          </pre>
+        </details>
+      )}
+
       {index.data && !selected && (
         <p className="empty">
           {t('desk.unavailable')} · {t('workbench.' + profile + 'View')}
@@ -236,6 +283,26 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
                     <td className="text-right">
                       {a.downloadable ? (
                         <div className="actions justify-end">
+                          {onSelectEvidenceId && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => onSelectEvidenceId(a.sha256)}
+                            >
+                              {t('workbench.citeEvidence')}
+                            </Button>
+                          )}
+                          {a.downloadable &&
+                            (a.media_type.startsWith('text/') ||
+                              a.media_type === 'application/json') && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setTextArtifactId(a.id)}
+                              >
+                                {t('workbench.viewText')}
+                              </Button>
+                            )}
                           {a.media_type === 'image/png' && (
                             <Button
                               variant="outline"
@@ -275,9 +342,11 @@ function CaptureDetails({ capture, citation }: { capture: string; citation?: str
 export function EvidenceViewer({
   timeline,
   citation,
+  onSelectEvidenceId,
 }: {
   timeline: Record<string, unknown>[];
   citation?: string;
+  onSelectEvidenceId?: (sha: string) => void;
 }) {
   const { t } = useTranslation();
   const captures = timeline.filter(
@@ -304,7 +373,12 @@ export function EvidenceViewer({
         ))}
       </select>
       {citation && !cited && <p role="status">{t('workbench.citationUnavailable')}</p>}
-      <CaptureDetails key={capture.capture_id} capture={capture.capture_id} citation={citation} />
+      <CaptureDetails
+        key={capture.capture_id}
+        capture={capture.capture_id}
+        citation={citation}
+        onSelectEvidenceId={onSelectEvidenceId}
+      />
     </section>
   );
 }

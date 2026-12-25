@@ -246,12 +246,13 @@ async def ingest_batch_file(
             INSERT INTO complaint (
                 id, batch_id, external_ref, ncrp_id, content_sha256, file_sha256,
                 source_sheet, source_row_number, language, loss_amount, unit,
-                district, fraud_category, narrative_redacted, victim_pii_enc, reported_at
+                district, fraud_category, narrative_redacted, suspect_details,
+                victim_pii_enc, reported_at
             )
             SELECT
                 u.id, :batch_id, u.external_ref, u.ncrp_id, u.content_sha256, u.file_sha256,
                 u.source_sheet, u.source_row_number, u.language, u.loss_amount, u.unit,
-                u.district, u.fraud_category, u.narrative_redacted,
+                u.district, u.fraud_category, u.narrative_redacted, u.suspect_details,
                 CASE
                     WHEN u.pii_plain IS NOT NULL
                     THEN pgp_sym_encrypt(u.pii_plain, :pii_key, 'cipher-algo=aes256, s2k-mode=1')
@@ -272,12 +273,14 @@ async def ingest_batch_file(
                 CAST(:districts AS text[]),
                 CAST(:cats AS text[]),
                 CAST(:narratives AS text[]),
+                CAST(:suspect_details AS text[]),
                 CAST(:pii_plains AS text[]),
                 CAST(:reported_ats AS timestamptz[])
             ) AS u(
                 id, external_ref, ncrp_id, content_sha256, file_sha256,
                 source_sheet, source_row_number, language, loss_amount, unit,
-                district, fraud_category, narrative_redacted, pii_plain, reported_at
+                district, fraud_category, narrative_redacted, suspect_details,
+                pii_plain, reported_at
             )
             ON CONFLICT (ncrp_id, content_sha256) DO NOTHING
             RETURNING id, ncrp_id, content_sha256
@@ -301,6 +304,7 @@ async def ingest_batch_file(
                 "districts": [r.district for r in valid_list],
                 "cats": [r.category for r in valid_list],
                 "narratives": [r.narrative for r in valid_list],
+                "suspect_details": [r.suspect_details for r in valid_list],
                 "pii_plains": [r.victim_pii_payload for r in valid_list],
                 "reported_ats": [r.reported_at for r in valid_list],
             },

@@ -4,13 +4,13 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueries, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { usePermissions } from '@/auth/access';
 import { filters as schema } from '@/lib/validation';
-import { Modal, State } from '@/components/Shared';
+import { Modal, State, Truncate } from '@/components/Shared';
 import { cn, defang } from '@/lib/utils';
 import { demo } from '@/lib/mode';
-import { FRD_FRAUD_CATEGORIES, getRiskBadgeClass, type IndicatorSummary } from '@/api/types';
+import { ALL_CLASSIFICATION_CATEGORIES, getRiskBadgeClass, type IndicatorSummary } from '@/api/types';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table';
-import { AlertTriangle, ExternalLink } from 'lucide-react';
+import { AlertTriangle, ExternalLink, ListChecks, ShieldAlert, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/auth';
 import { canBulkVerifyBenign } from '@/auth/rbac';
@@ -96,20 +96,35 @@ export function ReviewQueuePage() {
     mutationFn: async (payload: {
       item: IndicatorSummary;
       decision: 'confirmed' | 'benign_false_positive';
-    }) =>
-      traceApi.submitVerification(
+    }) => {
+      const row = await traceApi.getIndicator(payload.item.id, user?.accessToken);
+      if (!row.assessment_id) throw Error('No assessment');
+      const fallbackCat =
+        row.website_type_verified ||
+        row.fraud_type_ai ||
+        row.website_type_ai ||
+        'other_cyber_fraud';
+      const resolvedCat =
+        payload.decision === 'benign_false_positive'
+          ? 'benign_legitimate'
+          : ALL_CLASSIFICATION_CATEGORIES.includes(fallbackCat)
+            ? fallbackCat
+            : 'other_cyber_fraud';
+      return traceApi.submitVerification(
         {
           indicator_id: payload.item.id,
-          assessment_id: await assessment(payload.item.id),
+          assessment_id: row.assessment_id,
           decision: payload.decision,
-          final_category: 'other_cyber_fraud',
+          final_category: resolvedCat,
           confirmed_flags: [],
           rejected_flags: [],
+          supporting_evidence_ids: [],
           remarks: `Quick action (${payload.decision}) from Review Queue`,
           actor: user?.id ?? 'usr-supervisor-01',
         },
         user?.accessToken,
-      ),
+      );
+    },
     onSuccess: () => {
       for (const k of ['pending-notices', 'indicator', 'preflight', 'indicators'])
         void queryClient.invalidateQueries({ queryKey: [k] });
@@ -220,17 +235,19 @@ export function ReviewQueuePage() {
         header: t('queue.colIndicator'),
         accessorKey: 'canonical_value',
         cell: ({ row }) => (
-          <div>
-            <div className="font-forensic text-xs font-medium text-[var(--ink)]">
-              {defang(row.original.canonical_value)}
-            </div>
-            <div className="font-forensic mt-0.5 text-[11px] text-[var(--muted)]">
+          <div className="min-w-[180px] max-w-[260px]">
+            <Truncate
+              copy
+              value={defang(row.original.canonical_value)}
+              className="font-forensic text-xs font-medium text-[var(--ink)]"
+            />
+            <div className="font-forensic mt-0.5 truncate text-[11px] text-[var(--muted)]">
               {row.original.unit} · {row.original.district} · {row.original.registry_status}
             </div>
             {row.original.is_whitelisted && (
               <div className="mt-1 inline-flex items-center gap-1 rounded border border-[var(--hold-edge)] bg-[var(--hold-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--hold)]">
-                <AlertTriangle className="h-3 w-3" />
-                {t('queue.whitelistBanner')}
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                {t('queue.filterWhitelist')}
               </div>
             )}
           </div>
@@ -246,16 +263,22 @@ export function ReviewQueuePage() {
         accessorKey: 'risk_score',
         cell: ({ row }) => (
           <Badge className={cn('font-forensic', getRiskBadgeClass(row.original.risk_level))}>
-            {row.original.risk_score}% • {row.original.risk_level}
+            {row.original.risk_score != null ? `${row.original.risk_score}%` : '—'} •{' '}
+            {t('desk.' + row.original.risk_level, { defaultValue: row.original.risk_level })}
           </Badge>
         ),
       },
       {
         header: t('queue.colConfidence'),
         accessorKey: 'ai_confidence',
-        cell: ({ getValue }) => (
-          <span className="font-forensic text-xs">{(Number(getValue()) * 100).toFixed(0)}%</span>
-        ),
+        cell: ({ getValue }) => {
+          const val = getValue() as number | null;
+          return (
+            <span className="font-forensic text-xs">
+              {val != null ? `${(Number(val) * 100).toFixed(0)}%` : '—'}
+            </span>
+          );
+        },
       },
       {
         header: t('queue.colStatus'),
@@ -304,6 +327,45 @@ export function ReviewQueuePage() {
     { key: 'whitelist', labelKey: 'queue.filterWhitelist' },
   ];
 
+  const facetLabels: Record<keyof typeof empty, string> = {
+    q: t('common.search'),
+    risk: t('queue.colRisk'),
+    type: t('desk.type'),
+    category: t('workbench.category'),
+    from: t('desk.from'),
+    to: t('desk.to'),
+  };
+  const facetChips = (Object.keys(empty) as (keyof typeof empty)[])
+    .filter((kk) => facets[kk])
+    .map((kk) => ({
+      key: kk as string,
+      name: facetLabels[kk],
+      value: kk === 'risk' ? t('desk.' + facets[kk]) : facets[kk].replaceAll('_', ' '),
+    }));
+  const statusChip =
+    filter !== 'all'
+      ? {
+          key: '__status',
+          name: t('queue.colStatus'),
+          value: t(filterChips.find((f) => f.key === filter)!.labelKey),
+        }
+      : null;
+  const activeChips = [...(statusChip ? [statusChip] : []), ...facetChips];
+  const clearChip = (key: string) => {
+    setSelectedIndex(0);
+    if (key === '__status') setFilter('all');
+    else set({ ...facets, [key]: '' });
+  };
+  const resetAll = () => {
+    set(empty);
+    setFilter('all');
+    setSelectedIndex(0);
+  };
+
+  // Which column (by id) pins to the left / right edge during horizontal scroll.
+  const pinClass = (id: string) =>
+    id === 'canonical_value' ? 'col-pin-left' : id === 'actions' ? 'col-pin-right' : '';
+
   return (
     <div className="space-y-4">
       <div className="spread border-b border-[var(--line)] pb-3">
@@ -312,6 +374,7 @@ export function ReviewQueuePage() {
           <p className="meta mt-0.5">{t('queue.subtitle')}</p>
         </div>
         <div className="actions">
+          <span className="text-xs font-medium text-[var(--slate)]">{t('queue.sortBy')}</span>
           <select
             aria-label={t('queue.sortBy')}
             value={sortBy}
@@ -321,15 +384,6 @@ export function ReviewQueuePage() {
             <option value="confidence">{t('queue.sortConfidence')}</option>
             <option value="age">{t('queue.sortAge')}</option>
           </select>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!verify || lowRiskIds.length === 0 || bulkBenignMutation.isPending}
-            onClick={() => setBulk(true)}
-            title={t('queue.bulkBlocked')}
-          >
-            {t('queue.bulkBenign')} ({lowRiskIds.length})
-          </Button>
         </div>
       </div>
 
@@ -354,9 +408,20 @@ export function ReviewQueuePage() {
       )}
 
       {bulk && (
-        <Modal title={t('queue.bulkBenign')} close={() => setBulk(false)}>
-          <p>{t('queue.bulkBlocked')}</p>
-          <code className="font-forensic">{lowRiskIds.length}</code>
+        <Modal title={t('queue.bulkReviewTitle')} close={() => setBulk(false)}>
+          <div className="status-block info">
+            <ShieldAlert size={18} className="sb-icon" />
+            <div className="sb-body">
+              <span className="sb-title">{t('queue.bulkScope')}</span>
+              <span className="sb-text">{t('queue.bulkScopeDesc')}</span>
+            </div>
+          </div>
+          <p className="text-sm">
+            <strong className="font-forensic text-[var(--ink)]">
+              {t('queue.bulkCount', { count: lowRiskIds.length })}
+            </strong>
+          </p>
+          <p className="meta">{t('queue.bulkAudited')}</p>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setBulk(false)}>
               {t('auth.cancel')}
@@ -368,7 +433,8 @@ export function ReviewQueuePage() {
                 bulkBenignMutation.mutate();
               }}
             >
-              {t('desk.confirm')}
+              <ListChecks size={14} />
+              {t('queue.bulkApply', { count: lowRiskIds.length })}
             </Button>
           </div>
         </Modal>
@@ -393,15 +459,15 @@ export function ReviewQueuePage() {
               : key === 'type'
                 ? [...new Set(rawItems.map((r) => r.indicator_type))]
                 : key === 'category'
-                  ? FRD_FRAUD_CATEGORIES
+                  ? ALL_CLASSIFICATION_CATEGORIES
                   : null;
           const update = (value: string) => {
             set({ ...facets, [key]: value });
             setSelectedIndex(0);
           };
           return (
-            <label key={key}>
-              {label}
+            <label key={key} className="field">
+              <span>{label}</span>
               {options ? (
                 <select value={facets[key]} onChange={(e) => update(e.target.value)}>
                   <option value="">{t('queue.filterAll')}</option>
@@ -422,33 +488,73 @@ export function ReviewQueuePage() {
             </label>
           );
         })}
-        <Button
-          variant="outline"
-          onClick={() => {
-            set(empty);
-            setFilter('all');
-            setSelectedIndex(0);
-          }}
-        >
+        <Button variant="outline" disabled={!activeChips.length} onClick={resetAll}>
           {t('desk.reset')}
         </Button>
       </Card>
 
-      <div className="spread">
-        <div className="actions filter-chips">
-          {filterChips.map((f) => (
-            <Button
-              key={f.key}
-              size="sm"
-              variant={filter === f.key ? 'default' : 'outline'}
-              onClick={() => {
-                setFilter(f.key);
-                setSelectedIndex(0);
-              }}
-            >
-              {t(f.labelKey)}
-            </Button>
-          ))}
+      <div className="actions filter-chips">
+        {filterChips.map((f) => (
+          <Button
+            key={f.key}
+            size="sm"
+            variant={filter === f.key ? 'default' : 'outline'}
+            aria-pressed={filter === f.key}
+            onClick={() => {
+              setFilter(f.key);
+              setSelectedIndex(0);
+            }}
+          >
+            {t(f.labelKey)}
+          </Button>
+        ))}
+      </div>
+
+      {/* Active filters + result count on the left; bulk actions on the right
+          (kept separate from the sort control in the header) */}
+      <div className="filter-summary">
+        <div className="active-filters">
+          {activeChips.length > 0 ? (
+            <>
+              <span className="micro-label">{t('queue.activeFilters')}</span>
+              {activeChips.map((c) => (
+                <span key={c.key} className="filter-chip">
+                  {c.name}: <span className="fc-val">{c.value}</span>
+                  <button
+                    type="button"
+                    aria-label={t('queue.clearFilter', { name: c.name })}
+                    onClick={() => clearChip(c.key)}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+              <button type="button" className="textlink" onClick={resetAll}>
+                {t('queue.clearAll')}
+              </button>
+            </>
+          ) : (
+            <span className="result-count" aria-live="polite">
+              {t('queue.resultCount', { shown: items.length, total: rawItems.length })}
+            </span>
+          )}
+        </div>
+        <div className="actions">
+          {activeChips.length > 0 && (
+            <span className="result-count" aria-live="polite">
+              {t('queue.resultCount', { shown: items.length, total: rawItems.length })}
+            </span>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!verify || lowRiskIds.length === 0 || bulkBenignMutation.isPending}
+            onClick={() => setBulk(true)}
+            title={lowRiskIds.length === 0 ? t('queue.bulkNone') : t('queue.bulkScopeDesc')}
+          >
+            <ListChecks size={14} />
+            {t('queue.bulkBenign')} ({lowRiskIds.length})
+          </Button>
         </div>
       </div>
 
@@ -467,44 +573,59 @@ export function ReviewQueuePage() {
 
       <State
         loading={isLoading || records.some((r) => r.isLoading)}
-        error={error || verifyMutation.error || bulkBenignMutation.error}
-        empty={!items.length}
+        error={error || records.find((r) => r.error)?.error || verifyMutation.error || bulkBenignMutation.error}
       />
 
-      <Card className="overflow-hidden">
-        <div className="scroll max-h-[620px]">
-          <table>
-            <thead className="sticky top-0 z-10">
-              {table.getHeaderGroups().map((hg) => (
-                <tr key={hg.id}>
-                  {hg.headers.map((header) => (
-                    <th key={header.id}>
-                      {flexRender(header.column.columnDef.header, header.getContext())}
-                    </th>
+      {!isLoading && !records.some((r) => r.isLoading) && !error && !records.some((r) => r.error) ? (
+        items.length ? (
+          <Card className="table-pin overflow-hidden">
+            <div className="scroll max-h-[620px]">
+              <table className="min-w-[780px]">
+                <thead className="sticky top-0 z-10">
+                  {table.getHeaderGroups().map((hg) => (
+                    <tr key={hg.id}>
+                      {hg.headers.map((header) => (
+                        <th key={header.id} className={pinClass(header.column.id)}>
+                          {flexRender(header.column.columnDef.header, header.getContext())}
+                        </th>
+                      ))}
+                    </tr>
                   ))}
-                </tr>
-              ))}
-            </thead>
-            <tbody>
-              {table.getRowModel().rows.map((row, idx) => (
-                <tr
-                  tabIndex={-1}
-                  key={row.id}
-                  aria-selected={idx === selectedIndex}
-                  onClick={() => setSelectedIndex(idx)}
-                  className="cursor-pointer"
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
+                </thead>
+                <tbody>
+                  {table.getRowModel().rows.map((row, idx) => (
+                    <tr
+                      tabIndex={-1}
+                      key={row.id}
+                      aria-selected={idx === selectedIndex}
+                      onClick={() => setSelectedIndex(idx)}
+                      className="cursor-pointer"
+                    >
+                      {row.getVisibleCells().map((cell) => (
+                        <td key={cell.id} className={pinClass(cell.column.id)}>
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        </td>
+                      ))}
+                    </tr>
                   ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        ) : (
+          <Card className="pad">
+            <div className="empty">
+              <p className="font-semibold text-[var(--ink)]">{t('queue.noneMatchTitle')}</p>
+              <p className="meta mx-auto mt-1 max-w-sm">{t('queue.noneMatchBody')}</p>
+              {activeChips.length > 0 && (
+                <Button variant="outline" size="sm" className="mt-3" onClick={resetAll}>
+                  {t('queue.clearAll')}
+                </Button>
+              )}
+            </div>
+          </Card>
+        )
+      ) : null}
     </div>
   );
 }
