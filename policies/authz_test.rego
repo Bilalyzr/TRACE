@@ -391,3 +391,21 @@ test_decryption_scope if {
         not data.trace.authz.allow with input as {"user":{"roles":[role]},"action":"api:access"}
     }
 }
+
+test_notice_override_requires_four_eyes_and_recent_auth if {
+	not authz.allow with input as {
+		"action": "notice:override",
+		"user": {"id": "usr-sup-1", "roles": ["supervisor"], "unit": "ccw-chennai", "district": "chennai", "recent_auth": true},
+		"resource": {"unit": "ccw-chennai", "district": "chennai", "verified_by": "usr-sup-1"},
+	}
+	not authz.allow with input as {
+		"action": "notice:override",
+		"user": {"id": "usr-sup-2", "roles": ["supervisor"], "unit": "ccw-chennai", "district": "chennai", "recent_auth": false},
+		"resource": {"unit": "ccw-chennai", "district": "chennai", "verified_by": "usr-sup-1"},
+	}
+	authz.allow with input as {
+		"action": "notice:override",
+		"user": {"id": "usr-sup-2", "roles": ["supervisor"], "unit": "ccw-chennai", "district": "chennai", "recent_auth": true},
+		"resource": {"unit": "ccw-chennai", "district": "chennai", "verified_by": "usr-sup-1"},
+	}
+}

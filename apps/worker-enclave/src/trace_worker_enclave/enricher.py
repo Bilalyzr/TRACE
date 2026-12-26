@@ -209,6 +209,8 @@ class DomainEnricher:
                 "registrar": res.get("registrar") or "",
                 "registration_date": str(res.get("registration_date") or ""),
                 "expiration_date": str(res.get("expiration_date") or ""),
+                "status": [str(s) for s in (res.get("status") or [])],
+                "abuse_contact": str(res.get("abuse_contact") or ""),
                 "nameservers": res.get("nameservers") or [],
             }
             self.breaker.record_success("rdap")
@@ -224,6 +226,7 @@ class DomainEnricher:
                     "source": "whois_fallback",
                     "registrar": str(parsed.parser_output.get("registrar") or ""),
                     "created": str(parsed.parser_output.get("created") or ""),
+                    "expiration_date": str(parsed.parser_output.get("expires") or ""),
                     "rdap_error": str(rdap_exc),
                 }
                 await self._cache_set(cache_key, out)
@@ -242,12 +245,15 @@ class DomainEnricher:
             ):
                 der = ssock.getpeercert(binary_form=True)
                 if der:
+                    import hashlib
+
                     cert = x509.load_der_x509_certificate(der)
                     tls_data = {
                         "subject": cert.subject.rfc4514_string(),
                         "issuer": cert.issuer.rfc4514_string(),
                         "not_before": cert.not_valid_before_utc.isoformat(),
                         "not_after": cert.not_valid_after_utc.isoformat(),
+                        "sha256": hashlib.sha256(der).hexdigest(),
                     }
         except Exception as exc:
             tls_data = {"tls_error": str(exc)}
@@ -255,7 +261,8 @@ class DomainEnricher:
         ct_entries: list[str] = []
         if not self.breaker.is_open("crtsh") and self.limiter.allow("crtsh"):
             try:
-                async with httpx.AsyncClient(timeout=4.0) as client:
+                gw = os.environ.get("TRACE_ENRICHMENT_GATEWAY") or None
+                async with httpx.AsyncClient(timeout=4.0, proxy=gw) as client:
                     r = await client.get(f"https://crt.sh/?q={domain}&output=json")
                     if r.status_code == 200:
                         ct_entries = [

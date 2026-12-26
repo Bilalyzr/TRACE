@@ -42,9 +42,19 @@ _WALLET_RE = re.compile(
 )
 _INTL_RE = re.compile(r"(swift|iban|western\s*union|moneygram|wire\s*transfer)", re.IGNORECASE)
 _SUSP_DOMAIN_RE = re.compile(
-    r"(?:ngrok|trycloudflare|bit\.ly|tinyurl|blogspot|herokuapp|\.top$|\.xyz$|\.tk$)",
+    r"(?:ngrok|trycloudflare|bit\.ly|tinyurl|blogspot|herokuapp|\.(?:top|xyz|tk)(?:$|[/:?]))",
     re.IGNORECASE,
 )
+_KNOWN_GATEWAY_HOSTS: dict[str, tuple[str, ...]] = {
+    "razorpay": ("razorpay.com", "rzp.io", "razorpay.me"),
+    "stripe": ("stripe.com",),
+    "payu": ("payu.in", "payumoney.com"),
+    "cashfree": ("cashfree.com",),
+    "phonepe_pg": ("phonepe.com", "phon.pe"),
+    "paytm_pg": ("paytm.in", "paytm.com", "paytm.me"),
+    "ccavenue": ("ccavenue.com",),
+    "instamojo": ("instamojo.com",),
+}
 
 
 @dataclass(frozen=True)
@@ -166,7 +176,17 @@ def analyze_payment(
             ifscs.append(val)
         elif ind.indicator_type == IndicatorType.CRYPTO_ADDRESS and val not in crypto_addrs:
             crypto_addrs.append(val)
-        elif ind.indicator_type == IndicatorType.PAYMENT_LINK and val not in pay_links:
+        elif (
+            ind.indicator_type == IndicatorType.PAYMENT_LINK
+            or (
+                ind.indicator_type == IndicatorType.URL
+                and re.search(
+                    r"/(?:pay|payment|checkout|deposit|donate|billing)(?:/|$|\?)",
+                    val,
+                    re.I,
+                )
+            )
+        ) and val not in pay_links:
             pay_links.append(val)
 
     for q in upi_qrs:
@@ -251,31 +271,48 @@ def analyze_payment(
         and not any(m in modes for m in ("upi", "upi_qr", "bank_transfer", "card", "net_banking"))
     )
     anonymous_transfer = bool(
-        "crypto" in modes or "gift_cards" in modes or (bool(upi_qrs) and personal_payee)
+        "crypto" in modes
+        or "gift_cards" in modes
+        or ((bool(upi_qrs) or bool(vpa_list) or bool(bank_accounts)) and personal_payee)
     )
+    known_gw_hosts = {h for g in gw_res.gateways for h in _KNOWN_GATEWAY_HOSTS.get(g, ())}
     suspicious_links = any(
         _SUSP_DOMAIN_RE.search(lnk)
-        or (urlsplit(lnk).hostname and urlsplit(lnk).hostname != site_domain)
+        or (
+            (lh := (urlsplit(lnk).hostname or "").lower())
+            and lh != site_domain
+            and not any(lh == kh or lh.endswith("." + kh) for kh in known_gw_hosts)
+        )
         for lnk in pay_links
         if not lnk.lower().startswith("upi://")
     )
+
+    def _is_known_gateway_host(host: str) -> bool:
+        lh = host.lower()
+        return any(lh == kh or lh.endswith("." + kh) for kh in known_gw_hosts) or any(
+            g in lh for g in gw_res.gateways
+        )
+
     gateway_domain_mismatch = bool(
         gw_res.gateways
         and gw_res.checkout_domains
-        and any(d != site_domain and d not in site_domain for d in gw_res.checkout_domains)
+        and any(
+            d != site_domain and d not in site_domain and not _is_known_gateway_host(d)
+            for d in gw_res.checkout_domains
+        )
     )
     payment_page_off_domain = bool(
         gw_res.checkout_domains
         and any(
-            d != site_domain and d not in site_domain and not any(g in d for g in gw_res.gateways)
+            d != site_domain and d not in site_domain and not _is_known_gateway_host(d)
             for d in gw_res.checkout_domains
         )
     )
     gateway_unauthorised = bool(
-        gw_res.gateways
-        and (
-            (not gw_res.merchant_ids and gw_res.unidentified_gateway_activity)
-            or bool(gw_res.merchant_ids and (gateway_domain_mismatch or payment_page_off_domain))
+        gw_res.unidentified_gateway_activity
+        or (
+            gw_res.gateways
+            and bool(gw_res.merchant_ids and (gateway_domain_mismatch or payment_page_off_domain))
         )
     )
     gateway_unauthorised_status = (

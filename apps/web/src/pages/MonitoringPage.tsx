@@ -56,7 +56,10 @@ export function MonitoringPage() {
     mutationFn: async (xlsx: boolean) => {
       if (!demo && user?.accessToken) {
         const format = xlsx ? 'xlsx' : 'csv';
-        const resp = await request(`/v1/alerts/export?format=${format}`, user.accessToken);
+        const qs = new URLSearchParams({ format });
+        if (severity) qs.set('severity', severity);
+        if (openOnly) qs.set('unacked_only', 'true');
+        const resp = await request(`/v1/alerts/export?${qs.toString()}`, user.accessToken);
         save(await resp.blob(), `monitoring_alerts.${format}`);
         return;
       }
@@ -218,6 +221,9 @@ export function MonitoringPage() {
             </div>
           </Card>
         ))}
+        {!isLoading && !isError && filtered.length === 0 && (
+          <Card className="pad text-sm text-[var(--muted)]">{t('desk.empty')}</Card>
+        )}
       </div>
     </div>
   );

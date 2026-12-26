@@ -214,7 +214,18 @@ class WORMStore:
         if meta_path.exists():
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         meta["legal_hold"] = legal_hold
-        meta["retention_until"] = (datetime.now(UTC) + timedelta(days=retention_days)).isoformat()
+        new_until = datetime.now(UTC) + timedelta(days=retention_days)
+        existing_raw = meta.get("retention_until")
+        if isinstance(existing_raw, str):
+            try:
+                existing_dt = datetime.fromisoformat(existing_raw.replace("Z", "+00:00"))
+                if existing_dt.tzinfo is None:
+                    existing_dt = existing_dt.replace(tzinfo=UTC)
+                if existing_dt > new_until:
+                    new_until = existing_dt
+            except ValueError:
+                pass
+        meta["retention_until"] = new_until.isoformat()
         meta["updated_at"] = datetime.now(UTC).isoformat()
         meta_path.write_text(json.dumps(meta, sort_keys=True), encoding="utf-8")
         return meta

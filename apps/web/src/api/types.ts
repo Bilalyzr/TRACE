@@ -113,7 +113,7 @@ export interface IndicatorConsolidated {
   payment_gateway_names?: string[];
   gateway_domain?: string | null;
   beneficiary_information?: string | null;
-  anonymous_transfer: boolean;
+  anonymous_transfer: boolean | null;
   illegal_unauthorised_gateway?: string | null;
   suspicious_payment_indicator?: string | null;
   suspicious_payment_indicators: string[];

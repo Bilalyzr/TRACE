@@ -358,7 +358,10 @@ async def set_capture_legal_hold(
 ) -> dict[str, object]:
     """Configure retention and legal_hold flag on all capture artefacts (EVD-6)."""
     capture, scope = await _load_capture_scope(session, capture_id)
-    if not await opa.check_allow(action="indicator:verify", user=user, resource=scope):
+    if (user.unit, user.district) not in {
+        (scope["unit"], scope["district"]),
+        ("hq", "statewide"),
+    } or not await opa.check_allow(action="indicator:verify", user=user, resource=scope):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
     artifacts = list(

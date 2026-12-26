@@ -1038,7 +1038,12 @@ async def test_en01_mock_domain_connector_and_consolidated_fields() -> None:
         app.dependency_overrides.clear()
         if ids:
             async with sessions.begin() as cleanup:
-                for k in ("syn001_indicator_id", "syn002_indicator_id", "shared_reported_id"):
+                for k in (
+                    "syn001_indicator_id",
+                    "syn002_indicator_id",
+                    "syn_oracle_indicator_id",
+                    "shared_reported_id",
+                ):
                     row = await cleanup.get(Indicator, ids[k])
                     if row is not None:
                         await cleanup.delete(row)
@@ -1245,8 +1250,25 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
                 "human_verification_status",
                 "reviewer_remarks",
                 "action_recommended",
+                "captured_at",
             ):
                 assert field in rec1
+
+            # SYN-ORACLE oracle value assertions
+            r_oracle = await client.get(
+                f"/v1/indicators/{ids['syn_oracle_indicator_id']}",
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert r_oracle.status_code == 200
+            rec_oracle = r_oracle.json()
+            assert rec_oracle["risk_level"] == "high"
+            assert rec_oracle["red_flag_percentage"] == 60.0
+            assert rec_oracle["website_type_ai"] == "job_portal"
+            assert rec_oracle["fraud_type_ai"] == "job_fraud"
+            assert rec_oracle["fraud_type_ai"] != rec_oracle["website_type_ai"]
+            assert rec_oracle["blacklist_status"] == "not_found"
+            assert rec_oracle["captured_at"] is not None
+            assert isinstance(rec_oracle["domain_age_days"], int)
 
             # SYN-002 has insufficient evidence / failure capture
             r2 = await client.get(
@@ -1291,7 +1313,12 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
             if empty_row is not None:
                 await cleanup.delete(empty_row)
             if ids:
-                for k in ("syn001_indicator_id", "syn002_indicator_id", "shared_reported_id"):
+                for k in (
+                    "syn001_indicator_id",
+                    "syn002_indicator_id",
+                    "syn_oracle_indicator_id",
+                    "shared_reported_id",
+                ):
                     row = await cleanup.get(Indicator, ids[k])
                     if row is not None:
                         await cleanup.delete(row)

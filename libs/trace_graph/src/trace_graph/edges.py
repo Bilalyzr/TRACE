@@ -137,7 +137,25 @@ def extract_infrastructure_edges(
             pair_non_ip_edges: list[GraphEdgeCandidate] = []
 
             # 1. Exact non-IP infrastructure & payment links (INF-1)
-            shared_ns = sorted(set(a.nameservers) & set(b.nameservers))
+            _COMMODITY_NS_SUFFIXES = (
+                "cloudflare.com",
+                "domaincontrol.com",
+                "awsdns-",
+                "googledomains.com",
+                "registrar-servers.com",
+                "parking.com",
+                "bigrock.in",
+                "godaddy.com",
+                "bluehost.com",
+                "hostgator.com",
+                "azure-dns.",
+                "ns.google.",
+            )
+            shared_ns = sorted(
+                ns
+                for ns in (set(a.nameservers) & set(b.nameservers))
+                if not any(suf in ns.lower() for suf in _COMMODITY_NS_SUFFIXES)
+            )
             if shared_ns:
                 pair_non_ip_edges.append(
                     _make_edge(

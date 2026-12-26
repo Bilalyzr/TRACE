@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import date
 from typing import Any
 
@@ -54,8 +55,13 @@ class MockDomainConnector(BaseConnector):
         refresh_schedule="realtime",
         licence_note="Offline fixture mock — not for production",
         admiralty_grade=AdmiraltyGrade.B2,
-        enabled=True,
+        enabled=False,
     )
+
+    def is_enabled(self, enabled_overrides: dict[str, bool] | None = None) -> bool:
+        if enabled_overrides and self.metadata.name in enabled_overrides:
+            return enabled_overrides[self.metadata.name]
+        return os.environ.get("TRACE_ENABLE_MOCK_CONNECTORS") == "1"
 
     def __init__(self, extra_fixtures: dict[str, dict[str, Any]] | None = None) -> None:
         self._fixtures: dict[str, dict[str, Any]] = {**_DOMAIN_FIXTURES, **(extra_fixtures or {})}

@@ -237,8 +237,6 @@ async def get_consolidated_indicator_record(
     _bl_payload = dict(_bl_obs.payload or {}) if _bl_obs is not None else {}
     if _bl_obs is not None and ind.blacklist_status not in ("unknown", None):
         _blacklist_source = _bl_payload.get("source") or _bl_obs.source
-    elif ind.blacklist_status not in ("unknown", "not_found", None):
-        _blacklist_source = "internal_ccw"
     else:
         _blacklist_source = None
 
@@ -260,7 +258,12 @@ async def get_consolidated_indicator_record(
         if _do.source and _do.source not in _dom_sources:
             _dom_sources.append(_do.source)
 
-    _created_at = dom_snap.get("created_at") or _dom_obs_merged.get("created_at")
+    _created_at = (
+        dom_snap.get("created_at")
+        or _dom_obs_merged.get("created_at")
+        or _dom_obs_merged.get("registration_date")
+        or _dom_obs_merged.get("created")
+    )
     _domain_age_days = dom_snap.get("domain_age_days")
     if _domain_age_days is None:
         _domain_age_days = _dom_obs_merged.get("domain_age_days")
@@ -274,6 +277,12 @@ async def get_consolidated_indicator_record(
         except ValueError:
             _domain_age_days = None
 
+    _asn_list = (
+        _dom_obs_merged.get("asn_geo") if isinstance(_dom_obs_merged.get("asn_geo"), list) else []
+    )
+    _asn_first = _asn_list[0] if _asn_list and isinstance(_asn_list[0], dict) else {}
+    _tls_raw = _dom_obs_merged.get("tls")
+    _tls_obj: dict[str, Any] = _tls_raw if isinstance(_tls_raw, dict) else {}
     _hosting_ips = list(dom_snap.get("ips") or _dom_obs_merged.get("ips") or [])
     _gateways = list(pay_snap.get("gateways", []))
     _gw_identified = bool(_gateways or pay_snap.get("gateway_identified"))
@@ -290,8 +299,11 @@ async def get_consolidated_indicator_record(
 
     _nameservers = list(_dom_val("nameservers", record_type="NS") or [])
     _mx_records = list(_dom_val("mx_records", "mx", record_type="MX") or [])
-    _suspicious_pay_ids = list(pay_snap.get("vpas", [])) + list(
-        pay_snap.get("crypto_addresses", [])
+    _suspicious_pay_ids = (
+        list(pay_snap.get("vpas", []))
+        + list(pay_snap.get("crypto_addresses", []))
+        + list(pay_snap.get("bank_accounts", []))
+        + list(pay_snap.get("payment_links", []))
     )
     _pay_insufficient = (
         latest_ass is None
@@ -332,7 +344,7 @@ async def get_consolidated_indicator_record(
         "indicator_id": str(ind.id),
         "complaint_ids": list(dict.fromkeys(complaints)),
         "url": ind.canonical_value,
-        "final_url": latest_cap.final_url if latest_cap else ind.canonical_value,
+        "final_url": latest_cap.final_url if latest_cap else None,
         "domain": domain_val,
         "website_type_ai": cls_payload.get("website_type") or cls_payload.get("primary_category"),
         "fraud_type_ai": cls_payload.get("fraud_type") or cls_payload.get("primary_category"),
@@ -349,7 +361,9 @@ async def get_consolidated_indicator_record(
         "blacklist_confidence": _bl_payload.get("confidence") or _bl_payload.get("admiralty_grade"),
         "domain_age_days": _domain_age_days,
         "domain_created_at": _created_at,
-        "domain_expiry_date": _dom_val("expiry_date", "domain_expiry_date", "expires_at"),
+        "domain_expiry_date": _dom_val(
+            "expiry_date", "domain_expiry_date", "expires_at", "expiration_date"
+        ),
         "domain_status": _dom_val("domain_status", "status") or [],
         "registrar": _dom_val("registrar"),
         "registrar_abuse_email": _dom_val("registrar_abuse_email", "abuse_contact"),
@@ -357,25 +371,41 @@ async def get_consolidated_indicator_record(
         "mx_records": _mx_records,
         "hosting_ips": _hosting_ips,
         "historical_dns_ip": list(_dom_val("historical_ips", "historical_dns_ip") or []),
-        "hosting_provider": _dom_val("hosting_provider"),
-        "hosting_asn": _dom_val("hosting_asn", "asn"),
-        "cdn_provider": _dom_val("cdn_provider", "cdn"),
-        "tls_issuer": _dom_val("tls_issuer", "certificate_issuer"),
-        "tls_valid_until": _dom_val("tls_valid_until", "certificate_valid_until"),
+        "hosting_provider": _dom_val("hosting_provider") or _asn_first.get("org"),
+        "hosting_asn": _dom_val("hosting_asn", "asn") or _asn_first.get("asn"),
+        "cdn_provider": _dom_val("cdn_provider", "cdn", "cdn_waf"),
+        "tls_issuer": _dom_val("tls_issuer", "certificate_issuer") or _tls_obj.get("issuer"),
+        "tls_valid_until": (
+            _dom_val("tls_valid_until", "certificate_valid_until") or _tls_obj.get("not_after")
+        ),
         "domain_intel_sources": _dom_sources,
         "domain_intel_timestamp": _domain_intel_ts,
         "payment_modes": pay_snap.get("modes", []),
-        "payment_gateway": "Identified" if _gw_identified else "Not Identified",
+        "payment_gateway": (
+            "Unknown"
+            if _pay_insufficient
+            else ("Identified" if _gw_identified else "Not Identified")
+        ),
         "payment_gateway_names": _gateways,
         "gateway_domain": pay_snap.get("gateway_domain"),
-        "beneficiary_information": pay_snap.get("beneficiary_information")
-        or ("Visible" if _suspicious_pay_ids else "Not Visible"),
-        "anonymous_transfer": bool(pay_snap.get("anonymous_transfer", False)),
+        "beneficiary_information": (
+            "Unknown"
+            if _pay_insufficient
+            else (
+                pay_snap.get("beneficiary_information")
+                or ("Visible" if _suspicious_pay_ids else "Not Visible")
+            )
+        ),
+        "anonymous_transfer": (
+            None if _pay_insufficient else bool(pay_snap.get("anonymous_transfer", False))
+        ),
         "illegal_unauthorised_gateway": _illegal_unauth,
         "suspicious_payment_indicator": _suspicious_pay_str,
         "suspicious_payment_indicators": _suspicious_pay_ids,
         "payment_red_flags": payment_red_flags,
+        "payment_red_flag_count": len(payment_red_flags),
         "website_red_flags": website_red_flags,
+        "website_red_flag_count": len(website_red_flags),
         "payment_risk_percentage": (
             None if _pay_insufficient else float(pay_bd.get("percentage", 0.0) or 0.0)
         ),
@@ -384,10 +414,29 @@ async def get_consolidated_indicator_record(
             if _overall_insufficient
             else float(latest_ass.risk_score if latest_ass is not None else 0.0)
         ),
+        "triggered_criteria_count": len(payment_red_flags) + len(website_red_flags),
         "applicable_criteria_count": int(overall_bd.get("applicable_count", 0) or 0),
-        "weighted_risk_score": float(overall_bd.get("weighted_score", 0.0) or 0.0),
-        "applicable_weight_sum": float(overall_bd.get("applicable_weight_sum", 0.0) or 0.0),
-        "risk_level": "unknown" if _overall_insufficient else rat.get("final_level", "low"),
+        "raw_red_flag_percentage": (
+            None
+            if (_overall_insufficient or int(overall_bd.get("applicable_count", 0) or 0) <= 0)
+            else round(
+                (len(payment_red_flags) + len(website_red_flags))
+                / int(overall_bd.get("applicable_count", 0))
+                * 100.0,
+                2,
+            )
+        ),
+        "weighted_risk_score": (
+            None if _overall_insufficient else float(overall_bd.get("weighted_score", 0.0) or 0.0)
+        ),
+        "applicable_weight_sum": (
+            None
+            if _overall_insufficient
+            else float(overall_bd.get("applicable_weight_sum", 0.0) or 0.0)
+        ),
+        "risk_level": (
+            "unknown" if _overall_insufficient else str(rat.get("final_level", "low")).lower()
+        ),
         "ai_confidence": _ai_conf,
         "http_status": latest_cap.http_status if latest_cap else None,
         "failure_code": latest_cap.failure_code if latest_cap else None,
@@ -582,12 +631,48 @@ async def _apply_verification(
         "risk_score": assessment.risk_score,
     }
 
+    if payload.decision == VerificationStatus.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Verification decision cannot be 'pending'.",
+        )
     rat = dict(assessment.rationale or {})
     snap = dict(rat.get("input_snapshot") or {})
     new_category = payload.final_category or assessment.fraud_category
+    if payload.final_category:
+        from trace_agents import load_fraud_categories
 
-    # Recompute score incorporating analyst-confirmed / rejected flags
-    engine = RiskScoringEngine()
+        allowed_cats = {
+            c["id"] for c in load_fraud_categories() if isinstance(c, dict) and "id" in c
+        }
+        if allowed_cats and payload.final_category not in allowed_cats:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unknown fraud category: {payload.final_category}",
+            )
+
+    # Recompute score incorporating analyst-confirmed / rejected flags & active DB ruleset
+    from trace_api.db import ConfigVersion
+    from trace_scoring import RiskLevel, parse_ruleset_yaml
+
+    active_cv = (
+        (
+            await session.execute(
+                select(ConfigVersion)
+                .where(ConfigVersion.config_type == "ruleset")
+                .order_by(ConfigVersion.published_at.desc())
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    active_yaml = (active_cv.payload or {}).get("yaml_content") if active_cv is not None else None
+    engine = (
+        RiskScoringEngine(parse_ruleset_yaml(active_yaml))
+        if isinstance(active_yaml, str) and active_yaml.strip()
+        else RiskScoringEngine()
+    )
     recomputed = engine.score(snap) if snap else None
     updated_score = assessment.risk_score
     if recomputed is not None:
@@ -601,34 +686,60 @@ async def _apply_verification(
                 elif fl["id"] in conf_set:
                     fl["applicable"] = True
                     fl["triggered"] = True
-            app_w = sum(f["weight"] for f in overall_dict["flags"] if f["applicable"])
-            trig_w = sum(
-                f["weight"] for f in overall_dict["flags"] if f["applicable"] and f["triggered"]
-            )
+            app_flags = [f for f in overall_dict["flags"] if f["applicable"]]
+            trig_flags = [f for f in app_flags if f["triggered"]]
+            app_w = sum(f["weight"] for f in app_flags)
+            trig_w = sum(f["weight"] for f in trig_flags)
             updated_score = round((trig_w / app_w) * 100.0, 2) if app_w > 0 else 0.0
+            overall_dict["applicable_count"] = len(app_flags)
+            overall_dict["triggered_count"] = len(trig_flags)
+            overall_dict["insufficient_evidence"] = app_w == 0
             overall_dict["percentage"] = updated_score
             overall_dict["weighted_score"] = trig_w
             overall_dict["applicable_weight_sum"] = app_w
             rat["overall"] = overall_dict
+
+            pay_flags_all = [f for f in overall_dict["flags"] if f.get("group") == "payment"]
+            pay_app = [f for f in pay_flags_all if f["applicable"]]
+            pay_trig = [f for f in pay_app if f["triggered"]]
+            pay_app_w = sum(f["weight"] for f in pay_app)
+            pay_trig_w = sum(f["weight"] for f in pay_trig)
+            pay_pct = round((pay_trig_w / pay_app_w) * 100.0, 2) if pay_app_w > 0 else 0.0
+            rat["payment"] = {
+                **dict(rat.get("payment") or {}),
+                "applicable_count": len(pay_app),
+                "triggered_count": len(pay_trig),
+                "weighted_score": pay_trig_w,
+                "applicable_weight_sum": pay_app_w,
+                "insufficient_evidence": pay_app_w == 0,
+                "percentage": pay_pct,
+            }
         else:
             updated_score = recomputed.overall.percentage
             rat["overall"] = overall_dict
-        threshold_level = (
-            "critical"
-            if updated_score >= 75
-            else "high"
-            if updated_score >= 50
-            else "medium"
-            if updated_score >= 25
-            else "low"
-        )
-        _rank = {"low": 0, "medium": 1, "high": 2, "critical": 3}
-        override_level = recomputed.final_level.value if recomputed.overrides_applied else "low"
-        rat["final_level"] = (
-            override_level
-            if _rank.get(override_level, 0) > _rank.get(threshold_level, 0)
-            else threshold_level
-        )
+            rat["payment"] = recomputed.payment.model_dump(mode="json")
+        if overall_dict.get("insufficient_evidence"):
+            rat["final_level"] = "unknown"
+        else:
+            t_med = engine.ruleset.levels.get(RiskLevel.MEDIUM, 25.0)
+            t_high = engine.ruleset.levels.get(RiskLevel.HIGH, 50.0)
+            t_crit = engine.ruleset.levels.get(RiskLevel.CRITICAL, 75.0)
+            threshold_level = (
+                "critical"
+                if updated_score >= t_crit
+                else "high"
+                if updated_score >= t_high
+                else "medium"
+                if updated_score >= t_med
+                else "low"
+            )
+            _rank = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+            override_level = recomputed.final_level.value if recomputed.overrides_applied else "low"
+            rat["final_level"] = (
+                override_level
+                if _rank.get(override_level, 0) > _rank.get(threshold_level, 0)
+                else threshold_level
+            )
 
     rat["supporting_evidence_ids"] = payload.supporting_evidence_ids
     assessment.verification_status = payload.decision.value
@@ -1183,10 +1294,19 @@ async def create_notice_draft(
             ),
         )
 
+    if assessment.fraud_category in ("benign_legitimate", "suspicious_undetermined"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Notice generation blocked: category '{assessment.fraud_category}' "
+                "is not eligible for takedown notice."
+            ),
+        )
+
     await session.refresh(assessment, with_for_update=True)
     state = await _state(session, ind, assessment, user)
     if state["blockers"]:
-        raise HTTPException(403, "Notice blocked")
+        raise HTTPException(403, f"Notice blocked: {', '.join(state['blockers'])}")
     action = Action(
         id=uuid4(),
         assessment_id=assessment.id,
@@ -1509,10 +1629,15 @@ async def approve_override(
         not assessment
         or assessment.verification_status != "confirmed"
         or not is_recent_auth(user)
+        or user.user_id == assessment.verified_by
         or not await opa.check_allow(
             action="notice:override",
             user=user,
-            resource={"unit": assessment.unit, "district": assessment.district},
+            resource={
+                "unit": assessment.unit,
+                "district": assessment.district,
+                "verified_by": assessment.verified_by or "",
+            },
         )
     ):
         raise HTTPException(403, "Override denied")

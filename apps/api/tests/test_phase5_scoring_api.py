@@ -249,3 +249,141 @@ rules:
             assert score.payment.percentage == 60.0
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_rs01_rule_weight_change_changes_score() -> None:
+    """RS-01: changing rule P01 weight changes computed payment/overall score via engine & API."""
+    from trace_api.db import Assessment, ConfigVersion
+
+    from trace_scoring import parse_ruleset_yaml
+
+    tag = uuid4().hex[:8]
+    v1_ver = f"2027.01.01-rs01-v1-{tag}"
+    v2_ver = f"2027.01.01-rs01-v2-{tag}"
+    v1_yaml = f"""
+ruleset: rs01-delta-test
+version: "{v1_ver}"
+rules:
+  - id: P01
+    group: payment
+    title: Anonymous fund transfer
+    applicable: "payment.info_found == true"
+    condition: "payment.anonymous_transfer == true"
+    weight: 2
+    explain: "Anonymous transfer"
+  - id: P02
+    group: payment
+    title: Personal bank account
+    applicable: "payment.info_found == true"
+    condition: "payment.personal_bank_account == true"
+    weight: 2
+    explain: "Personal bank account"
+"""
+    v2_yaml = v1_yaml.replace(v1_ver, v2_ver).replace(
+        'weight: 2\n    explain: "Anonymous transfer"',
+        'weight: 5\n    explain: "Anonymous transfer"',
+    )
+    snap = {
+        "payment": {
+            "info_found": True,
+            "anonymous_transfer": True,
+            "personal_bank_account": False,
+        }
+    }
+    s1 = RiskScoringEngine(parse_ruleset_yaml(v1_yaml)).score(snap)
+    s2 = RiskScoringEngine(parse_ruleset_yaml(v2_yaml)).score(snap)
+    assert s1.payment.percentage == 50.0
+    assert s2.payment.percentage == round((5.0 / 7.0) * 100.0, 2)
+    assert s1.payment.percentage != s2.payment.percentage
+
+    rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(rsa_priv.public_key())
+    cfg_tok = _token(rsa_priv, user_id="usr-cfg-rs01", role="config_admin")
+
+    ind_id = uuid4()
+    ass: Assessment | None = None
+    sessions = get_app_sessionmaker()
+    try:
+        async with sessions() as sess:
+            sess.add(
+                Indicator(
+                    id=ind_id,
+                    indicator_type="url",
+                    canonical_value=f"https://rs01-{tag}.example.in/",
+                    unit="cyber-chennai",
+                    district="chennai",
+                )
+            )
+            await sess.flush()
+            ass = await persist_scored_assessment(
+                sess,
+                indicator_id=ind_id,
+                score_result=s1,
+                fraud_category="investment_trading_scam",
+                classification_payload={"primary_category": "investment_trading_scam"},
+                unit="cyber-chennai",
+                district="chennai",
+                model_version="qwen3-8b-instruct",
+                prompt_template_hash="a" * 64,
+            )
+
+        assert ass is not None
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            pub1 = await client.post(
+                "/v1/config/rulesets/publish",
+                json={"yaml_content": v1_yaml},
+                headers={"Authorization": f"Bearer {cfg_tok}"},
+            )
+            assert pub1.status_code == 201
+            dry1 = await client.post(
+                "/v1/config/rulesets/dry-run",
+                json={"yaml_content": v1_yaml, "limit": 50},
+                headers={"Authorization": f"Bearer {cfg_tok}"},
+            )
+            assert dry1.status_code == 200
+            pct_v1 = next(
+                d["new_percentage"]
+                for d in dry1.json()["deltas"]
+                if d["assessment_id"] == str(ass.id)
+            )
+
+            pub2 = await client.post(
+                "/v1/config/rulesets/publish",
+                json={"yaml_content": v2_yaml},
+                headers={"Authorization": f"Bearer {cfg_tok}"},
+            )
+            assert pub2.status_code == 201
+            dry2 = await client.post(
+                "/v1/config/rulesets/dry-run",
+                json={"yaml_content": v2_yaml, "limit": 50},
+                headers={"Authorization": f"Bearer {cfg_tok}"},
+            )
+            assert dry2.status_code == 200
+            pct_v2 = next(
+                d["new_percentage"]
+                for d in dry2.json()["deltas"]
+                if d["assessment_id"] == str(ass.id)
+            )
+            assert pct_v1 == 50.0
+            assert pct_v2 == round((5.0 / 7.0) * 100.0, 2)
+            assert pct_v1 != pct_v2
+    finally:
+        app.dependency_overrides.clear()
+        async with sessions.begin() as cleanup:
+            row = await cleanup.get(Indicator, ind_id)
+            if row is not None:
+                await cleanup.delete(row)
+            cfg_rows = (
+                (
+                    await cleanup.execute(
+                        select(ConfigVersion).where(ConfigVersion.version_tag.in_([v1_ver, v2_ver]))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for cr in cfg_rows:
+                await cleanup.delete(cr)

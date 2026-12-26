@@ -43,9 +43,21 @@ function makeHeaders(token?: string): HeadersInit {
   return h;
 }
 
-function failure(status = 0): never {
+function failure(status = 0, detail?: string): never {
   window.dispatchEvent(new Event(status === 401 ? 'trace-expired' : 'trace-error'));
-  throw new Error(status === 403 ? 'Forbidden' : 'Request failed');
+  throw new Error(detail || (status === 403 ? 'Forbidden' : 'Request failed'));
+}
+async function readErrorDetail(response: Response): Promise<string | undefined> {
+  try {
+    const text = await response.text();
+    if (!text) return undefined;
+    const parsed = JSON.parse(text) as { detail?: unknown };
+    return typeof parsed.detail === 'string' && parsed.detail.trim()
+      ? parsed.detail.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 export async function request(url: string, token: string, method = 'GET', body?: unknown) {
   if (USE_MOCK || !token) return failure();
@@ -54,13 +66,13 @@ export async function request(url: string, token: string, method = 'GET', body?:
     headers: makeHeaders(token),
     body: body === undefined ? undefined : JSON.stringify(body),
   }).catch(() => failure());
-  if (!response.ok) failure(response.status);
+  if (!response.ok) failure(response.status, await readErrorDetail(response));
   return response;
 }
 async function tryFetch<T>(url: string, init?: RequestInit): Promise<T | null> {
   if (USE_MOCK) return null;
   const response = await fetch(url, init).catch(() => failure());
-  if (!response.ok) failure(response.status);
+  if (!response.ok) failure(response.status, await readErrorDetail(response));
   const data = await response.json().catch(() => failure());
   if (!data) failure();
   return data as T;

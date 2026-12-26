@@ -159,6 +159,42 @@ def compute_monitor_diff(
                 details={k: diff[k] for k in ("ip", "dns", "certificate") if k in diff},
             )
         )
+    if "hosting" in diff:
+        alerts.append(
+            MandatedAlert(
+                severity="medium",
+                rule_code="MON_HOSTING_CHANGED",
+                title=f"Hosting provider changed on {curr.domain}",
+                details=diff["hosting"],
+            )
+        )
+    if "registrar" in diff:
+        alerts.append(
+            MandatedAlert(
+                severity="medium",
+                rule_code="MON_REGISTRAR_CHANGED",
+                title=f"Registrar changed on {curr.domain}",
+                details=diff["registrar"],
+            )
+        )
+    if "content" in diff:
+        alerts.append(
+            MandatedAlert(
+                severity="medium",
+                rule_code="MON_CONTENT_CHANGED",
+                title=f"Website content hash changed on {curr.domain}",
+                details=diff["content"],
+            )
+        )
+    if "new_related_domains" in diff:
+        alerts.append(
+            MandatedAlert(
+                severity="medium",
+                rule_code="MON_RELATED_DOMAIN_ADDED",
+                title=f"New related domain linked to {curr.domain}",
+                details=diff["new_related_domains"],
+            )
+        )
     if "blacklist_status" in diff and curr.blacklist_status in (
         "confirmed_blacklisted",
         "reported",
@@ -168,6 +204,15 @@ def compute_monitor_diff(
                 severity="high",
                 rule_code="MON_BLACKLIST_ESCALATED",
                 title=f"Blacklist hit detected for {curr.domain}",
+                details=diff["blacklist_status"],
+            )
+        )
+    elif "blacklist_status" in diff:
+        alerts.append(
+            MandatedAlert(
+                severity="low",
+                rule_code="MON_BLACKLIST_CHANGED",
+                title=f"Blacklist status updated on {curr.domain}",
                 details=diff["blacklist_status"],
             )
         )
@@ -259,7 +304,16 @@ def _safe_export_cell(val: object) -> str:
 def export_alerts_csv(rows: list[dict[str, Any]]) -> bytes:
     """Export monitoring alerts as UTF-8 CSV (MON-6)."""
     buf = io.StringIO()
-    cols = ["id", "indicator_id", "severity", "title", "acknowledged_by", "created_at", "details"]
+    cols = [
+        "id",
+        "indicator_id",
+        "canonical_value",
+        "severity",
+        "title",
+        "acknowledged_by",
+        "created_at",
+        "details",
+    ]
     writer = csv.DictWriter(buf, fieldnames=cols)
     writer.writeheader()
     for row in rows:
@@ -272,7 +326,16 @@ def export_alerts_xlsx(rows: list[dict[str, Any]]) -> bytes:
     buf = io.BytesIO()
     wb = xlsxwriter.Workbook(buf, {"in_memory": True, "strings_to_formulas": False})
     ws = wb.add_worksheet("MonitoringAlerts")
-    cols = ["id", "indicator_id", "severity", "title", "acknowledged_by", "created_at", "details"]
+    cols = [
+        "id",
+        "indicator_id",
+        "canonical_value",
+        "severity",
+        "title",
+        "acknowledged_by",
+        "created_at",
+        "details",
+    ]
     for c_idx, col in enumerate(cols):
         ws.write(0, c_idx, col)
     for r_idx, row in enumerate(rows, start=1):

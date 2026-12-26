@@ -132,19 +132,22 @@ async def schedule_due(sessions: async_sessionmaker[AsyncSession]) -> None:
     async with sessions.begin() as session:
         rows = (
             await session.execute(
-                text("""SELECT m.id,m.indicator_id FROM monitor_job m
+                text("""SELECT m.id,m.indicator_id,m.tier FROM monitor_job m
            WHERE m.enabled AND m.next_run_at<=now()
            AND NOT EXISTS (SELECT 1 FROM workflow_operation o WHERE o.monitor_id=m.id
            AND o.state IN ('queued','running')) ORDER BY next_run_at LIMIT 25
            FOR UPDATE OF m SKIP LOCKED""")
             )
         ).all()
-        for mid, iid in rows:
+        from trace_worker_core.monitoring.diff import TIER_SCHEDULE
+
+        for mid, iid, tier in rows:
+            _cron, seconds = TIER_SCHEDULE.get(str(tier), TIER_SCHEDULE["high"])
             await enqueue(session, iid, "monitor", monitor_id=mid)
             await session.execute(
-                text("""UPDATE monitor_job SET next_run_at=now()+interval '1 hour'
+                text("""UPDATE monitor_job SET next_run_at=now()+make_interval(secs => :secs)
                 WHERE id=:id"""),
-                dict(id=mid),
+                dict(id=mid, secs=float(seconds)),
             )
 
 

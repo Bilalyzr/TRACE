@@ -73,9 +73,7 @@ export function IndicatorWorkbenchPage() {
         ALL_CLASSIFICATION_CATEGORIES.includes(rawCat) ? rawCat : 'other_cyber_fraud',
       );
     }
-    if (rec?.reviewer_remarks) {
-      setRemarks(rec.reviewer_remarks);
-    }
+    setRemarks(rec?.reviewer_remarks ?? '');
   }, [rec]);
 
   const canVerify = hasPermission(user, 'assessment:verify');
@@ -133,7 +131,14 @@ export function IndicatorWorkbenchPage() {
     ['workbench.gateways', gatewayDisplay],
     ['workbench.gatewayDomain', rec.gateway_domain ?? '—'],
     ['workbench.beneficiaryInfo', rec.beneficiary_information ?? '—'],
-    ['workbench.anonymousTransfer', rec.anonymous_transfer ? t('common.yes') : t('common.no')],
+    [
+      'workbench.anonymousTransfer',
+      rec.anonymous_transfer == null
+        ? t('desk.insufficientEvidence')
+        : rec.anonymous_transfer
+          ? t('common.yes')
+          : t('common.no'),
+    ],
     ['workbench.illegalGateway', rec.illegal_unauthorised_gateway ?? 'No'],
     ['workbench.suspiciousPaymentFlag', rec.suspicious_payment_indicator ?? 'No'],
     ['UPI / VPA / Crypto', rec.suspicious_payment_indicators],
@@ -234,7 +239,8 @@ export function IndicatorWorkbenchPage() {
               <div className="spread">
                 <h2>{t('workbench.tabEvidence')}</h2>
                 <Badge className="font-forensic">
-                  {rec.evidence_artefact_count} · {rec.captured_at?.slice(0, 16) ?? '—'}
+                  {rec.evidence_available ? t('common.yes') : t('common.no')} ·{' '}
+                  {rec.evidence_artefact_count} · {rec.captured_at ?? '—'}
                 </Badge>
               </div>
               {!demo ? (
@@ -498,7 +504,7 @@ export function IndicatorWorkbenchPage() {
             <div className="spread">
               <h2>{t('workbench.redFlags')}</h2>
               <span className="font-forensic pill">
-                {triggeredFlags.length} / {flags.length}
+                {triggeredFlags.length} / {flags.filter((f) => f.applicable !== false).length || flags.length}
               </span>
             </div>
 
@@ -581,6 +587,24 @@ export function IndicatorWorkbenchPage() {
                 <span className="text-[var(--slate)]">{t('workbench.fraudTypeAi')}:</span>{' '}
                 <span className="font-forensic font-medium">{rec.fraud_type_ai ?? '—'}</span>
               </div>
+              <div>
+                <span className="text-[var(--slate)]">Domain / Registry:</span>{' '}
+                <span className="font-forensic font-medium">
+                  {defang(rec.domain)} · {rec.registry_status ?? '—'}
+                </span>
+              </div>
+              {rec.website_type_verified && (
+                <div>
+                  <span className="text-[var(--slate)]">Verified Category:</span>{' '}
+                  <span className="font-forensic font-medium">{rec.website_type_verified}</span>
+                </div>
+              )}
+              {rec.website_red_flags?.length > 0 && (
+                <div>
+                  <span className="text-[var(--slate)]">Website Red Flags ({rec.website_red_flags.length}):</span>{' '}
+                  <span className="font-forensic font-medium">{rec.website_red_flags.join(', ')}</span>
+                </div>
+              )}
               {rec.reviewer_remarks && (
                 <div>
                   <span className="text-[var(--slate)]">{t('workbench.savedRemarks')}:</span>{' '}

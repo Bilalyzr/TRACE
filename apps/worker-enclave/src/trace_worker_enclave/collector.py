@@ -255,14 +255,14 @@ def classify_failure_detail(
 
     if error_text:
         err = error_text.lower()
+        if "ssl" in err or "cert" in err or "tls" in err:
+            return FailureCode.F05_TLS_ERROR, "tls_error"
         if "expired" in err:
             return FailureCode.F03_DNS_NXDOMAIN, "domain_expired"
         if "err_name_not_resolved" in err or "nxdomain" in err:
             return FailureCode.F03_DNS_NXDOMAIN, "dns_nxdomain"
         if "timeout" in err or "timed out" in err:
             return FailureCode.F04_TIMEOUT, "timeout"
-        if "ssl" in err or "cert" in err or "tls" in err:
-            return FailureCode.F05_TLS_ERROR, "tls_error"
         if "too many redirects" in err or "redirect" in err:
             return FailureCode.F11_REDIRECT_LOOP, "redirect_loop"
         if "guardrail" in err:

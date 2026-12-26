@@ -98,7 +98,9 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
     rdap = obs.get("rdap", {})
     tls_wrap = obs.get("tls", {})
     tls_info = tls_wrap.get("tls", {}) if isinstance(tls_wrap, dict) else {}
-    asn_info = dns.get("asn", {}) if isinstance(dns.get("asn"), dict) else {}
+    asn_geo_list = dns.get("asn_geo") if isinstance(dns.get("asn_geo"), list) else []
+    asn_first = asn_geo_list[0] if asn_geo_list and isinstance(asn_geo_list[0], dict) else {}
+    asn_info = dns.get("asn", {}) if isinstance(dns.get("asn"), dict) else asn_first
 
     created_raw = rdap.get("registration_date") or rdap.get("created") or rdap.get("created_at")
     exp_raw = rdap.get("expiration_date") or rdap.get("expires_at")
@@ -135,7 +137,9 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
         mx_records=list(records.get("MX", []) or []),
         cdn_providers=[str(dns["cdn_waf"])] if dns.get("cdn_waf") else [],
         cert_sans=list(tls_wrap.get("ct_names", []) or []),
-        registrant_pattern=str(rdap.get("registrar") or "") or None,
+        registrant_pattern=(
+            str(rdap.get("registrant_pattern") or rdap.get("registrant_org") or "") or None
+        ),
         created_at=str(created_raw) if created_raw else None,
         expiration_date=str(exp_raw) if exp_raw else None,
         domain_status=domain_status,
@@ -165,13 +169,24 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
         for o in ti_obs
         if (o.get("payload") or {}).get("blacklist_state")
     ]
+    explicit_not_found = any(
+        (o.get("payload") or {}).get("blacklist_state") == "not_found"
+        or (
+            not (o.get("payload") or {}).get("matched")
+            and not (o.get("payload") or {}).get("error")
+            and not (o.get("payload") or {}).get("stub")
+            and (o.get("payload") or {}).get("blacklist_state") != "unknown"
+            and o.get("source") != "mock_blacklist"
+        )
+        for o in ti_obs
+    )
     if "confirmed_blacklisted" in states:
         bl_status = "confirmed_blacklisted"
     elif "reported" in states or hits:
         bl_status = "reported"
     elif "suspected" in states:
         bl_status = "suspected"
-    elif "not_found" in states or ti_obs:
+    elif explicit_not_found:
         bl_status = "not_found"
     else:
         bl_status = "unknown"
@@ -563,7 +578,11 @@ class DurableActivities:
                     and "domain" in previous.snapshot
                 ):
                     prev_snap = MonitorSnapshot.model_validate(previous.snapshot)
-                    diff_outcome = compute_monitor_diff(prev_snap, mon_snap)
+                    diff_outcome = compute_monitor_diff(
+                        prev_snap,
+                        mon_snap,
+                        actioned=(ind.registry_status == RegistryStatus.PREVIOUSLY_ACTIONED.value),
+                    )
                     if diff_outcome.changed_dimensions:
                         top_sev = "medium"
                         if any(a.severity == "critical" for a in diff_outcome.mandated_alerts):
@@ -695,7 +714,11 @@ class DurableActivities:
                 raise ValueError("Review changed after dispatch")
             if signal.decision == "confirmed":
                 ind_row = await session.get(Indicator, op.indicator_id, with_for_update=True)
-                if ind_row is not None and not ind_row.is_whitelisted:
+                if ind_row is not None and ind_row.registry_status not in (
+                    RegistryStatus.BLACKLISTED.value,
+                    RegistryStatus.PREVIOUSLY_ACTIONED.value,
+                    RegistryStatus.WHITELISTED_BENIGN.value,
+                ):
                     ind_row.registry_status = RegistryStatus.UNDER_MONITORING.value
                 tier, cron, seconds = tier_schedule_for_level(assessment.rationale["final_level"])
                 await session.merge(

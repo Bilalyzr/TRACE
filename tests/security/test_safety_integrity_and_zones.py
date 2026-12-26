@@ -226,10 +226,21 @@ def test_worm_traversal_ssrf_formula_and_docx_escape_controls(tmp_path: Path) ->
     for bad_url in (
         "http://169.254.169.254/latest/meta-data/",
         "http://nats:8222/varz",
+        "http://nats./",
+        "http://127.0.0.1/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://10.0.0.5/",
+        "http://192.168.1.1/",
         "file:///etc/passwd",
     ):
         code, _ = engine.evaluate_request(method="GET", url=bad_url, body=b"")
-        assert code == 403
+        assert code == 403, f"SSRF URL must be blocked: {bad_url}"
+
+    # Verify local WORM retention cannot be shortened
+    held = store.write_bytes(b"retention-check", namespace="evidence", ext="txt")
+    long_meta = store.set_legal_hold(held.storage_key, legal_hold=True, retention_days=365)
+    short_meta = store.set_legal_hold(held.storage_key, legal_hold=True, retention_days=30)
+    assert short_meta["retention_until"] >= long_meta["retention_until"]
 
     csv_out = format_rejection_report_csv(
         [RowRejection(sheet="=1+1", row_number=2, complaint_id="@evil", reason='=CMD|"/c calc"!A0')]

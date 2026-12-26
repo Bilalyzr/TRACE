@@ -134,9 +134,13 @@ export function NoticeDrafterPage() {
 
   const [bsa, setBsa] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
 
-  const check = useQuery<{ ready: boolean; fields: { field: string; ok: boolean }[] }>({
+  const check = useQuery<{
+    ready: boolean;
+    blockers?: string[];
+    fields: { field: string; ok: boolean }[];
+  }>({
     queryKey: [
       'preflight',
       indicatorId,
@@ -188,11 +192,11 @@ export function NoticeDrafterPage() {
 
   async function run(fn: () => Promise<void>) {
     setBusy(true);
-    setFailed(false);
+    setFailed(null);
     try {
       await fn();
-    } catch {
-      setFailed(true);
+    } catch (err) {
+      setFailed(err instanceof Error && err.message ? err.message : t('desk.requestError'));
     } finally {
       if (!demo)
         await Promise.all(
@@ -496,7 +500,12 @@ export function NoticeDrafterPage() {
 
           {failed && (
             <p role="alert" className="message danger">
-              {t('desk.requestError')}
+              {failed}
+            </p>
+          )}
+          {!demo && !!check.data?.blockers?.length && (
+            <p role="alert" className="message high">
+              {t('notice.blocked')}: {check.data.blockers.join(', ')}
             </p>
           )}
 

@@ -22,7 +22,7 @@ BASE: dict[str, Any] = {
     "payment_gateways": ["razorpay"],
     "payment_ids": ["pay.scam@ybl"],
     "related_domains": ["syn001-mirror.in"],
-    "blacklist_status": "blacklisted",
+    "blacklist_status": "confirmed_blacklisted",
     "http_status": 200,
     "available": True,
     "favicon_mmh3": 42,

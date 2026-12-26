@@ -119,7 +119,8 @@ async def export_indicators_and_ti(
 ) -> Response:
     """Export FRD-C CSV/XLSX records or verified-only STIX 2.1 / MISP bundles (RPT-2, 4)."""
     stmt = select(Indicator).order_by(Indicator.last_seen_at.desc()).limit(limit)
-    if not (user.unit == "hq" and user.district == "statewide"):
+    statewide = user.unit == "hq" and user.district == "statewide"
+    if not statewide:
         stmt = stmt.where(Indicator.unit == user.unit, Indicator.district == user.district)
     inds = (await session.execute(stmt)).scalars().all()
     ind_ids = [r.id for r in inds]
@@ -200,16 +201,21 @@ async def export_indicators_and_ti(
                 if a.id in ver_by_ass:
                     latest_ver[iid] = ver_by_ass[a.id]
 
-        comp_rows = (
-            await session.execute(
-                select(Mention.indicator_id, Complaint.external_ref)
-                .join(Complaint, Mention.complaint_id == Complaint.id)
-                .where(
-                    Mention.indicator_id.in_(ind_ids),
-                    Mention.mention_role != "victim",
-                )
+        comp_q = (
+            select(Mention.indicator_id, Complaint.external_ref)
+            .join(Complaint, Mention.complaint_id == Complaint.id)
+            .where(
+                Mention.indicator_id.in_(ind_ids),
+                Mention.mention_role != "victim",
+                Mention.is_victim_pii.is_(False),
             )
-        ).all()
+        )
+        if not statewide:
+            comp_q = comp_q.where(
+                Complaint.unit == user.unit,
+                Complaint.district == user.district,
+            )
+        comp_rows = (await session.execute(comp_q)).all()
         for iid, ext_ref in comp_rows:
             if ext_ref:
                 refs = complaint_refs.setdefault(iid, [])
@@ -236,6 +242,32 @@ async def export_indicators_and_ti(
                 if src:
                     blacklist_sources[o.indicator_id] = str(src)
 
+        dom_obs_rows = (
+            (
+                await session.execute(
+                    select(Observation)
+                    .where(
+                        Observation.indicator_id.in_(ind_ids),
+                        Observation.observation_type.in_(
+                            ("domain_intel", "dns", "rdap", "tls", "historical_dns")
+                        ),
+                    )
+                    .order_by(Observation.observed_at.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        dom_obs_merged_map: dict[Any, dict[str, Any]] = {}
+        for do in dom_obs_rows:
+            bucket = dom_obs_merged_map.setdefault(do.indicator_id, {})
+            p = dict(do.payload or {})
+            for k, v in p.items():
+                if v not in (None, "", [], {}):
+                    bucket[k] = v
+    else:
+        dom_obs_merged_map = {}
+
     records: list[dict[str, Any]] = []
     for ind in inds:
         ass = latest_ass.get(ind.id)
@@ -245,6 +277,7 @@ async def export_indicators_and_ti(
         snap = dict(rat.get("input_snapshot") or {})
         pay_snap = dict(snap.get("payment") or {})
         dom_snap = dict(snap.get("domain") or {})
+        dom_obs = dom_obs_merged_map.get(ind.id, {})
         cls_payload = dict(rat.get("classification") or {})
         pay_bd = dict(rat.get("payment") or {})
         overall_bd = dict(rat.get("overall") or {})
@@ -254,10 +287,10 @@ async def export_indicators_and_ti(
             or (overall_bd.get("applicable_weight_sum") == 0)
         )
         vstat = ass.verification_status if ass else VerificationStatus.PENDING.value
-        lvl = "unknown" if insufficient else str(rat.get("final_level") or "low")
+        lvl = "unknown" if insufficient else str(rat.get("final_level") or "low").lower()
         if verification_status and vstat != verification_status:
             continue
-        if risk_level and lvl != risk_level:
+        if risk_level and lvl != risk_level.lower():
             continue
         if format in ("stix", "misp") and (
             vstat != VerificationStatus.CONFIRMED.value
@@ -272,25 +305,59 @@ async def export_indicators_and_ti(
         web_flags = [
             f["id"] for f in all_flags if f.get("group") != "payment" and f.get("triggered")
         ]
+        app_count = int(overall_bd.get("applicable_count", 0) or 0)
+        trig_count = len(pay_flags) + len(web_flags)
+        raw_pct: float | str = (
+            "" if (insufficient or app_count <= 0) else round((trig_count / app_count) * 100.0, 2)
+        )
         gws = list(pay_snap.get("gateways") or [])
         bl_src = (
             blacklist_sources.get(ind.id) if ind.blacklist_status not in ("unknown", None) else None
         )
-        if bl_src is None and ind.blacklist_status not in ("unknown", "not_found", None):
-            bl_src = "internal_ccw"
         pay_insufficient = (
             ass is None
             or bool(pay_bd.get("insufficient_evidence"))
             or (pay_bd.get("applicable_weight_sum") == 0)
         )
-        susp_ids = list(pay_snap.get("vpas") or []) + list(pay_snap.get("crypto_addresses") or [])
+        susp_ids = (
+            list(pay_snap.get("vpas") or [])
+            + list(pay_snap.get("crypto_addresses") or [])
+            + list(pay_snap.get("bank_accounts") or [])
+            + list(pay_snap.get("payment_links") or [])
+        )
+        asn_list = dom_obs.get("asn_geo") if isinstance(dom_obs.get("asn_geo"), list) else []
+        asn_first = asn_list[0] if asn_list and isinstance(asn_list[0], dict) else {}
+        dom_ips = dom_snap.get("ips") or dom_obs.get("ips") or []
+        dom_provider = (
+            dom_snap.get("hosting_provider")
+            or dom_obs.get("hosting_provider")
+            or asn_first.get("org")
+            or ""
+        )
+        dom_asn = (
+            dom_snap.get("hosting_asn") or dom_obs.get("hosting_asn") or asn_first.get("asn") or ""
+        )
+        dom_cdn = (
+            dom_snap.get("cdn_provider")
+            or dom_obs.get("cdn_provider")
+            or dom_obs.get("cdn_waf")
+            or ""
+        )
+        dom_age = dom_snap.get("domain_age_days")
+        if dom_age is None:
+            dom_age = dom_obs.get("domain_age_days")
+        ai_conf_val: float | str = (
+            ""
+            if (insufficient or cls_payload.get("confidence") is None)
+            else float(cls_payload.get("confidence", 0.0))
+        )
         records.append(
             {
                 "indicator_id": str(ind.id),
                 "complaint_ids": ",".join(complaint_refs.get(ind.id, [])),
                 "indicator_type": ind.indicator_type,
                 "canonical_value": ind.canonical_value,
-                "final_url": cap.final_url if cap else ind.canonical_value,
+                "final_url": cap.final_url if cap and cap.final_url else "",
                 "domain": urlsplit(ind.canonical_value).hostname or ind.canonical_value,
                 "website_type_ai": cls_payload.get("website_type")
                 or cls_payload.get("primary_category"),
@@ -304,18 +371,44 @@ async def export_indicators_and_ti(
                 "registry_status": ind.registry_status,
                 "blacklist_status": ind.blacklist_status,
                 "blacklist_source": bl_src or "",
-                "domain_age_days": dom_snap.get("domain_age_days"),
-                "registrar": dom_snap.get("registrar") or "",
-                "hosting_ips": ",".join(str(ip) for ip in (dom_snap.get("ips") or [])),
-                "hosting_provider": dom_snap.get("hosting_provider") or "",
+                "domain_age_days": dom_age,
+                "registrar": dom_snap.get("registrar") or dom_obs.get("registrar") or "",
+                "hosting_ips": ",".join(str(ip) for ip in dom_ips),
+                "hosting_provider": dom_provider,
+                "hosting_asn": str(dom_asn) if dom_asn else "",
+                "cdn_provider": str(dom_cdn) if dom_cdn else "",
                 "payment_modes": ",".join(str(m) for m in (pay_snap.get("modes") or [])),
                 "payment_gateway": (
-                    "Identified"
-                    if (gws or pay_snap.get("gateway_identified"))
-                    else "Not Identified"
+                    "Unknown"
+                    if pay_insufficient
+                    else (
+                        "Identified"
+                        if (gws or pay_snap.get("gateway_identified"))
+                        else "Not Identified"
+                    )
                 ),
                 "payment_gateway_names": ",".join(str(g) for g in gws),
-                "anonymous_transfer": bool(pay_snap.get("anonymous_transfer", False)),
+                "gateway_domain": pay_snap.get("gateway_domain") or "",
+                "beneficiary_information": (
+                    "Unknown"
+                    if pay_insufficient
+                    else (
+                        pay_snap.get("beneficiary_information")
+                        or ("Visible" if susp_ids else "Not Visible")
+                    )
+                ),
+                "illegal_unauthorised_gateway": (
+                    "Requires Verification"
+                    if pay_insufficient
+                    else (
+                        "Yes"
+                        if "P08" in pay_flags
+                        else str(pay_snap.get("illegal_unauthorised_gateway") or "No")
+                    )
+                ),
+                "anonymous_transfer": (
+                    "" if pay_insufficient else bool(pay_snap.get("anonymous_transfer", False))
+                ),
                 "suspicious_payment_indicator": (
                     "Unknown"
                     if (pay_insufficient and not pay_snap.get("modes") and not susp_ids)
@@ -325,26 +418,37 @@ async def export_indicators_and_ti(
                         else "No"
                     )
                 ),
+                "suspicious_payment_indicators": ",".join(str(x) for x in susp_ids),
                 "payment_red_flags": ",".join(pay_flags),
+                "payment_red_flag_count": len(pay_flags),
                 "website_red_flags": ",".join(web_flags),
+                "website_red_flag_count": len(web_flags),
                 "payment_risk_percentage": (
                     "" if pay_insufficient else float(pay_bd.get("percentage", 0.0) or 0.0)
                 ),
                 "risk_score": "" if (insufficient or ass is None) else float(ass.risk_score),
-                "applicable_criteria_count": int(overall_bd.get("applicable_count", 0) or 0),
-                "weighted_risk_score": float(overall_bd.get("weighted_score", 0.0) or 0.0),
-                "risk_level": lvl,
-                "ai_confidence": (
-                    ""
-                    if (insufficient or cls_payload.get("confidence") is None)
-                    else float(cls_payload.get("confidence", 0.0))
+                "triggered_criteria_count": trig_count,
+                "applicable_criteria_count": app_count,
+                "raw_red_flag_percentage": raw_pct,
+                "weighted_risk_score": (
+                    "" if insufficient else float(overall_bd.get("weighted_score", 0.0) or 0.0)
                 ),
+                "applicable_weight_sum": (
+                    ""
+                    if insufficient
+                    else float(overall_bd.get("applicable_weight_sum", 0.0) or 0.0)
+                ),
+                "risk_level": lvl,
+                "ai_confidence": ai_conf_val,
                 "evidence_available": evidence_counts.get(ind.id, 0) > 0,
+                "failure_code": cap.failure_code if cap and cap.failure_code else "",
+                "failure_detail": cap.failure_detail if cap and cap.failure_detail else "",
                 "verification_status": vstat,
                 "reviewer_remarks": ver.notes if ver else "",
                 "action_recommended": rat.get(
                     "recommended_action", "verify" if insufficient else "monitor"
                 ),
+                "captured_at": cap.captured_at.isoformat() if cap else "",
                 "ruleset_version": ass.ruleset_version if ass else None,
                 "complaint_count": ind.complaint_count,
                 "cluster_id": str(ind.cluster_id) if ind.cluster_id else "",
@@ -371,7 +475,11 @@ async def export_indicators_and_ti(
                 pattern_type="stix",
                 valid_from=datetime.now(UTC),
                 labels=["malicious-activity", r["fraud_category"]],
-                confidence=max(1, min(100, round(float(r["risk_score"] or 50)))),
+                confidence=(
+                    max(1, min(100, round(float(r["ai_confidence"]) * 100)))
+                    if r["ai_confidence"] != ""
+                    else 50
+                ),
             )
             for r in records
         ]
@@ -417,23 +525,37 @@ async def export_indicators_and_ti(
         "registrar",
         "hosting_ips",
         "hosting_provider",
+        "hosting_asn",
+        "cdn_provider",
         "payment_modes",
         "payment_gateway",
         "payment_gateway_names",
+        "gateway_domain",
+        "beneficiary_information",
+        "illegal_unauthorised_gateway",
         "anonymous_transfer",
         "suspicious_payment_indicator",
+        "suspicious_payment_indicators",
         "payment_red_flags",
+        "payment_red_flag_count",
         "website_red_flags",
+        "website_red_flag_count",
         "payment_risk_percentage",
         "risk_score",
+        "triggered_criteria_count",
         "applicable_criteria_count",
+        "raw_red_flag_percentage",
         "weighted_risk_score",
+        "applicable_weight_sum",
         "risk_level",
         "ai_confidence",
         "evidence_available",
+        "failure_code",
+        "failure_detail",
         "verification_status",
         "reviewer_remarks",
         "action_recommended",
+        "captured_at",
         "ruleset_version",
         "complaint_count",
         "cluster_id",
@@ -723,7 +845,8 @@ async def update_config_kind(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown config kind: {kind}"
         )
-    if not await opa.check_allow(action="config:write", user=user, resource={}):
+    required_action = "whitelist:mutate" if kind == "whitelists" else "config:write"
+    if not await opa.check_allow(action=required_action, user=user, resource={}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
     if kind == "rulesets":
@@ -825,7 +948,8 @@ async def rollback_config_kind(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown config kind: {kind}"
         )
-    if not await opa.check_allow(action="config:write", user=user, resource={}):
+    required_action = "whitelist:mutate" if kind == "whitelists" else "config:write"
+    if not await opa.check_allow(action=required_action, user=user, resource={}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
     if kind == "rulesets":

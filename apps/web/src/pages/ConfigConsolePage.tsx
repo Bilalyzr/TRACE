@@ -75,7 +75,7 @@ export function ConfigConsolePage() {
           whitelists: t('queue.filterWhitelist'),
           psp_handles: t('config.tabPsp'),
           categories: t('config.tabCategories'),
-          weights_thresholds: t('config.tabWeights'),
+          weights: t('config.tabWeights'),
           brand_watchlist: t('config.tabBrands'),
           monitoring_tiers: t('config.tabMonitoringTiers'),
         }).map(([k, label]) => (
@@ -97,7 +97,7 @@ export function ConfigConsolePage() {
 
 function Editor({ kind }: { kind: string }) {
   const { t } = useTranslation();
-  const { user } = useAuth();
+  const { user, requireStepUpAuth } = useAuth();
   const { can } = usePermissions();
   const url = '/v1/config/' + kind;
   const token = user!.accessToken;
@@ -384,8 +384,17 @@ function Editor({ kind }: { kind: string }) {
           <p className="font-forensic text-xs">
             {kind} · {target || dry.data?.candidate_ruleset_version || tag}
           </p>
-          {write.isError && <p role="alert">{t('desk.requestError')}</p>}
-          <Button disabled={busy} onClick={() => write.mutate(target)}>
+          {write.isError && (
+            <p role="alert">{(write.error as Error)?.message || t('desk.requestError')}</p>
+          )}
+          <Button
+            disabled={busy}
+            onClick={() =>
+              demo
+                ? write.mutate(target)
+                : requireStepUpAuth(() => write.mutate(target))
+            }
+          >
             {target ? t('desk.restore') : t('config.publish')}
           </Button>
         </Modal>

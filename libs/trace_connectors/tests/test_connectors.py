@@ -32,6 +32,12 @@ async def test_connector_discovery_defaults_and_ti5_invariant() -> None:
         assert conn.is_enabled({ext_name: True}) is True
         assert conn.metadata.licence_note
 
+    # Mock connectors MUST be disabled by default in production discovery
+    for mock_name in ("mock_domain_intel", "mock_blacklist"):
+        if mock_name in connectors:
+            assert connectors[mock_name].metadata.enabled is False
+            assert connectors[mock_name].is_enabled() is False
+
     # TI-5: Blacklist/connector hits NEVER auto-confirm fraud
     ccw_miss = await connectors["internal_ccw"].lookup(
         IndicatorType.DOMAIN, "unlisted.example.invalid"

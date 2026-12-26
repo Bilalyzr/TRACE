@@ -46,23 +46,56 @@ _INTERNAL_SSRF_PORTS = frozenset({4222, 8222, 5432, 6379, 8181, 8200, 7233, 3310
 
 
 def _is_blocked_ssrf(url: str) -> bool:
+    import ipaddress
+    import socket
+
     parsed = urlsplit(url)
     if parsed.scheme.lower() not in ("http", "https"):
         return True
-    host = (parsed.hostname or "").lower()
-    if not host or host in _INTERNAL_SSRF_HOSTS:
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host or host == "localhost" or host in _INTERNAL_SSRF_HOSTS:
         return True
     if host.startswith("169.254.") or host in {"::", "::1"}:
         return True
-    try:
-        import ipaddress
+    if parsed.port in _INTERNAL_SSRF_PORTS:
+        return True
 
-        ip_obj = ipaddress.ip_address(host)
-        if ip_obj.is_unspecified or ip_obj.is_link_local:
+    allow_lab = os.environ.get("TRACE_SYNTHETIC_RANGE") == "1" and host in {
+        "scam-range",
+        "scam-range.test",
+    }
+
+    def _ip_blocked(raw: str) -> bool:
+        ip_obj = ipaddress.ip_address(raw)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if ip_obj.is_unspecified or ip_obj.is_link_local or ip_obj.is_loopback:
             return True
+        return bool(
+            not allow_lab
+            and (
+                ip_obj.is_private
+                or (
+                    isinstance(ip_obj, ipaddress.IPv4Address)
+                    and ip_obj in ipaddress.ip_network("100.64.0.0/10")
+                )
+            )
+        )
+
+    try:
+        return _ip_blocked(host)
     except ValueError:
         pass
-    return bool(parsed.port in _INTERNAL_SSRF_PORTS)
+    try:
+        for _fam, _type, _proto, _canon, sockaddr in socket.getaddrinfo(
+            host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        ):
+            ip_str = str(sockaddr[0])
+            if _ip_blocked(ip_str):
+                return True
+    except OSError:
+        return False
+    return False
 
 
 _DOMAIN_HITS: dict[str, deque[float]] = defaultdict(deque)
@@ -163,10 +196,14 @@ def response(flow: http.HTTPFlow) -> None:
         or urlsplit(flow.request.pretty_url).path.lower().endswith(DOWNLOAD_EXTENSIONS)
     )
     if is_dl and flow.response.raw_content:
-        _QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
-        download = flow.response
-        flow.response = http.Response.make(403, b"TRACE download quarantined")
-        data = download.content or download.raw_content
+        data = flow.response.content or flow.response.raw_content
         digest = hashlib.sha256(data).hexdigest()
-        (_QUARANTINE_DIR / f"{digest}.quarantine").write_bytes(data)
+        try:
+            _QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
+            (_QUARANTINE_DIR / f"{digest}.quarantine").write_bytes(data)
+        except OSError as exc:
+            _log_block(
+                "QUARANTINE_WRITE_ERROR", flow.request.method, flow.request.pretty_url, str(exc)
+            )
+        flow.response = http.Response.make(403, b"TRACE download quarantined")
         flow.response.headers["x-trace-quarantine"] = digest

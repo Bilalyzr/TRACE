@@ -377,7 +377,7 @@ export function DashboardPage() {
                     <tbody>
                       {topPriority.map((r) => {
                         const detail = detailById.get(r.id);
-                        const payPct = detail ? detail.payment_risk_percentage : r.risk_score;
+                        const payPct = detail ? detail.payment_risk_percentage : null;
                         const cat =
                           detail?.website_type_verified ||
                           detail?.fraud_type_ai ||
@@ -500,7 +500,7 @@ export function DashboardPage() {
                       {t('dashboard.verificationProgress')}
                     </span>
                     <span className="font-forensic text-xs font-semibold text-[var(--ink)]">
-                      {verifiedTotal} / {indicatorDenom}
+                      {verifiedTotal} / {k.total_indicators}
                     </span>
                   </div>
                   <div className="kpi-hairline-track">

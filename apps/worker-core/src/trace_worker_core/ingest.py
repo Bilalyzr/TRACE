@@ -225,19 +225,14 @@ def prepare_ingest_batch(
             }
             suspect = {i.canonical_value for i in candidates.indicators}
 
-            # Only explicitly victim-attributed identifiers are redacted as victim PII;
-            # unattributed narrative platform refs stay out of suspect_indicators without
-            # leaking into victim_pii.
+            # Only non-personal infrastructure indicators are auto-promoted when
+            # suspect_details is blank; payment identifiers require explicit
+            # suspect attribution so narrative victim payment IDs never leak.
             _INFRA_NO_SUSPECT_COL_TYPES = frozenset(
                 {
                     "url",
                     "domain",
                     "ip",
-                    "upi_vpa",
-                    "bank_account",
-                    "ifsc",
-                    "crypto_address",
-                    "payment_link",
                     "app_package",
                 }
             )

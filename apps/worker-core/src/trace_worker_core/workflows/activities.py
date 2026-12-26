@@ -406,6 +406,7 @@ class CoreWorkflowActivities:
         c_in = ClassificationInput(
             indicator_id=inp.indicator_id,
             url=cap.final_url or inp.url_or_value,
+            url_lookalike_features={"source_url": inp.url_or_value, "final_url": cap.final_url},
             content_claims=cnt.scoring_context,
             page_forms=cap.page_flags,
             payment_summary={
@@ -420,13 +421,13 @@ class CoreWorkflowActivities:
         res = await agent.classify(c_in)
         if res.output is None:
             return ClassificationSummary(
-                primary_category="other_cyber_fraud",
+                primary_category="suspicious_undetermined",
                 confidence=0.0,
                 rationale="Classification routed to human review.",
                 evidence_ids=ev_ids,
                 recommendation_only=True,
                 website_type="suspicious_website",
-                fraud_type="other_cyber_fraud",
+                fraud_type="suspicious_undetermined",
             )
         return ClassificationSummary(
             primary_category=res.output.primary_category,
@@ -476,8 +477,21 @@ class CoreWorkflowActivities:
             "payment": pay.scoring_context,
             "domain": {
                 "created_at": enr.created_at,
+                "expiration_date": enr.expiration_date,
+                "domain_status": list(enr.domain_status),
                 "domain_age_days": domain_age_days,
+                "registrar": enr.registrar,
+                "registrar_abuse_email": enr.registrar_abuse_email,
+                "hosting_provider": enr.hosting_provider,
+                "hosting_asn": enr.hosting_asn,
+                "cdn_provider": enr.cdn_providers[0] if enr.cdn_providers else None,
+                "nameservers": list(enr.nameservers),
+                "mx_records": list(enr.mx_records),
                 "ips": list(enr.ips),
+                "historical_ips": list(enr.historical_ips),
+                "tls_issuer": enr.tls_issuer or None,
+                "tls_valid_until": enr.tls_valid_until,
+                "tls_fingerprint": enr.tls_fingerprint or None,
                 "rdap_checked": enr.rdap_checked,
                 "whois_privacy_or_unavailable": enr.whois_privacy_or_unavailable,
                 "dns_checked": enr.dns_checked,
@@ -490,12 +504,21 @@ class CoreWorkflowActivities:
                 "ti_matched": ti.matched,
                 "tls_checked": enr.tls_checked,
                 "tls_suspicious": enr.tls_suspicious,
+                "frequent_dns_changes": len(enr.historical_ips) >= 3,
+                "dns_history_count": len(enr.historical_ips),
             },
             "content": cnt.scoring_context,
             "intelligence": {
                 "checked": has_signal_evidence,
                 "prior_ncrp_complaints": reg.prior_observations,
+                "prior_internal_reports": 1
+                if reg.registry_status in ("previously_reported", "blacklisted")
+                else 0,
+                "prior_takedown": reg.registry_status == "previously_actioned",
+                "linked_blacklisted_domains": 1 if ti.matched else 0,
                 "similar_fraud_sites": len(cnt.similar_sites),
+                "reused_payment_ids": bool(pay.vpas or pay.bank_accounts)
+                and reg.prior_observations > 0,
             },
         }
         res = self.scoring_engine.score(snapshot)

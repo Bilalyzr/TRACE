@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 
 
 def verify_capture(
-    store: WORMStore, result: CollectResult, signer: str
+    store: WORMStore, result: CollectResult, signer: str, *, require_dom: bool = True
 ) -> tuple[CaptureManifest, int]:
     if not result.manifest_uri or not result.manifest_sha256:
         raise ValueError("missing manifest")
@@ -46,7 +46,7 @@ def verify_capture(
         or manifest.target_url != str(result.url)
         or manifest.final_url != result.final_url
         or not manifest.artefacts
-        or not any(a.artifact_type == "dom_html" for a in manifest.artefacts)
+        or (require_dom and not any(a.artifact_type == "dom_html" for a in manifest.artefacts))
         or not verify_manifest_and_artefacts(manifest, store).valid
     ):
         raise ValueError("invalid capture")
@@ -148,7 +148,11 @@ class DurableBridge:
             if result.manifest_uri and result.manifest_sha256:
                 try:
                     await asyncio.to_thread(
-                        verify_capture, self.store, result, envelope.public_key_hex
+                        verify_capture,
+                        self.store,
+                        result,
+                        envelope.public_key_hex,
+                        require_dom=False,
                     )
                 except (ValueError, OSError):
                     error = "invalid_manifest"

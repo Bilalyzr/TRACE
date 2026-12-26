@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from trace_connectors.sdk import BaseConnector, ConnectorMetadata, ConnectorObservation
@@ -49,8 +50,13 @@ class MockBlacklistConnector(BaseConnector):
         refresh_schedule="realtime",
         licence_note="Offline fixture mock — not for production",
         admiralty_grade=AdmiraltyGrade.B2,
-        enabled=True,
+        enabled=False,
     )
+
+    def is_enabled(self, enabled_overrides: dict[str, bool] | None = None) -> bool:
+        if enabled_overrides and self.metadata.name in enabled_overrides:
+            return enabled_overrides[self.metadata.name]
+        return os.environ.get("TRACE_ENABLE_MOCK_CONNECTORS") == "1"
 
     def __init__(self, extra_fixtures: dict[str, tuple[str, dict[str, Any]]] | None = None) -> None:
         self._table: dict[str, tuple[str, dict[str, Any]]] = {

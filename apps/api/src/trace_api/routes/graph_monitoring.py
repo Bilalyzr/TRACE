@@ -432,27 +432,36 @@ async def export_monitoring_alerts(
     user: Annotated[UserPrincipal, Depends(require_policy("alert:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     format: Annotated[str, Query(pattern="^(csv|xlsx)$")] = "csv",
+    severity: str | None = None,
+    unacked_only: bool = False,
 ) -> Response:
-    """Export monitoring alerts as CSV or XLSX (MON-6)."""
+    """Export filtered monitoring alerts as CSV or XLSX (MON-6)."""
+    import json
+
     stmt = (
-        select(Alert, Indicator.unit, Indicator.district)
+        select(Alert, Indicator.unit, Indicator.district, Indicator.canonical_value)
         .join(Indicator, Alert.indicator_id == Indicator.id)
         .order_by(Alert.created_at.desc())
         .limit(5000)
     )
     if not (user.unit == "hq" and user.district == "statewide"):
         stmt = stmt.where(Indicator.unit == user.unit, Indicator.district == user.district)
+    if severity:
+        stmt = stmt.where(Alert.severity == severity.lower())
+    if unacked_only:
+        stmt = stmt.where(Alert.acknowledged_by.is_(None))
     rows = [
         {
             "id": str(a.id),
             "indicator_id": str(a.indicator_id),
+            "canonical_value": cv,
             "severity": a.severity,
             "title": a.title,
             "acknowledged_by": a.acknowledged_by or "",
             "created_at": a.created_at.isoformat(),
-            "details": a.details,
+            "details": json.dumps(a.details or {}, sort_keys=True),
         }
-        for a, _u, _d in (await session.execute(stmt)).all()
+        for a, _u, _d, cv in (await session.execute(stmt)).all()
     ]
     if format == "xlsx":
         return Response(

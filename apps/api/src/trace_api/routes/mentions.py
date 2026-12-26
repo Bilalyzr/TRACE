@@ -194,7 +194,17 @@ async def run_complaint_attribution(
     if not allowed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
-    res = await agent.run(narrative=complaint.narrative_redacted)
+    res = await agent.run(
+        narrative=complaint.narrative_redacted,
+        suspect_details=complaint.suspect_details or "",
+    )
+
+    from trace_api.services.ingest_service import (
+        _load_effective_whitelist,
+        is_domain_whitelisted,
+    )
+
+    suffixes, wl_domains = await _load_effective_whitelist(session)
 
     persisted_mentions: list[dict[str, object]] = []
     for m in res.merged_mentions:
@@ -206,20 +216,36 @@ async def run_complaint_attribution(
             # EXT-7: Strictly segregate victim PII; NEVER promote to indicator table
             encrypted_val = await encrypt_pii(session, m.value)
         elif m.promote_to_indicator:
+            is_wl = (
+                is_domain_whitelisted(m.canonical_value, suffixes=suffixes, domains=wl_domains)
+                if m.indicator_type.value in ("url", "domain")
+                else False
+            )
             ins = pg_insert(Indicator).values(
                 id=uuid4(),
                 indicator_type=m.indicator_type.value,
                 canonical_value=m.canonical_value,
-                registry_status=RegistryStatus.NEW.value,
+                registry_status=(
+                    RegistryStatus.WHITELISTED_BENIGN.value if is_wl else RegistryStatus.NEW.value
+                ),
+                is_whitelisted=is_wl,
                 unit=complaint.unit,
                 district=complaint.district,
                 complaint_count=1,
             )
             upsert = ins.on_conflict_do_update(
                 index_elements=["indicator_type", "canonical_value"],
-                set_={"complaint_count": Indicator.complaint_count + 1},
-            ).returning(Indicator.id)
-            indicator_id = (await session.execute(upsert)).scalar_one()
+                set_={
+                    "complaint_count": Indicator.complaint_count + 1,
+                    "registry_status": Indicator.registry_status,
+                },
+            ).returning(Indicator.id, Indicator.registry_status, Indicator.is_whitelisted)
+            row_ind = (await session.execute(upsert)).one()
+            indicator_id = row_ind.id
+            if not row_ind.is_whitelisted and row_ind.registry_status == RegistryStatus.NEW.value:
+                ind_obj = await session.get(Indicator, indicator_id)
+                if ind_obj is not None and ind_obj.complaint_count > 1:
+                    ind_obj.registry_status = RegistryStatus.PREVIOUSLY_REPORTED.value
 
         mention_row = Mention(
             id=uuid4(),

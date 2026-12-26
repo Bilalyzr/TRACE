@@ -52,7 +52,6 @@ async def get_rulesets(
     _user: Annotated[UserPrincipal, Depends(require_policy("config:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, object]:
-    active = load_ruleset()
     history = (
         (
             await session.execute(
@@ -65,13 +64,27 @@ async def get_rulesets(
         .scalars()
         .all()
     )
+    active_yaml = default_ruleset_path().read_text(encoding="utf-8")
+    active = load_ruleset()
+    if history:
+        cand_yaml = (history[0].payload or {}).get("yaml_content")
+        if isinstance(cand_yaml, str) and cand_yaml.strip():
+            try:
+                active = parse_ruleset_yaml(cand_yaml)
+                active_yaml = cand_yaml
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "Falling back to default ruleset YAML; latest ConfigVersion failed to parse"
+                )
     return {
         "default_ruleset": {
             "ruleset": active.ruleset,
             "version": active.version,
             "rule_count": len(active.rules),
             "override_count": len(active.overrides),
-            "yaml_content": default_ruleset_path().read_text(encoding="utf-8"),
+            "yaml_content": active_yaml,
         },
         "published_versions": [
             {
