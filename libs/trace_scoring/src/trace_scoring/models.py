@@ -114,6 +114,7 @@ class ScoreBreakdown(BaseModel):
 
     triggered_count: int = Field(ge=0)
     applicable_count: int = Field(ge=0)
+    raw_percentage: float = Field(default=0.0, ge=0.0, le=100.0)
     weighted_score: int = Field(ge=0)
     applicable_weight_sum: int = Field(ge=0)
     percentage: float = Field(ge=0.0, le=100.0)

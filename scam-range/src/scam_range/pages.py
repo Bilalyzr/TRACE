@@ -383,3 +383,19 @@ def render_site_14_cluster(variant: str, brand_name: str, tagline: str) -> str:
         """,
         head_extra=head_extra,
     )
+
+
+def render_syn001_job_info() -> str:
+    return _shell(
+        "SYN-001 Job Offer Verification — TRACE Lab",
+        """
+        <h1>Synthetic Job Offer Information</h1>
+        <p>Guaranteed work-from-home data entry job — pay a refundable registration fee via UPI.</p>
+        <div class="card">
+          <p>Contact: <code>reported@demo</code></p>
+          <p>UPI Fee VPA: <code>syn001.jobs@okaxis</code></p>
+          <p>Amount: Rs. 1,499 registration deposit</p>
+        </div>
+        """,
+        lab_tag="SYN001_JOB_FIXTURE",
+    )

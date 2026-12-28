@@ -240,6 +240,8 @@
   },
   "graph": {
     "suppressed": "தடுக்கப்பட்ட இணைப்புகள்",
+    "historicalAvailable": "வரலாற்று DNS/IP: உள்ளது",
+    "historicalUnavailable": "வரலாற்று DNS/IP: இல்லை",
     "evidence": "சான்று குறிப்புகள்",
     "rationale": "மதிப்பாய்வுக்கான காரணம்",
     "title": "உள்கட்டமைப்பு வரைபட உலாவி",

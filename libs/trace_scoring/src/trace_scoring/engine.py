@@ -97,10 +97,16 @@ def _build_breakdown(flags: list[EvaluatedFlag], levels: dict[RiskLevel, float])
     weighted_score = sum(f.weight for f in triggered_flags)
     applicable_weight_sum = sum(f.weight for f in applicable_flags)
     insufficient = applicable_weight_sum == 0
+    raw_pct = (
+        round((len(triggered_flags) / len(applicable_flags)) * 100.0, 2)
+        if applicable_flags
+        else 0.0
+    )
     pct = round((weighted_score / applicable_weight_sum) * 100.0, 2) if not insufficient else 0.0
     return ScoreBreakdown(
         triggered_count=len(triggered_flags),
         applicable_count=len(applicable_flags),
+        raw_percentage=raw_pct,
         weighted_score=weighted_score,
         applicable_weight_sum=applicable_weight_sum,
         percentage=pct,

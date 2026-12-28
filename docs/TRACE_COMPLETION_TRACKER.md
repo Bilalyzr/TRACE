@@ -60,13 +60,13 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 | 12.2 | Stage 2 / P0.4 | Strengthen human review, evidence refs, flag validation & approval integrity | 11.2, 12.1 | VERIFIED | `verification_notices.py` (pre-score flag check + bound evidence check + C05/C06 preserved + action recalc); OPA 17/17 |
 | 12.3 | Stage 2 / P0.6 | Resolve audit-chain finding & recovery integrity | None | VERIFIED (disposable) | `results/audit_chain_verification_phase11.md`: 31-row D-F05 copy repaired (`valid=true`), B4 `RPO=6.228s`, `RTO=23.96s` (pilot apply remains operator step) |
 | 13.1 | Stage 3 / P1.1 | Intake, narrative extraction, attribution & cross-district repeats | 11.3 | VERIFIED | `validators.py`, `extractor.py`, `language.py`, `ingest.py`, `watcher.py`, `ingest_service.py`, `registry_service.py`, `mentions.py`, `registry.py`, `verification_notices.py`, `IngestPage.tsx`; `test_phase12` (5/5), `test_phase2_benchmark` (2/2), `test_phase3` (2/2), `test_b74` (2/2), Hypothesis extract+scoring |
-| 13.2 | Stage 3 / P1.2 | Controlled capture & all 10 typed failure scenarios | 11.2, 11.3 | VERIFIED | `durable_activities.py` (`require_dom=not capture_failed`, `warc`/`qr_`/`ocr_` clean allowlist); `test_ws_a` (all 10 CA-02 + failed manifest), `test_capture_compliance`, `test_phase4_evidence_api`, `test_e2e02` (`6.5.1`–`6.5.4` live Playwright crawl tracked in `E2E-01`/`B6`) |
+| 13.2 | Stage 3 / P1.2 | Controlled capture & all 10 typed failure scenarios | 11.2, 11.3 | VERIFIED | `durable_activities.py` (`require_dom=not capture_failed`, `warc`/`qr_`/`ocr_` clean allowlist); `test_ws_a` (all 10 CA-02 + failed manifest), `test_capture_compliance`, `test_phase4_evidence_api`, `test_e2e02`, live Playwright `CA-01` (`6.5.1`–`6.5.4`, `scam-range` via `mitmproxy-guard`) |
 | 13.3 | Stage 3 / P1.3 | Domain enrichment & blacklist connector config propagation | 11.3 | VERIFIED | `trace_connectors/config.py`, `mock_domain.py`, `mock_blacklist.py`, `enricher.py`, `worker.py`, `compliance.py` (`compute_domain_age_days`, `select_matching_blacklist_observation`), `exports_config.py`, `ConfigConsolePage.tsx`; `test_ws_b`, `test_phase13_live`, `test_en01`, `test_ti01` |
 | 14.1 | Stage 4 / P1.4 | Complete all payment intelligence inputs (`analyze_payment` context & history) | 11.1–11.3, 12.1, 13.2 | VERIFIED | `workflows.py`, `activities.py` (`run_payment_analysis`), `durable_activities.py` (content→payment sequencing + `hist_payment_obs` + `P08` confirmed source), `analyzer.py` (`P01`/`P05`/`P12` refinements) |
 | 14.2 | Stage 4 / P1.5 | Complete 11-field payment risk table (`PA-02`, 60% weighted, unknown on missing) | 11.1, 14.1 | VERIFIED | `compliance.py` (`build_payment_flag_explanations`), `verification_notices.py`, `exports_config.py`, `IndicatorWorkbenchPage.tsx`, `types.ts`; `test_ws_c` (16/16 pos+ctrl + PA-02 60%), `test_phase13_live` (API/CSV/XLSX parity) |
-| 14.3 | Stage 4 / P1.6 | Explainable website scoring (50% raw / 60% weighted / High, reproducible) | 13.2–14.2 | PENDING | |
+| 14.3 | Stage 4 / P1.6 | Explainable website scoring (50% raw / 60% weighted / High, reproducible) | 13.2–14.2 | VERIFIED | `trace_scoring/{models,engine}.py` (`raw_percentage`), `routes/scoring.py` (`raw_red_flag_percentage` + normalized triggered `explanation`/`description`/`evidence_id`); `test_phase13b_pending_items.py` (`6.7.9`–`6.7.15`), `test_phase5_scoring_api.py` (3/3), `test_compliance_suite.py` (22/22) |
 | 14.4 | Stage 4 / P1.7 | Local AI classification (0.80 mock vs 0.75 fallback, context, evidence refs) | 11.3, 13.1–13.3 | PENDING | |
-| 14.5 | Stage 4 / P1.8 | Infrastructure correlation graph (all 9 edge types, CDN suppression) | 13.1–14.1 | PENDING | |
+| 14.5 | Stage 4 / P1.8 | Infrastructure correlation graph (all 9 edge types, CDN suppression) | 13.1–14.1 | VERIFIED | `routes/graph_monitoring.py` (`node_rows` scope + explicit `historical_intel_*`), `GraphExplorerPage.tsx`, `i18n/{en,ta}.json`; `test_phase13b_pending_items.py` (all 13 `EdgeType`s + commodity CDN/NS suppression + weak `historical_ip` + scope), `test_b74_graph_review.py` (2/2) |
 | 15.1 | Stage 5 / P1.9 | Consistent 24-field Section C record across DB, API, UI, CSV, XLSX | 11.1–12.2, 13.1–14.5 | PENDING | |
 | 15.2 | Stage 6 / P1.10 | Section 79(3)(b) notice drafting, gating & independent DOCX/PDF validation | 11.2–12.2, 15.1 | PENDING | |
 | 15.3 | Stage 6 / P1.11 | Periodic monitoring across all 11 dimensions (`M01`–`M11`) & alerts/exports | 12.1, 13.2–14.1, 14.5 | PENDING | |
@@ -124,16 +124,16 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [x] **6.4.5** (`VERIFIED`) Previously Actioned.
 - [x] **6.4.6** (`VERIFIED`) Whitelisted/Benign.
 - [x] **6.4.7** (`VERIFIED`) Exact repeats and lookalikes remain distinguishable.
-- [ ] **6.4.8** (`PENDING`) GR-02 — All supported infrastructure relationships carry evidence.
-- [ ] **6.4.9** (`PENDING`) Unrelated commodity-hosting domains are weakly associated or suppressed.
-- [ ] **6.4.10** (`PENDING`) Missing historical intelligence remains explicit.
-- [ ] **6.4.11** (`PENDING`) Graph visibility respects record scope.
+- [x] **6.4.8** (`VERIFIED`) GR-02 — All supported infrastructure relationships carry evidence.
+- [x] **6.4.9** (`VERIFIED`) Unrelated commodity-hosting domains are weakly associated or suppressed.
+- [x] **6.4.10** (`VERIFIED`) Missing historical intelligence remains explicit.
+- [x] **6.4.11** (`VERIFIED`) Graph visibility respects record scope.
 
 ### 6.5 Capture and Evidence (10 items)
-- [ ] **6.5.1** (`PENDING`) CA-01 — Original URL and redirect destination match.
-- [ ] **6.5.2** (`PENDING`) HTTP status, title, text and timestamp match.
-- [ ] **6.5.3** (`PENDING`) Screenshot opens and digest verifies.
-- [ ] **6.5.4** (`PENDING`) Local evidence storage is demonstrated.
+- [x] **6.5.1** (`VERIFIED`) CA-01 — Original URL and redirect destination match.
+- [x] **6.5.2** (`VERIFIED`) HTTP status, title, text and timestamp match.
+- [x] **6.5.3** (`VERIFIED`) Screenshot opens and digest verifies.
+- [x] **6.5.4** (`VERIFIED`) Local evidence storage is demonstrated.
 - [x] **6.5.5** (`VERIFIED`) CA-02 — All ten failure scenarios pass.
 - [x] **6.5.6** (`VERIFIED`) Failed capture never produces a clean finding by default.
 - [x] **6.5.7** (`VERIFIED`) CA-03 — Payment evidence package is complete.
@@ -159,13 +159,13 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [x] **6.7.6** (`VERIFIED`) PA-02 — All 11 payment risk fields are present.
 - [x] **6.7.7** (`VERIFIED`) Payment score equals 60% for the weighted fixture.
 - [x] **6.7.8** (`VERIFIED`) Missing payment evidence produces an unknown score.
-- [ ] **6.7.9** (`PENDING`) RS-01 — Raw percentage equals 50%.
-- [ ] **6.7.10** (`PENDING`) Weighted score equals 60%.
-- [ ] **6.7.11** (`PENDING`) Risk level equals High.
-- [ ] **6.7.12** (`PENDING`) Every triggered rule explains its evidence.
-- [ ] **6.7.13** (`PENDING`) Historical scoring is reproducible.
-- [ ] **6.7.14** (`PENDING`) RS-02 — Job-fraud, legitimate and ambiguous cases behave correctly.
-- [ ] **6.7.15** (`PENDING`) AI recommendation remains distinct from human verification.
+- [x] **6.7.9** (`VERIFIED`) RS-01 — Raw percentage equals 50%.
+- [x] **6.7.10** (`VERIFIED`) Weighted score equals 60%.
+- [x] **6.7.11** (`VERIFIED`) Risk level equals High.
+- [x] **6.7.12** (`VERIFIED`) Every triggered rule explains its evidence.
+- [x] **6.7.13** (`VERIFIED`) Historical scoring is reproducible.
+- [x] **6.7.14** (`VERIFIED`) RS-02 — Job-fraud, legitimate and ambiguous cases behave correctly.
+- [x] **6.7.15** (`VERIFIED`) AI recommendation remains distinct from human verification.
 
 ### 6.8 Human Review (12 items)
 - [ ] **6.8.1** (`PENDING`) RV-01 — Accept.
@@ -297,8 +297,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 ## 6. Summary Counts
 
 - **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING` (full cross-phase closure in Phases 13–17)
-- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **11 `VERIFIED` (Phase 11 `P0.1`–`P0.6`: `11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step]; Phase 12 `P1.1`: `13.1`; Phase 13 `P1.2`–`P1.5`: `13.2`, `13.3`, `14.1`, `14.2`)**, 19 `PENDING`
-- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **50 `VERIFIED` (`11` in Phase 11, `22` in Phase 12, `17` in Phase 13)**, 76 `PENDING`
+- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **13 `VERIFIED` (Phase 11 `P0.1`–`P0.6`: `11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step]; Phase 12 `P1.1`: `13.1`; Phase 13 `P1.2`–`P1.5`: `13.2`, `13.3`, `14.1`, `14.2`; Phase 13b: `14.3`, `14.5`)**, 17 `PENDING`
+- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **65 `VERIFIED` (`11` in Phase 11, `22` in Phase 12, `17` in Phase 13, `15` in Phase 13b: `6.4.8`–`6.4.11`, `6.5.1`–`6.5.4`, `6.7.9`–`6.7.15`)**, 61 `PENDING`
 - **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — 26 `PENDING`
 - **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — 13 `PENDING`
 
@@ -337,3 +337,18 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - Live disposable PostgreSQL (`0010_bind_capture_refs`) + OPA integration:
   - `test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields`: **1/1 PASS** (`C07`/`C08` exact source binding, `C09=30d` API/CSV/XLSX parity, connector mock guard `422` + atomic handoff, 11 payment fields, evidence-free `Unknown`)
   - `trace_test` regression batch (`test_phase12` 5/5, `test_phase11` 4/4, `test_phase7` 6/6, `test_phase5_scoring_api` 3/3, `test_phase4_evidence_api` 1/1, `test_ws_a_failed_capture_manifest_verified_without_dom` 1/1): **20/20 PASS**
+
+## 10. Phase 13b Verification Evidence (`6.4.8`–`6.4.11`, `6.5.1`–`6.5.4`, `6.7.9`–`6.7.15`)
+
+- `ruff check` (all changed Python files + `test_phase13b_pending_items.py`): **0 errors**
+- `mypy libs apps/api/src apps/worker-core/src`: **0 issues (119 source files)**
+- `apps/web` (`tsc --noEmit`, `eslint src e2e --max-warnings=0`, `vitest run`): **0 errors, 25/25 PASS**
+- Host unit tests (`scam_range`, `trace_graph`, `trace_scoring`): **12/12 PASS**
+- Worker-core compliance suite (`apps/worker-core/tests/test_compliance_suite.py`): **22/22 PASS**
+- Real live Playwright Chromium capture (`trace-worker-enclave:latest` → `http://mitmproxy-guard:8888` → `scam-range` `/sites/syn001-job` `302` → `/sites/syn001-job-info` `200`, `TRACE_SYNTHETIC_RANGE=1`): **PASS (`CA01_LIVE_OK`)**
+  - Redirect chain recorded: `302` → `200` (`945.29 ms`), title `SYN-001 Job Offer Verification — TRACE Lab`, UTC timestamp, 8 artefacts stored locally in WORM layout (`<sha256[:2]>/<sha256>.<ext>`), 3 valid PNG screenshots (`412x915` mobile full/viewport + `1366x768` desktop full), `MANIFEST_VERIFY: valid=True checked_artefacts=7 signature_valid=True`
+- Live disposable PostgreSQL (`0010_bind_capture_refs`) + OPA integration (isolated per-test processes to prevent cross-loop `asyncpg` pool reuse):
+  - `apps/api/tests/test_phase13b_pending_items.py`: **5/5 PASS** (all 13 `EdgeType`s + evidence + commodity CDN/NS suppression, explicit `historical_intel_*` + out-of-scope `403`, real CA-01 WORM `/verify` + `/manifest` + `/artefacts/{sha256}`, `syn001-oracle-v1` raw `50.0%` / weighted `60.0%` / `high` + triggered explanations + historical replay after `v2` + AI vs human verification separation)
+  - `test_b74_graph_review.py`: **1/1 PASS** on clean schema-cloned DB `trace_p13b_clean_test` (dropped cleanly) + **1/1 PASS** (`test_gr01_all_six_registry_statuses_returned`)
+  - Regression batch (`test_phase5_scoring_api` 3/3, `test_phase4_evidence_api` 1/1, `test_phase7_verification_notices_exports` 5/5): **9/9 PASS** (total 10/10 with `test_gr01`)
+  - `test_phase11_safety_gates` & `test_phase12_intake_attribution_registry`: **PASS** (passed earlier inside `task-5999` multi-file invocation)

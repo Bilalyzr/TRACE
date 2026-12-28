@@ -185,6 +185,7 @@ export const traceApi = {
   ): Promise<{
     ruleset_version: string;
     flags: ExplainFlag[];
+    raw_red_flag_percentage?: number | null;
     overrides_applied?: unknown[];
     notice_blocked?: boolean;
     applicable_count?: number;
@@ -213,6 +214,8 @@ export const traceApi = {
       const flags = raw.flags ?? [...(raw.payment?.flags ?? []), ...(raw.overall?.flags ?? [])];
       return {
         ...raw,
+        raw_red_flag_percentage:
+          (raw as { raw_red_flag_percentage?: number | null }).raw_red_flag_percentage ?? null,
         applicable_count: raw.overall?.applicable_count,
         triggered_count: raw.overall?.triggered_count,
         weighted_score: raw.overall?.weighted_score,
@@ -370,12 +373,18 @@ export const traceApi = {
     edges: GraphEdge[];
     hypotheses: WeakEdgeHypothesis[];
     suppression?: { suppressed_cdn_ip_edges: number; evaluated_at: string } | null;
+    historical_intel_available?: boolean;
+    historical_intel_status?: 'available' | 'unavailable';
+    historical_intel_note?: string | null;
     disclaimer?: string | null;
   }> {
     const live = await tryFetch<{
       elements: { nodes: GraphNode[]; edges: GraphEdge[] };
       hypotheses: WeakEdgeHypothesis[];
       suppression?: { suppressed_cdn_ip_edges: number; evaluated_at: string } | null;
+      historical_intel_available?: boolean;
+      historical_intel_status?: 'available' | 'unavailable';
+      historical_intel_note?: string | null;
       disclaimer?: string | null;
     }>(`/v1/indicators/${indicatorId}/graph?depth=${depth}`, { headers: makeHeaders(token) });
     if (live?.elements) {
@@ -383,6 +392,9 @@ export const traceApi = {
         ...live.elements,
         hypotheses: live.hypotheses,
         suppression: live.suppression,
+        historical_intel_available: live.historical_intel_available,
+        historical_intel_status: live.historical_intel_status,
+        historical_intel_note: live.historical_intel_note,
         disclaimer: live.disclaimer,
       };
     }

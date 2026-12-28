@@ -130,6 +130,7 @@ export interface IndicatorConsolidated {
   website_red_flags: string[];
   payment_risk_percentage: number | null;
   red_flag_percentage: number | null;
+  raw_red_flag_percentage?: number | null;
   applicable_criteria_count?: number;
   weighted_risk_score?: number;
   applicable_weight_sum?: number;
@@ -191,6 +192,7 @@ export interface GraphEdge {
     strength: 'exact' | 'weak' | 'similarity';
     weight: number;
     evidence?: string;
+    evidence_ref?: Record<string, unknown>;
   };
 }
 

@@ -490,6 +490,17 @@ export function GraphExplorerPage() {
                 {t('graph.suppressed')}: {data.suppression.suppressed_cdn_ip_edges}
               </Badge>
             )}
+            {!demo && data?.historical_intel_status && (
+              <Badge
+                data-testid="historical-intel-badge"
+                className={`font-forensic ${data.historical_intel_available ? 'low' : 'muted'}`}
+                title={data.historical_intel_note ?? undefined}
+              >
+                {data.historical_intel_available
+                  ? t('graph.historicalAvailable')
+                  : t('graph.historicalUnavailable')}
+              </Badge>
+            )}
           </span>
         </div>
       </Card>

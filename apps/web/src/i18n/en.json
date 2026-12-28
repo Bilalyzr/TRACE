@@ -241,6 +241,8 @@
   },
   "graph": {
     "suppressed": "Suppressed shared-host links",
+    "historicalAvailable": "Historical DNS/IP: Available",
+    "historicalUnavailable": "Historical DNS/IP: Unavailable",
     "evidence": "Evidence references",
     "rationale": "Review rationale",
 

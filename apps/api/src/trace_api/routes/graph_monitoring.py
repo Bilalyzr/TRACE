@@ -17,7 +17,7 @@ from trace_worker_core.monitoring import export_alerts_csv, export_alerts_xlsx
 
 from trace_api.audit import AuditService
 from trace_api.auth import OPAClient, get_current_user, get_opa_client, require_policy
-from trace_api.db.models import Alert, Cluster, Edge, Indicator
+from trace_api.db.models import Alert, Cluster, Edge, Indicator, Observation
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_api.services.ingest_service import _load_effective_whitelist, is_domain_whitelisted
 from trace_domain import IndicatorType, RegistryStatus, UserPrincipal
@@ -108,7 +108,15 @@ async def get_indicator_graph(
     ]
 
     node_rows = (
-        (await session.execute(select(Indicator).where(Indicator.id.in_(list(relevant_ids)))))
+        (
+            await session.execute(
+                select(Indicator).where(
+                    Indicator.id.in_(list(relevant_ids)),
+                    Indicator.unit == scope[0],
+                    Indicator.district == scope[1],
+                )
+            )
+        )
         .scalars()
         .all()
     )
@@ -196,10 +204,44 @@ async def get_indicator_graph(
         .mappings()
         .first()
     )
+    scoped_ids = list(relevant_ids)
+    hist_obs_hit = (
+        await session.execute(
+            select(Observation.id)
+            .where(
+                Observation.indicator_id.in_(scoped_ids),
+                Observation.observation_type == "historical_dns",
+            )
+            .limit(1)
+        )
+    ).first()
+    hist_sig_hit = (
+        await session.execute(
+            text(
+                """SELECT 1 FROM workflow_operation
+                WHERE indicator_id = ANY(:ids)
+                AND jsonb_typeof(signals->'historical_ips') = 'array'
+                AND jsonb_array_length(signals->'historical_ips') > 0
+                LIMIT 1"""
+            ),
+            {"ids": scoped_ids},
+        )
+    ).first()
+    historical_intel_available = bool(hist_obs_hit is not None or hist_sig_hit is not None)
     return {
         **result,
         "hypotheses": hypotheses,
         "suppression": dict(suppression) if suppression else None,
+        "historical_intel_available": historical_intel_available,
+        "historical_intel_status": "available" if historical_intel_available else "unavailable",
+        "historical_intel_note": (
+            "Historical DNS/IP observations are present for scoped indicators."
+            if historical_intel_available
+            else (
+                "Historical DNS/IP intelligence is unavailable; "
+                "absence of history does not imply absence of prior infrastructure links."
+            )
+        ),
         "disclaimer": (
             "Graph edges reflect technical infrastructure or content similarity only; "
             "a shared hosting or correlation link is not proof of common ownership."

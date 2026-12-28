@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from scam_range.assets import (
     generate_bank_ocr_png,
@@ -34,6 +34,7 @@ from scam_range.pages import (
     render_site_12_captcha_gate,
     render_site_13_hostile_trap,
     render_site_14_cluster,
+    render_syn001_job_info,
 )
 
 VALID_SLUGS = {slug for slug, _, _ in SITE_CATALOG}
@@ -191,6 +192,18 @@ def site_14_c() -> str:
         "Apex Gold Returns",
         "Zero-risk digital gold staking with daily payouts.",
     )
+
+
+@app.get("/sites/syn001-job")
+def syn001_job_redirect() -> RedirectResponse:
+    """Synthetic 302 redirect target for CA-01 live capture verification."""
+    return RedirectResponse(url="/sites/syn001-job-info", status_code=302)
+
+
+@app.get("/sites/syn001-job-info", response_class=HTMLResponse)
+def syn001_job_info() -> str:
+    """Synthetic job-offer landing page reached after /sites/syn001-job redirect."""
+    return render_syn001_job_info()
 
 
 @app.get("/static/cluster/favicon.ico")

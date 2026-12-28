@@ -260,25 +260,49 @@ async def explain_assessment(
 
     rat = dict(row.rationale or {})
     capture_id = rat.get("capture_id")
-    if capture_id:
-        # Durable assessment capture is the collection-level citation for triggered flags.
-        for group in ("payment", "overall"):
-            value = rat.get(group)
-            if isinstance(value, dict):
-                rat[group] = {
-                    **value,
-                    "flags": [
-                        {**flag, "evidence_id": flag.get("evidence_id") or capture_id}
-                        if flag.get("triggered")
-                        else flag
-                        for flag in value.get("flags", [])
-                    ],
-                }
+    # Ensure every triggered flag carries a non-empty explanation/description and evidence citation.
+    for group in ("payment", "overall"):
+        value = rat.get(group)
+        if isinstance(value, dict):
+            norm_flags = []
+            for flag in value.get("flags", []):
+                if flag.get("triggered"):
+                    expl = str(
+                        flag.get("explanation")
+                        or flag.get("description")
+                        or flag.get("title")
+                        or ""
+                    ).strip()
+                    norm_flags.append(
+                        {
+                            **flag,
+                            "explanation": expl,
+                            "description": expl,
+                            "evidence_id": flag.get("evidence_id") or capture_id,
+                        }
+                    )
+                else:
+                    norm_flags.append(flag)
+            rat[group] = {**value, "flags": norm_flags}
+
+    raw_ov = rat.get("overall")
+    overall_bd: dict[str, Any] = raw_ov if isinstance(raw_ov, dict) else {}
+    overall_insufficient = bool(overall_bd.get("insufficient_evidence"))
+    app_cnt = int(overall_bd.get("applicable_count", 0) or 0)
+    trig_cnt = int(overall_bd.get("triggered_count", 0) or 0)
+    if overall_insufficient or app_cnt <= 0:
+        raw_red_flag_pct: float | None = None
+    elif overall_bd.get("raw_percentage") is not None:
+        raw_red_flag_pct = float(overall_bd["raw_percentage"])
+    else:
+        raw_red_flag_pct = round((trig_cnt / app_cnt) * 100.0, 2)
+
     return {
         "assessment_id": str(row.id),
         "indicator_id": str(row.indicator_id),
         "fraud_category": row.fraud_category,
         "risk_score": row.risk_score,
+        "raw_red_flag_percentage": raw_red_flag_pct,
         "verification_status": row.verification_status,
         "whitelisted_conflict": row.whitelisted_conflict,
         "ruleset_version": row.ruleset_version,
