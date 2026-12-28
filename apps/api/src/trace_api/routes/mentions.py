@@ -440,9 +440,7 @@ async def correct_complaint_mentions(
                     eff_canon = canonicalize_indicator(eff_type, p_val)
                     if eff_canon is not None:
                         is_wl = (
-                            is_domain_whitelisted(
-                                eff_canon, suffixes=suffixes, domains=wl_domains
-                            )
+                            is_domain_whitelisted(eff_canon, suffixes=suffixes, domains=wl_domains)
                             if eff_type.value in ("url", "domain")
                             else False
                         )

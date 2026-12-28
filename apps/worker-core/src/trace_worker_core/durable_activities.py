@@ -115,9 +115,7 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
         or rdap.get("created_at")
         or dom_intel.get("created_at")
     )
-    exp_raw = (
-        rdap.get("expiration_date") or rdap.get("expires_at") or dom_intel.get("expires_at")
-    )
+    exp_raw = rdap.get("expiration_date") or rdap.get("expires_at") or dom_intel.get("expires_at")
     status_raw = rdap.get("status")
     domain_status = [str(s) for s in status_raw] if isinstance(status_raw, list) else []
 
@@ -145,9 +143,7 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
 
     ips = list(records.get("A", []) or dns.get("ips", []) or dom_intel.get("ips", []))
     ns_list = list(
-        records.get("NS", [])
-        or rdap.get("nameservers", [])
-        or dom_intel.get("nameservers", [])
+        records.get("NS", []) or rdap.get("nameservers", []) or dom_intel.get("nameservers", [])
     )
     mx_list = list(records.get("MX", []) or dom_intel.get("mx_records", []))
     enr = EnrichmentOutcome(
@@ -179,10 +175,7 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
             or ""
         ),
         hosting_asn=str(
-            asn_info.get("asn")
-            or dns.get("hosting_asn")
-            or dom_intel.get("hosting_asn")
-            or ""
+            asn_info.get("asn") or dns.get("hosting_asn") or dom_intel.get("hosting_asn") or ""
         ),
         registrar=str(rdap.get("registrar") or dom_intel.get("registrar") or ""),
         tls_issuer=str(tls_info.get("issuer") or dom_intel.get("tls_issuer") or ""),

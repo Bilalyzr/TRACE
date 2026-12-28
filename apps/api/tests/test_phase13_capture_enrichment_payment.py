@@ -170,9 +170,11 @@ def test_ws_a_failed_capture_manifest_verified_without_dom(tmp_path: Path) -> No
     """verify_capture(..., require_dom=False) accepts signed failed captures lacking dom_html."""
     store = WORMStore(tmp_path / "worm")
     key = ed25519.Ed25519PrivateKey.generate()
-    pub_hex = key.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    ).hex()
+    pub_hex = (
+        key.public_key()
+        .public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        .hex()
+    )
     jid = uuid4()
     cid = uuid4()
     note = store.write_bytes(b"timeout", namespace="evidence", ext="txt")
@@ -195,9 +197,11 @@ def test_ws_a_failed_capture_manifest_verified_without_dom(tmp_path: Path) -> No
     m_stored = store.write_bytes(
         manifest.model_dump_json().encode("utf-8"), namespace="evidence", ext="json"
     )
+    from pydantic import AnyHttpUrl
+
     res = CollectResult(
         job_id=jid,
-        url="http://trace-unavailable.test/offer",
+        url=AnyHttpUrl("http://trace-unavailable.test/offer"),
         success=False,
         http_status=None,
         failure_code=FailureCode.F04_TIMEOUT,
@@ -277,9 +281,11 @@ async def test_ws_b_connector_config_propagation_mock_guard_and_ti_states(
     )
     core_key = ed25519.Ed25519PrivateKey.generate()
     enc_key = ed25519.Ed25519PrivateKey.generate()
-    core_pub = core_key.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    ).hex()
+    core_pub = (
+        core_key.public_key()
+        .public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        .hex()
+    )
     req = EnrichRequest(job_id=uuid4(), domain="trace-fixture.test")
     req_env = sign_nats_envelope(subject="enrich.request", model=req, private_key=core_key)
     out_bytes = await process_enrich_message(
@@ -345,9 +351,7 @@ async def test_ws_c_all_16_payment_flags_positive_and_control_pairs() -> None:
 
     # P01 + P13: anonymous/personal QR vs named corporate merchant QR
     anon_qr = generate_upi_qr_png("upi://pay?pa=anon@okicici")
-    corp_qr = generate_upi_qr_png(
-        "upi://pay?pa=acmecorp@okicici&pn=Acme+Corp+Pvt+Ltd&mc=5411"
-    )
+    corp_qr = generate_upi_qr_png("upi://pay?pa=acmecorp@okicici&pn=Acme+Corp+Pvt+Ltd&mc=5411")
     p01_pos = analyze_payment(site_url="https://a.example.in", images=[anon_qr])
     p01_neg = analyze_payment(
         site_url="https://a.example.in",
@@ -377,7 +381,11 @@ async def test_ws_c_all_16_payment_flags_positive_and_control_pairs() -> None:
         "https://c.example.in",
         200,
         visible_text="Pay SBI via randomguy99@okicici",
-        images_b64=[base64.b64encode(generate_upi_qr_png("upi://pay?pa=randomguy99@okicici&pn=Ramesh+Sharma")).decode()],
+        images_b64=[
+            base64.b64encode(
+                generate_upi_qr_png("upi://pay?pa=randomguy99@okicici&pn=Ramesh+Sharma")
+            ).decode()
+        ],
     )
     cap_good = CaptureOutcome(
         True,
@@ -386,7 +394,9 @@ async def test_ws_c_all_16_payment_flags_positive_and_control_pairs() -> None:
         visible_text="Pay Acme Corp via acmecorp.pay@okicici",
         images_b64=[
             base64.b64encode(
-                generate_upi_qr_png("upi://pay?pa=acmecorp.pay@okicici&pn=Acme+Corp+Pvt+Ltd&mc=5411")
+                generate_upi_qr_png(
+                    "upi://pay?pa=acmecorp.pay@okicici&pn=Acme+Corp+Pvt+Ltd&mc=5411"
+                )
             ).decode()
         ],
     )

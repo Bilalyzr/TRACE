@@ -167,10 +167,15 @@ def test_p05_privacy_markers_and_query_url_contract_isolation(tmp_path: Path) ->
     assert "http://trace-priv.example.in/pay" in extracted_vals
 
     # COL-12 contract forbids query strings, credentials, fragments, and extra fields
+    from pydantic import AnyHttpUrl
+
     with pytest.raises(ValidationError):
-        CollectRequest(url="http://trace-priv.test/pay?victim=secret991")
+        CollectRequest(url=AnyHttpUrl("http://trace-priv.test/pay?victim=secret991"))
     with pytest.raises(ValidationError):
-        CollectRequest(url="http://trace-priv.test/pay", victim_pii="secret")  # type: ignore[call-arg]
+        CollectRequest(
+            url=AnyHttpUrl("http://trace-priv.test/pay"),
+            victim_pii="secret",  # type: ignore[call-arg]
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +284,7 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
         )
         cap = Capture(
             id=cap_id,
-            indicator_id=ind_id,  # type: ignore[arg-type]
+            indicator_id=ind_id,
             job_id=job_id,
             target_url=target_url,
             final_url=target_url,

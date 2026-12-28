@@ -100,10 +100,7 @@ def select_matching_blacklist_observation(
             matched = payload.get("matched")
             if target == "not_found" and matched is False:
                 return obs, source
-            if (
-                target in ("confirmed_blacklisted", "reported", "suspected")
-                and matched is True
-            ):
+            if target in ("confirmed_blacklisted", "reported", "suspected") and matched is True:
                 return obs, source
     return None, None
 

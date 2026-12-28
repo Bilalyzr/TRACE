@@ -417,9 +417,7 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
     md_tok = _tok(
         rsa_priv, sub=f"p12-md-{tag}", role="analyst", unit="cyber-madurai", district="madurai"
     )
-    hq_tok = _tok(
-        rsa_priv, sub=f"p12-hq-{tag}", role="supervisor", unit="hq", district="statewide"
-    )
+    hq_tok = _tok(rsa_priv, sub=f"p12-hq-{tag}", role="supervisor", unit="hq", district="statewide")
     chennai_h = {"Authorization": f"Bearer {ch_tok}"}
     madurai_h = {"Authorization": f"Bearer {md_tok}"}
     hq_h = {"Authorization": f"Bearer {hq_tok}"}
@@ -445,8 +443,7 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
             ],
             [
                 f"P12-CH-SYN1-{tag}",
-                manifest["syn_001"]["languages"]["english_narrative"]
-                + f" UPI narr{tag}@okicici",
+                manifest["syn_001"]["languages"]["english_narrative"] + f" UPI narr{tag}@okicici",
                 "http://trace-fixture.test/job, reported@demo",
                 "victim@demo",
                 "chennai",
@@ -555,9 +552,7 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
                     (
                         await sess.execute(
                             select(Complaint).where(
-                                Complaint.ncrp_id.in_(
-                                    [f"P12-CH-SYN1-{tag}", f"P12-CH-SYN2-{tag}"]
-                                )
+                                Complaint.ncrp_id.in_([f"P12-CH-SYN1-{tag}", f"P12-CH-SYN2-{tag}"])
                             )
                         )
                     )
@@ -604,9 +599,7 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
                 for m in m_list
             )
             assert any(m["mention_role"] == "platform_reference" for m in m_list)
-            narr_upi_m = next(
-                m for m in m_list if f"narr{tag}@okicici" in m["context_snippet"]
-            )
+            narr_upi_m = next(m for m in m_list if f"narr{tag}@okicici" in m["context_snippet"])
             assert narr_upi_m["mention_role"] == "unknown"
             assert narr_upi_m["needs_review"] is True
             assert narr_upi_m["indicator_id"] is None
@@ -678,9 +671,7 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
             assert lka.status_code == 200
             assert lka.json()["homoglyph"]["is_confusable"] is True
             assert inspect_homoglyphs("hdfcb\u0430nk.com").skeleton == "hdfcbank.com"
-            assert any(
-                "homoglyph_idn" in m["signals"] for m in lka.json()["watchlist_matches"]
-            )
+            assert any("homoglyph_idn" in m["signals"] for m in lka.json()["watchlist_matches"])
 
             # 4. Cross-district ABAC on shared canonical indicator (reported@demo)
             md_csv = _build_csv(
@@ -709,9 +700,7 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
             batch_ids.append(UUID(r_md.json()["batch_id"]))
 
             # Madurai sees reported@demo with scoped complaint_count == 1 (never Chennai's 2!)
-            md_list = await client.get(
-                "/v1/indicators?q=reported@demo", headers=madurai_h
-            )
+            md_list = await client.get("/v1/indicators?q=reported@demo", headers=madurai_h)
             assert md_list.status_code == 200
             md_rep = next(x for x in md_list.json() if x["id"] == str(rep_ind_id))
             assert md_rep["complaint_count"] == 1

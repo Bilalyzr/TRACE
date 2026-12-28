@@ -48,6 +48,7 @@ def is_synthetic_fixture_email(raw: str) -> bool:
     """Return True for reserved @demo fixture addresses when TRACE_SYNTHETIC_RANGE=1."""
     return is_synthetic_range_enabled() and raw.strip().lower() in _SYNTHETIC_FIXTURE_EMAILS
 
+
 # Default fallback PSP handles if config/psp_handles.yaml is not on disk
 _DEFAULT_PSP_HANDLES = frozenset(
     {

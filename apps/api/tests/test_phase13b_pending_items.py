@@ -57,7 +57,7 @@ class _StaticJWKSCache(JWKSCache):
 
 
 def _make_token(
-    private_key: rsa.RSAPrivatePrivateKey | Any,
+    private_key: rsa.RSAPrivateKey | Any,
     *,
     user_id: str,
     role: str,
@@ -111,9 +111,11 @@ rules:
     explain: "Payment goes to a personal bank account."
 """
 
-_ORACLE_V2_YAML = _ORACLE_V1_YAML.replace("2027.01.01-oracle", "2027.02.01-oracle").replace(
-    "weight: 3", "weight: 9"
-).replace("weight: 2", "weight: 1")
+_ORACLE_V2_YAML = (
+    _ORACLE_V1_YAML.replace("2027.01.01-oracle", "2027.02.01-oracle")
+    .replace("weight: 3", "weight: 9")
+    .replace("weight: 2", "weight: 1")
+)
 
 
 # ---------------------------------------------------------------------------
