@@ -1,0 +1,318 @@
+# TRACE Authoritative Synthetic Acceptance Fixture Manifest (STEP 0)
+# Locks exact inputs, Section C 24-field oracle, planted C15/C16 flag IDs & counts,
+# frozen clock, and all 10 CA-02 capture failure fixtures.
+#
+# Reference: docs/.antigravity/rules.md & TRACE compliance audit and implementation plan.docx
+# Note: This manifest is the target oracle for Phases 11-17. Legacy seed drift in
+# apps/api/tests/fixtures/seed_syn.py (syn001.example.in, W03, 82.0) is logged in
+# docs/TRACE_ASSUMPTIONS_LOG.md and intentionally NOT modified in STEP 0.
+
+manifest_version: "1.0.0"
+frozen_clock_utc: "2027-01-01T10:00:00Z"
+
+# Authoritative 2-rule acceptance scoring ruleset (C17/C18/PA-02/RS-01 oracle)
+acceptance_ruleset:
+  ruleset_id: "syn001-oracle-v1"
+  version: "2027.01.01-oracle"
+  thresholds:
+    low: [0, 24]
+    medium: [25, 49]
+    high: [50, 74]
+    critical: [75, 100]
+  rules:
+    - id: "P01"
+      group: "payment"
+      title: "Anonymous fund transfer mechanism"
+      weight: 3
+      planted_syn001_applicable: true
+      planted_syn001_triggered: true
+    - id: "P02"
+      group: "payment"
+      title: "Payment directed to a personal/individual bank account"
+      weight: 2
+      planted_syn001_applicable: true
+      planted_syn001_triggered: false
+  expected_calculations:
+    triggered_count: 1
+    applicable_count: 2
+    raw_percentage: 50.0        # 1 / 2 * 100
+    triggered_weight_sum: 3
+    applicable_weight_sum: 5    # 3 + 2
+    weighted_percentage: 60.0   # 3 / 5 * 100
+    risk_level: "High"          # 50-74 inclusive
+
+# Shared synthetic actors & indicators (used across UP-01/02, IN-01/02, GR-01/02)
+shared_indicators:
+  victim_identifier:
+    value: "victim@demo"
+    indicator_type: "email"
+    mention_role: "victim"
+    promote_to_indicator_registry: false
+    send_to_enclave: false
+    encrypt_at_rest: true
+  repeated_suspect_identifier:
+    value: "reported@demo"
+    indicator_type: "email"
+    mention_role: "suspect"
+    promote_to_indicator_registry: true
+    expected_distinct_complaints: 2
+  legitimate_reference:
+    value: "https://cybercrime.gov.in"
+    indicator_type: "url"
+    mention_role: "platform_reference"
+    promote_to_indicator_registry: false
+
+# Primary positive acceptance complaint fixture (SYN-001)
+syn_001:
+  complaint_id: "SYN-001"
+  submitted_url: "http://trace-fixture.test/job"
+  final_url: "http://trace-fixture.test/job-info"
+  redirect_chain:
+    - hop: 0
+      url: "http://trace-fixture.test/job"
+      http_status: 302
+    - hop: 1
+      url: "http://trace-fixture.test/job-info"
+      http_status: 200
+  domain: "trace-fixture.test"
+  reported_at_utc: "2027-01-01T10:00:00Z"
+  languages:
+    english_narrative: >-
+      Victim email victim@demo applied for a job at http://trace-fixture.test/job
+      and was contacted by reported@demo to pay a fee via UPI. Ref: https://cybercrime.gov.in.
+    tamil_narrative: >-
+      பாதிக்கப்பட்டவர் victim@demo http://trace-fixture.test/job வேலை தளத்தில்
+      reported@demo மூலம் UPI கட்டணம் செலுத்தக் கோரப்பட்டார்.
+    mixed_narrative: >-
+      Job offer fake http://trace-fixture.test/job la reported@demo UPI fee ketanga,
+      my email victim@demo.
+  domain_intelligence:
+    created_at_utc: "2026-12-02T10:00:00Z"
+    domain_age_days: 30
+    hosting_provider: "Fixture Host"
+    hosting_ip: "192.0.2.10"
+    asn: "AS64512"
+    registrar: "Fixture Registrar Pvt Ltd"
+    nameservers: ["ns1.trace-fixture.test", "ns2.trace-fixture.test"]
+    tls_status: "not_applicable_http_fixture"
+  threat_intelligence:
+    blacklist_match_performed: true
+    blacklist_status_raw: "not_found"
+    blacklist_display: "No"
+    blacklist_source: "Fixture intelligence feed"
+    observed_at_utc: "2027-01-01T10:00:00Z"
+  payment_evidence:
+    payment_mode: "UPI"
+    payment_modes: ["upi"]
+    gateway_identified: false
+    gateway_display: "Not identified"
+    gateway_authorization_status: "requires_verification"
+    anonymous_transfer_explicit_evidence: false
+    anonymous_transfer_display: "No"
+    suspicious_payment_planted_flag: "P01"
+    suspicious_payment_display: "Yes"
+    ordinary_upi_control_display: "No"
+    missing_evidence_display: "Unknown"
+  ai_mock_classifier:
+    mode: "deterministic_mock_fixture"
+    website_type_ai: "Job/recruitment site"
+    fraud_type_ai: "Suspected fake job/recruitment"
+    ai_confidence: 0.80
+    distinct_from_fallback_075: true
+    distinct_from_risk_percentage_60: true
+  human_review:
+    initial_status: "Pending"
+    final_status: "Confirmed"
+    remarks_before: ""
+    remarks_after: "Synthetic evidence reviewed"
+    initial_recommended_action: "Verify"
+    post_review_recommended_action: "Notice"
+
+  # Planted flag manifests (explicitly locked for C15 & C16)
+  planted_flags:
+    c15_payment_red_flags:
+      ruleset_id: "syn001-oracle-v1"
+      applicable_ids: ["P01", "P02"]
+      triggered_ids: ["P01"]
+      triggered_count: 1
+      applicable_count: 2
+      raw_percentage: 50.0
+      weighted_percentage: 60.0
+    c16_website_red_flags:
+      ruleset_id: "syn001-oracle-v1"
+      applicable_ids: []
+      triggered_ids: []
+      triggered_count: 0
+      note: >-
+        No website-only flags are planted inside the 2-rule Section C oracle
+        so overall raw=1/2 (50%) and weighted=3/5 (60%) remain exact. Full-catalog
+        website/domain/content/intel flags (D01-D09, C01-C11, I01-I07) are tested
+        separately under RS-01/RS-02 using config/rulesets/tn-ccw-default.yaml.
+
+  # Complete 24-field Section C Oracle (C01-C24)
+  section_c_oracle:
+    C01_complaint_id: "SYN-001"
+    C02_url: "http://trace-fixture.test/job"
+    C03_final_url: "http://trace-fixture.test/job-info"
+    C04_domain: "trace-fixture.test"
+    C05_website_type_ai: "Job/recruitment site"
+    C06_fraud_type_ai: "Suspected fake job/recruitment"
+    C07_blacklist_status: "No"
+    C08_blacklist_source: "Fixture intelligence feed"
+    C09_domain_age: "30 days"
+    C10_hosting_ip: "Fixture Host / 192.0.2.10"
+    C11_payment_mode: "UPI"
+    C12_payment_gateway: "Not identified"
+    C13_anonymous_transfer: "No"
+    C14_suspicious_payment: "Yes"
+    C15_payment_red_flags:
+      ids: ["P01"]
+      count: 1
+    C16_website_red_flags:
+      ids: []
+      count: 0
+    C17_red_flag_percentage:
+      raw: "50%"
+      weighted: "60%"
+    C18_risk_level: "High"
+    C19_ai_confidence: 0.80
+    C20_evidence_available: "Yes"
+    C21_human_verification: "Pending -> Confirmed"
+    C22_reviewer_remarks: "Synthetic evidence reviewed"
+    C23_action_recommended: "Verify -> Notice"
+    C24_date_time_utc: "2027-01-01T10:00:00Z"
+
+# Secondary negative/unavailable acceptance complaint fixture (SYN-002 / E2E-02)
+syn_002:
+  complaint_id: "SYN-002"
+  submitted_url: "http://trace-unavailable.test/offer"
+  final_url: null
+  domain: "trace-unavailable.test"
+  reported_at_utc: "2027-01-01T10:00:00Z"
+  narrative: >-
+    Reported contact reported@demo shared http://trace-unavailable.test/offer
+    for investment returns. Victim email victim@demo must remain restricted.
+  expected_capture:
+    status: "failed"
+    failure_case: "unavailable"
+    expected_failure_code: "F01_UNAVAILABLE"
+    expected_detail: "page_unavailable"
+  expected_intelligence:
+    blacklist_status: "reported"
+    blacklist_source: "Fixture intelligence feed"
+    domain_age_days: null
+  expected_scoring:
+    red_flag_percentage: "Unavailable"
+    risk_level: "Unknown"
+    must_not_default_to_zero: true
+    must_not_auto_mark_benign: true
+  expected_review_and_notice:
+    evidence_available: "No"
+    human_verification: "Pending"
+    action_recommended: "Verify"
+    notice_generation_allowed: false
+    expected_draft_artifacts: 0
+
+# All 10 CA-02 capture failure fixtures (DOCX Section P1.2, p. 32)
+ca02_failure_fixtures:
+  - id: "CA02-01"
+    scenario: "Unavailable page"
+    url: "http://trace-fail-unavailable.test/"
+    http_status: 404
+    expected_failure_code: "F01_UNAVAILABLE"
+    expected_detail: "page_unavailable"
+    produces_clean_finding: false
+  - id: "CA02-02"
+    scenario: "Login page"
+    url: "http://trace-fail-login.test/"
+    http_status: 200
+    expected_failure_code: "F02_LOGIN_REQUIRED"
+    expected_detail: "login_required"
+    produces_clean_finding: false
+  - id: "CA02-03"
+    scenario: "Private page"
+    url: "http://trace-fail-private.test/"
+    http_status: 200
+    expected_failure_code: "F02_LOGIN_REQUIRED"
+    expected_detail: "private_profile"
+    produces_clean_finding: false
+  - id: "CA02-04"
+    scenario: "Suspended site"
+    url: "http://trace-fail-suspended.test/"
+    http_status: 200
+    expected_failure_code: "F08_HTTP_4XX_FORBIDDEN"
+    expected_detail: "account_suspended"
+    produces_clean_finding: false
+  - id: "CA02-05"
+    scenario: "Access denied"
+    url: "http://trace-fail-denied.test/"
+    http_status: 403
+    expected_failure_code: "F08_HTTP_4XX_FORBIDDEN"
+    expected_detail: "access_denied"
+    produces_clean_finding: false
+  - id: "CA02-06"
+    scenario: "CAPTCHA"
+    url: "http://trace-fail-captcha.test/"
+    http_status: 200
+    expected_failure_code: "F06_CAPTCHA_BOT_PROTECTION"
+    expected_detail: "captcha_bot_protection"
+    produces_clean_finding: false
+  - id: "CA02-07"
+    scenario: "Geographic restriction"
+    url: "http://trace-fail-geo.test/"
+    http_status: 451
+    expected_failure_code: "F07_GEO_BLOCKED"
+    expected_detail: "geo_blocked"
+    produces_clean_finding: false
+  - id: "CA02-08"
+    scenario: "Timeout"
+    url: "http://trace-fail-timeout.test/"
+    http_status: null
+    expected_failure_code: "F04_TIMEOUT"
+    expected_detail: "timeout"
+    produces_clean_finding: false
+  - id: "CA02-09"
+    scenario: "Expired domain"
+    url: "http://trace-fail-expired.test/"
+    http_status: 200
+    expected_failure_code: "F03_DNS_NXDOMAIN"
+    expected_detail: "domain_expired"
+    produces_clean_finding: false
+  - id: "CA02-10"
+    scenario: "DNS failure"
+    url: "http://trace-fail-dns.test/"
+    http_status: null
+    expected_failure_code: "F03_DNS_NXDOMAIN"
+    expected_detail: "dns_failure"
+    produces_clean_finding: false
+
+# All 11 MO-01 independent monitoring change dimensions (DOCX p. 40-41)
+monitoring_dimensions:
+  - { id: "M01", dimension: "ip", alert_label: "IP changed" }
+  - { id: "M02", dimension: "dns", alert_label: "DNS changed" }
+  - { id: "M03", dimension: "hosting", alert_label: "Hosting changed" }
+  - { id: "M04", dimension: "registrar", alert_label: "Registrar changed" }
+  - { id: "M05", dimension: "tls_cert", alert_label: "Certificate changed" }
+  - { id: "M06", dimension: "content_hash", alert_label: "Significant content changed" }
+  - { id: "M07", dimension: "payment_gateway", alert_label: "Gateway changed" }
+  - { id: "M08", dimension: "payment_ids", alert_label: "Identifier changed" }
+  - { id: "M09", dimension: "related_domains", alert_label: "New relationship detected" }
+  - { id: "M10", dimension: "blacklist_status", alert_label: "Intelligence status changed" }
+  - { id: "M11", dimension: "availability", alert_label: "Availability changed" }
+
+# Intelligence feed states (TI-01)
+ti01_states:
+  - { state: "confirmed_blacklisted", label: "Confirmed Blacklisted" }
+  - { state: "reported", label: "Reported" }
+  - { state: "suspected", label: "Suspected" }
+  - { state: "not_found", label: "Not Found" }
+  - { state: "unknown", label: "Unknown" }
+
+# Registry statuses (GR-01)
+gr01_statuses:
+  - "new"
+  - "previously_reported"
+  - "blacklisted"
+  - "under_monitoring"
+  - "previously_actioned"
+  - "whitelisted_benign"

@@ -1,0 +1,72 @@
+# TRACE Assumptions, Ambiguities & Baseline Deviations Log
+
+Initialized during **STEP 0** on baseline `main @ 950dc1c`.
+Per `docs/.antigravity/rules.md` rule 5, no requirement ambiguity is altered silently; every assumption, fixture choice, and environment constraint is recorded here for audit traceability.
+
+---
+
+## A-01 — Planted `C15` / `C16` Flag IDs for the `SYN-001` Oracle
+- **Source ambiguity**: `TRACE compliance audit and implementation plan.docx` (p. 19) notes that `TRACE_HACKATHON_REQUIREMENTS.md` requires exact seeded flag IDs and counts for `C15` (Payment Red Flags) and `C16` (Website Red Flags) without prescribing literal rule IDs in the oracle table.
+- **Decision locked in `eval/fixtures/syn001_manifest.yaml`**:
+  - Acceptance ruleset `syn001-oracle-v1` (`version: 2027.01.01-oracle`) defines two applicable payment rules:
+    - `P01` ("Anonymous fund transfer mechanism", `weight: 3`, **triggered = true**)
+    - `P02` ("Payment directed to a personal/individual bank account", `weight: 2`, **triggered = false**)
+  - `C15` Payment Red Flags: `["P01"]`, count `1` (out of `2` applicable).
+  - `C16` Website Red Flags: `[]`, count `0` inside the 2-rule oracle so overall risk remains exact: Raw `1/2 = 50%`, Weighted `3/5 = 60%`, Risk Level `High` (`50–74`).
+  - Full-catalog website/domain/content/intelligence flags (`D01`–`D09`, `C01`–`C11`, `I01`–`I07`) and all 16 payment flags (`P01`–`P16`) are evaluated separately under `RS-01`/`RS-02`/`PA-01` using `config/rulesets/tn-ccw-default.yaml`.
+- **Legacy fixture drift (NOT modified in STEP 0)**: `apps/api/tests/fixtures/seed_syn.py` currently seeds `https://syn001.example.in/jobs/apply` with `risk_score: 82.0` and `flags_triggered: ["P01", "P04", "P09", "W03", "D01"]` (`W03` does not exist in `config/rulesets/tn-ccw-default.yaml`), plus a separate `SYN_ORACLE` (`https://syn-oracle.example.in/jobs/apply`). Reconciliation is scheduled for Phases 11–16 (starting with `11.1`/`14.1`–`14.3`/`15.1`).
+
+---
+
+## A-02 — Project-Specific KPI Definitions (`G1` and `G3`)
+- **Context**: `G1` and `G3` are internal TRACE pilot metrics (validated separately from organizer functional requirements per `.docx` p. 42).
+- **Locked definitions**:
+  - **`G1` (Analyst Effort Saved)**: Uses a provisional manual baseline of **30 minutes** per completed investigation.
+  - **`G3` (High/Critical SLA)**: Counts accepted collection operations whose human verification completes within **4 hours (`<= 4h`) of enqueue time**.
+
+---
+
+## A-03 — Baseline Unit Suite Count (`58` Observed vs. `59` Stated in Audit DOCX)
+- **Observed command results at `main @ 950dc1c`**:
+  - `U1` (`test_compliance_suite.py -k "in01 or gr02 or rs02 or mo01 or mo02 or ca01"`): `16` passed (exit `0`)
+  - `U1P` (`test_compliance_suite.py -k pa01`): `1` passed (exit `0`)
+  - `U2` (`test_capture_compliance.py`): `1` passed (exit `0`)
+  - `U3` (`test_scoring_and_properties.py` + `test_extract_and_properties.py` excluding property tests): `8` passed (exit `0`)
+  - `U4` (`test_safety_integrity_and_zones.py` + `test_graph_and_clustering.py` + `test_rgw_policy.py` excluding integration tests): `7` passed (exit `0`)
+  - `U5` (`test_b4_contracts.py`): `10` passed (exit `0`)
+  - `U6a` (`test_mon_pairs.py`): `12` passed (exit `0`)
+  - `U6b` (`test_phase6_temporal_e2e.py -k monitoring_tiers`): `1` passed (exit `0`)
+  - `U7a` (`test_enclave_unit.py -k offline_asn`): `1` passed (exit `0`)
+  - `U7b` (`test_phase7_documents_unit.py -k addressee_directory_resolution`): `1` passed (exit `0`)
+- **Sum**: `16 + 1 + 1 + 8 + 7 + 10 + 12 + 1 + 1 + 1 = 58` passed (matches the individual table rows in `.docx` pp. 2–3; the `.docx` prose summary writes `59`).
+- **`X1` status**: Running `X1` (`libs/trace_connectors/tests/test_connectors.py::test_connector_discovery_defaults_and_ti5_invariant` and `libs/trace_agents/tests/test_runtime_and_attribution.py -k span_grounding`) under normal `uv run python -m pytest` **passed (`2 passed, 2 deselected`, exit `0`)**. The Windows asyncio `socketpair()` failure seen in the `.docx` audit only occurred under that audit's custom stdin harness that blocked sockets; no production code change was required.
+- **Total green baseline in STEP 0**: `58 (U1–U7) + 2 (X1) = 60` passed.
+
+---
+
+## A-04 — Phase 11–17 to Audit DOCX Stage/Work-Package Mapping
+- The audit plan `.docx` numbers engineering work packages as Stages 1–8 (`P0.1`–`P0.6`, `P1.1`–`P1.11`, `P2.1`–`P2.3`, and Phase 10 `B1`–`B7.6`). It does not contain literal `11.1`–`17.10` identifiers.
+- `docs/TRACE_COMPLETION_TRACKER.md` maps those exact work packages sequentially into Phases 11–17:
+  - **Phase 11 (Stage 1 — Safety)**: `11.1` = `P0.1`, `11.2` = `P0.2`, `11.3` = `P0.5`
+  - **Phase 12 (Stage 2 — Decision & Recovery Integrity)**: `12.1` = `P0.3`, `12.2` = `P0.4`, `12.3` = `P0.6`
+  - **Phase 13 (Stage 3 — Data Acquisition)**: `13.1` = `P1.1`, `13.2` = `P1.2`, `13.3` = `P1.3`
+  - **Phase 14 (Stage 4 — Intelligence)**: `14.1` = `P1.4`, `14.2` = `P1.5`, `14.3` = `P1.6`, `14.4` = `P1.7`, `14.5` = `P1.8`
+  - **Phase 15 (Stages 5–6 — Consolidated Output & Official Workflows)**: `15.1` = `P1.9`, `15.2` = `P1.10`, `15.3` = `P1.11`
+  - **Phase 16 (Stage 7 — Application Acceptance)**: `16.1` = `P2.1`, `16.2` = `P2.2`, `16.3` = `P2.3`
+  - **Phase 17 (Stage 8 — Phase 10 Qualification)**: `17.1` = `B1`, `17.2` = `B2`, `17.3` = `B3`, `17.4` = `B4`, `17.5` = `B5`, `17.6` = `B6`, `17.7` = `B7.1`, `17.8` = `B7.2+B7.3`, `17.9` = `B7.4+B7.5`, `17.10` = `B7.6`
+
+---
+
+## A-05 — Disposable Windows Docker Stack Environment Notes
+- **Separation from operational containers**: All STEP 0 integration checks use an isolated Docker Compose project (`trace-step0-disposable`) with dedicated networks (`disp-core-net`, `disp-enclave-net`, `disp-range-net`, all `internal: true`), separate volumes, and CSPRNG runtime credentials stored outside the git repository. Running `trace-*` operational containers were not modified.
+- **No `runsc` (gVisor) on Windows Docker Desktop host**: Available runtimes are `io.containerd.runc.v2`, `nvidia`, and `runc`. For the disposable Windows stack, `mitmproxy-guard` runs under `runc` with `cap_drop: [ALL]`, `no-new-privileges:true`, and `user: 1000:1000`. Production Linux compose keeps `runtime: runsc`.
+- **Internal bridge networking on Windows Docker Desktop**: Because `disp-core-net`, `disp-enclave-net`, and `disp-range-net` have `internal: true` (verified zero external internet egress: `1.1.1.1:443` fails with `OSError`), Windows host loopback bindings are unreachable from the host OS. In-network verification and integration tests execute from inside containers attached to the isolated networks (preserving zero egress).
+- **LibreOffice headless renderer**: Not installed on the Windows host; `trace-api:latest` ships **LibreOffice 26.8.3.1 680(Build:1)**, used via the disposable `libreoffice-evidence` container mounted with `disp-evidence-data`.
+- **Cached image migration lag**: `trace-api:latest` (built 2026-12-24) contains Alembic revisions `0001`–`0008`. Disposable `trace_test` was migrated to head (`0009_compliance_fields`) by bind-mounting the repo's `apps/api/db` read-only. Rebuilding images is deferred until feature phases require it.
+- **Keycloak realm startup latency**: `quay.io/keycloak/keycloak:26.0` cold-booted Quarkus + realm import in ~177s before returning HTTP `200` on `/realms/trace`.
+
+---
+
+## A-06 — Pre-Existing Working Tree Observations (Untouched in STEP 0)
+- `D TRACE_HACKATHON_REQUIREMENTS.md.txt`: Already deleted in the working tree prior to STEP 0; left unstaged and untouched. (`TRACE_HACKATHON_REQUIREMENTS.md` remains intact.)
+- `?? docs/.antigravity/rules.md`: Pre-existing untracked persistent rule file; left untouched and NOT modified or committed with STEP 0 files unless explicitly requested.

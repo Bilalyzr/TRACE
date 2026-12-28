@@ -1,0 +1,303 @@
+# TRACE Completion Tracker
+
+Baseline commit: `950dc1c` (`main`)
+Tracker initialized: **STEP 0** (all items initialized as `PENDING` until re-verified under Phases 11–17)
+Authoritative rules: `docs/.antigravity/rules.md`
+Fixture manifest: `eval/fixtures/syn001_manifest.yaml`
+Assumptions & ambiguities: `docs/TRACE_ASSUMPTIONS_LOG.md`
+
+---
+
+## 1. Major Systems Inventory (32 Systems)
+
+| ID | System | Primary Location | Status | Notes |
+|---|---|---|---|---|
+| SYS-01 | Domain Models & Canonical Enums | `libs/trace_domain/` | PENDING | |
+| SYS-02 | PostgreSQL Schema & Migrations | `apps/api/db/` | PENDING | |
+| SYS-03 | Identity & OIDC Auth (Keycloak) | `apps/api/src/trace_api/auth/`, `deploy/compose/keycloak/` | PENDING | |
+| SYS-04 | RBAC/ABAC & Four-Eyes Policy (OPA) | `policies/authz.rego`, `policies/agent_tools.rego` | PENDING | |
+| SYS-05 | Hash-Chained Audit Subsystem | `apps/api/src/trace_api/audit/` | PENDING | |
+| SYS-06 | Secrets Management (OpenBao) | `deploy/compose/docker-compose.yml` | PENDING | |
+| SYS-07 | Batch Intake & Column Mapping | `apps/worker-core/src/trace_worker_core/ingest.py`, `apps/api/src/trace_api/routes/ingest.py` | PENDING | |
+| SYS-08 | Deterministic Extraction & Normalization | `libs/trace_extract/` | PENDING | |
+| SYS-09 | Indicator Registry & Lifecycle | `apps/api/src/trace_api/services/ingest_service.py`, `apps/api/src/trace_api/routes/registry.py` | PENDING | |
+| SYS-10 | Whitelists & Brand Watchlist | `config/whitelists/` | PENDING | |
+| SYS-11 | Lookalike & Variant Detection Engine | `libs/trace_extract/`, `apps/worker-core/` | PENDING | |
+| SYS-12 | Agent Runtime & Prompt/Model Registry | `libs/trace_agents/`, `models/manifest.yaml` | PENDING | |
+| SYS-13 | Extraction/Attribution Agent & PII Guard | `libs/trace_agents/`, `apps/api/src/trace_api/routes/mentions.py` | PENDING | |
+| SYS-14 | Signed NATS JetStream Inter-Zone Bridge | `apps/worker-core/src/trace_worker_core/durable_bridge.py`, `deploy/compose/nats/` | PENDING | |
+| SYS-15 | WORM Evidence Store & Ed25519 Manifests | `libs/trace_evidence/`, `apps/api/src/trace_api/routes/evidence.py` | PENDING | |
+| SYS-16 | Dual-Layer Egress Guard (`mitmproxy` + Playwright) | `deploy/compose/mitmproxy/egress_guard.py`, `apps/worker-enclave/src/trace_worker_enclave/mitmproxy_guard.py` | PENDING | |
+| SYS-17 | Quarantine & ClamAV/YARA Scanning | `config/yara_rules/`, `deploy/compose/docker-compose.yml` | PENDING | |
+| SYS-18 | Controlled Web Collector & Failure Classifier | `apps/worker-enclave/src/trace_worker_enclave/collector.py` | PENDING | |
+| SYS-19 | Bounded Autonomous Navigation Agent | `apps/worker-enclave/`, `libs/trace_agents/` | PENDING | |
+| SYS-20 | Domain Enrichment Engine | `apps/worker-enclave/src/trace_worker_enclave/enricher.py` | PENDING | |
+| SYS-21 | Threat-Intel Connector SDK & Mock Feeds | `libs/trace_connectors/` | PENDING | |
+| SYS-22 | Payment Intelligence Analyzer (QR/OCR/Gateways) | `apps/worker-core/src/trace_worker_core/payment/analyzer.py` | PENDING | |
+| SYS-23 | Content & Kit Fingerprinting | `apps/worker-core/src/trace_worker_core/content/` | PENDING | |
+| SYS-24 | Website & Fraud Classification Agent | `libs/trace_agents/src/trace_agents/classification_agent.py` | PENDING | |
+| SYS-25 | YAML Risk Scoring Engine | `libs/trace_scoring/`, `config/rulesets/tn-ccw-default.yaml` | PENDING | |
+| SYS-26 | Infrastructure Correlation Graph & Clustering | `libs/trace_graph/`, `apps/api/src/trace_api/routes/graph_monitoring.py` | PENDING | |
+| SYS-27 | Temporal Durable Workflows (W1–W3) | `apps/worker-core/src/trace_worker_core/workflows/`, `durable_activities.py` | PENDING | |
+| SYS-28 | Continuous Monitoring & Change-Triage Alerts | `apps/worker-core/src/trace_worker_core/monitoring/diff.py`, `dispatch.py` | PENDING | |
+| SYS-29 | Human Verification & Consolidated Section C API | `apps/api/src/trace_api/routes/verification_notices.py` | PENDING | |
+| SYS-30 | Notice / BSA Certificate Renderer (DOCX/PDF) | `apps/api/src/trace_api/documents/`, `config/templates/` | PENDING | |
+| SYS-31 | Exports, Reports, Config Admin & KPIs | `apps/api/src/trace_api/routes/exports_config.py`, `scoring.py` | PENDING | |
+| SYS-32 | Bilingual Analyst Web Workbench & Scam Range | `apps/web/`, `scam-range/` | PENDING | |
+
+---
+
+## 2. Execution Phases 11–17 (`11.1`–`17.10`)
+
+Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 (`P0.1`–`P3 B7.6`) is recorded in `docs/TRACE_ASSUMPTIONS_LOG.md`.
+
+| Sub-Phase | Source Ref | Scope | Dependencies | Status | Evidence / Commit |
+|---|---|---|---|---|---|
+| 11.1 | Stage 1 / P0.1 | Correct payment finding semantics (P08 ambiguity, C13/C14 ordinary IDs) | None | PENDING | |
+| 11.2 | Stage 1 / P0.2 | Trustworthy evidence availability (beyond artifact counts) | None | PENDING | |
+| 11.3 | Stage 1 / P0.5 | Passive collection & complaint privacy boundary validation | None | PENDING | |
+| 12.1 | Stage 2 / P0.3 | Bind captures, assessments, and reviews to consistent state | 11.2 | PENDING | |
+| 12.2 | Stage 2 / P0.4 | Strengthen human review, evidence refs, flag validation & approval integrity | 11.2, 12.1 | PENDING | |
+| 12.3 | Stage 2 / P0.6 | Resolve audit-chain finding & recovery integrity | None | PENDING | |
+| 13.1 | Stage 3 / P1.1 | Intake, narrative extraction, attribution & cross-district repeats | 11.3 | PENDING | |
+| 13.2 | Stage 3 / P1.2 | Controlled capture & all 10 typed failure scenarios | 11.2, 11.3 | PENDING | |
+| 13.3 | Stage 3 / P1.3 | Domain enrichment & blacklist connector config propagation | 11.3 | PENDING | |
+| 14.1 | Stage 4 / P1.4 | Complete all payment intelligence inputs (`analyze_payment` context & history) | 11.1–11.3, 12.1, 13.2 | PENDING | |
+| 14.2 | Stage 4 / P1.5 | Complete 11-field payment risk table (`PA-02`, 60% weighted, unknown on missing) | 11.1, 14.1 | PENDING | |
+| 14.3 | Stage 4 / P1.6 | Explainable website scoring (50% raw / 60% weighted / High, reproducible) | 13.2–14.2 | PENDING | |
+| 14.4 | Stage 4 / P1.7 | Local AI classification (0.80 mock vs 0.75 fallback, context, evidence refs) | 11.3, 13.1–13.3 | PENDING | |
+| 14.5 | Stage 4 / P1.8 | Infrastructure correlation graph (all 9 edge types, CDN suppression) | 13.1–14.1 | PENDING | |
+| 15.1 | Stage 5 / P1.9 | Consistent 24-field Section C record across DB, API, UI, CSV, XLSX | 11.1–12.2, 13.1–14.5 | PENDING | |
+| 15.2 | Stage 6 / P1.10 | Section 79(3)(b) notice drafting, gating & independent DOCX/PDF validation | 11.2–12.2, 15.1 | PENDING | |
+| 15.3 | Stage 6 / P1.11 | Periodic monitoring across all 11 dimensions (`M01`–`M11`) & alerts/exports | 12.1, 13.2–14.1, 14.5 | PENDING | |
+| 16.1 | Stage 7 / P2.1 | Configuration extensibility (category, rule, payment flag, feed, threshold) | 13.3–14.4 | PENDING | |
+| 16.2 | Stage 7 / P2.2 | Dashboard KPI reconciliation (`G1`/`G3`) & bilingual EN/TA workflow validation | 15.1–15.3 | PENDING | |
+| 16.3 | Stage 7 / P2.3 | Joined end-to-end acceptance suite (`E2E-01`, `E2E-02`) replacing stubs | 11.1–15.3 | PENDING | |
+| 17.1 | Stage 8 / B1 | Phase 10 B1 runtime isolation & environment configuration (district/state) | Approved target | PENDING | |
+| 17.2 | Stage 8 / B2 | Phase 10 B2 protected local storage & evidence policies (district/state) | 11.2 | PENDING | |
+| 17.3 | Stage 8 / B3 | Phase 10 B3 approved local AI deployment & manifest hashes (district/state) | 14.4 | PENDING | |
+| 17.4 | Stage 8 / B4 | Phase 10 B4 backup, restore (RPO<=900s, RTO<=14400s) & audit chain (district/state) | 12.3 | PENDING | |
+| 17.5 | Stage 8 / B5 | Phase 10 B5 state-level HA & failover across 6 stateful services | HA cluster | PENDING | |
+| 17.6 | Stage 8 / B6 | Phase 10 B6 production-equivalent synthetic workflow (district/state) | Phases 11–16 | PENDING | |
+| 17.7 | Stage 8 / B7.1 | Phase 10 B7.1 authentication & session acceptance | Keycloak/OPA | PENDING | |
+| 17.8 | Stage 8 / B7.2+B7.3 | Phase 10 B7.2 four-eyes acceptance & B7.3 complaint lookup/tracking | 12.2, 13.1–13.2 | PENDING | |
+| 17.9 | Stage 8 / B7.4+B7.5 | Phase 10 B7.4 graph/hypothesis & B7.5 evidence discovery/downloads | 11.2, 14.5 | PENDING | |
+| 17.10 | Stage 8 / B7.6 | Phase 10 B7.6 bilingual end-to-end acceptance & release decision | 16.2–16.3 | PENDING | |
+
+---
+
+## 3. Acceptance Checklist (126 Items: Sections 6.1–6.12)
+
+### 6.1 Dashboard (7 items)
+- [ ] **6.1.1** (`PENDING`) DS-01 — Totals match synthetic persisted complaints.
+- [ ] **6.1.2** (`PENDING`) Pending and Confirmed counts are accurate.
+- [ ] **6.1.3** (`PENDING`) Unavailable risk stays unavailable.
+- [ ] **6.1.4** (`PENDING`) Monitoring alerts link to the correct investigation.
+- [ ] **6.1.5** (`PENDING`) Empty state contains no demonstration records.
+- [ ] **6.1.6** (`PENDING`) Failed loading is distinguishable from zero records.
+- [ ] **6.1.7** (`PENDING`) G1 and G3 calculations match their selected definitions.
+
+### 6.2 Upload and Intake (5 items)
+- [ ] **6.2.1** (`PENDING`) UP-01 — CSV imports both valid records.
+- [ ] **6.2.2** (`PENDING`) UP-01 — XLSX imports equivalent records.
+- [ ] **6.2.3** (`PENDING`) UP-02 — Malformed rows display row numbers and reasons.
+- [ ] **6.2.4** (`PENDING`) Repeated upload creates no duplicate complaints.
+- [ ] **6.2.5** (`PENDING`) Original complaint references and lineage remain available.
+
+### 6.3 Complaint and Indicator Extraction (10 items)
+- [ ] **6.3.1** (`PENDING`) IN-01 — English extraction matches the labeled manifest.
+- [ ] **6.3.2** (`PENDING`) IN-01 — Tamil extraction matches the labeled manifest.
+- [ ] **6.3.3** (`PENDING`) IN-01 — Mixed-language extraction matches the labeled manifest.
+- [ ] **6.3.4** (`PENDING`) Every B(b) indicator family is covered.
+- [ ] **6.3.5** (`PENDING`) Source spans are correct.
+- [ ] **6.3.6** (`PENDING`) Local contextual processing is demonstrated.
+- [ ] **6.3.7** (`PENDING`) IN-02 — Victim identifiers remain restricted.
+- [ ] **6.3.8** (`PENDING`) Repeated suspect identifiers are correctly associated.
+- [ ] **6.3.9** (`PENDING`) Legitimate references remain separate.
+- [ ] **6.3.10** (`PENDING`) Ambiguous identifiers remain reviewable.
+
+### 6.4 Registry and Graph (11 items)
+- [ ] **6.4.1** (`PENDING`) GR-01 — New.
+- [ ] **6.4.2** (`PENDING`) Previously Reported.
+- [ ] **6.4.3** (`PENDING`) Blacklisted.
+- [ ] **6.4.4** (`PENDING`) Under Monitoring.
+- [ ] **6.4.5** (`PENDING`) Previously Actioned.
+- [ ] **6.4.6** (`PENDING`) Whitelisted/Benign.
+- [ ] **6.4.7** (`PENDING`) Exact repeats and lookalikes remain distinguishable.
+- [ ] **6.4.8** (`PENDING`) GR-02 — All supported infrastructure relationships carry evidence.
+- [ ] **6.4.9** (`PENDING`) Unrelated commodity-hosting domains are weakly associated or suppressed.
+- [ ] **6.4.10** (`PENDING`) Missing historical intelligence remains explicit.
+- [ ] **6.4.11** (`PENDING`) Graph visibility respects record scope.
+
+### 6.5 Capture and Evidence (10 items)
+- [ ] **6.5.1** (`PENDING`) CA-01 — Original URL and redirect destination match.
+- [ ] **6.5.2** (`PENDING`) HTTP status, title, text and timestamp match.
+- [ ] **6.5.3** (`PENDING`) Screenshot opens and digest verifies.
+- [ ] **6.5.4** (`PENDING`) Local evidence storage is demonstrated.
+- [ ] **6.5.5** (`PENDING`) CA-02 — All ten failure scenarios pass.
+- [ ] **6.5.6** (`PENDING`) Failed capture never produces a clean finding by default.
+- [ ] **6.5.7** (`PENDING`) CA-03 — Payment evidence package is complete.
+- [ ] **6.5.8** (`PENDING`) Available QR and source metadata are retrievable.
+- [ ] **6.5.9** (`PENDING`) Unauthorized evidence access and export are denied.
+- [ ] **6.5.10** (`PENDING`) Evidence integrity failure is visibly reported.
+
+### 6.6 Domain and Threat Intelligence (7 items)
+- [ ] **6.6.1** (`PENDING`) EN-01 — Registration, DNS, hosting, ASN and TLS values match fixtures.
+- [ ] **6.6.2** (`PENDING`) Missing fields remain unknown.
+- [ ] **6.6.3** (`PENDING`) TI-01 — Confirmed, Reported and Suspected remain distinct.
+- [ ] **6.6.4** (`PENDING`) Successful no-match produces Not Found.
+- [ ] **6.6.5** (`PENDING`) Unavailable provider produces Unknown.
+- [ ] **6.6.6** (`PENDING`) Source, time, category and available confidence remain traceable.
+- [ ] **6.6.7** (`PENDING`) Connector configurations reach the operating worker.
+
+### 6.7 Payment and Risk Assessment (15 items)
+- [ ] **6.7.1** (`PENDING`) PA-01 — All 14 payment-mode families are covered.
+- [ ] **6.7.2** (`PENDING`) All 16 payment flags pass positive and negative fixtures.
+- [ ] **6.7.3** (`PENDING`) Synthetic QR evidence is correctly interpreted.
+- [ ] **6.7.4** (`PENDING`) Unidentified gateways require verification.
+- [ ] **6.7.5** (`PENDING`) Ordinary payment identifiers do not automatically imply suspicion.
+- [ ] **6.7.6** (`PENDING`) PA-02 — All 11 payment risk fields are present.
+- [ ] **6.7.7** (`PENDING`) Payment score equals 60% for the weighted fixture.
+- [ ] **6.7.8** (`PENDING`) Missing payment evidence produces an unknown score.
+- [ ] **6.7.9** (`PENDING`) RS-01 — Raw percentage equals 50%.
+- [ ] **6.7.10** (`PENDING`) Weighted score equals 60%.
+- [ ] **6.7.11** (`PENDING`) Risk level equals High.
+- [ ] **6.7.12** (`PENDING`) Every triggered rule explains its evidence.
+- [ ] **6.7.13** (`PENDING`) Historical scoring is reproducible.
+- [ ] **6.7.14** (`PENDING`) RS-02 — Job-fraud, legitimate and ambiguous cases behave correctly.
+- [ ] **6.7.15** (`PENDING`) AI recommendation remains distinct from human verification.
+
+### 6.8 Human Review (12 items)
+- [ ] **6.8.1** (`PENDING`) RV-01 — Accept.
+- [ ] **6.8.2** (`PENDING`) Reject.
+- [ ] **6.8.3** (`PENDING`) Modify.
+- [ ] **6.8.4** (`PENDING`) Select another category.
+- [ ] **6.8.5** (`PENDING`) Requires Further Examination.
+- [ ] **6.8.6** (`PENDING`) Benign/False Positive.
+- [ ] **6.8.7** (`PENDING`) Add remarks.
+- [ ] **6.8.8** (`PENDING`) Record supporting evidence.
+- [ ] **6.8.9** (`PENDING`) Confirm individual flags.
+- [ ] **6.8.10** (`PENDING`) Unauthorized finalization is denied.
+- [ ] **6.8.11** (`PENDING`) Reviewer identity, timestamp and history persist.
+- [ ] **6.8.12** (`PENDING`) Materially changed evidence triggers appropriate re-review.
+
+### 6.9 Consolidated Record and Exports (10 items)
+- [ ] **6.9.1** (`PENDING`) OUT-01 — All 24 corrected Section C fields pass.
+- [ ] **6.9.2** (`PENDING`) Persisted record matches API.
+- [ ] **6.9.3** (`PENDING`) API matches rendered website record.
+- [ ] **6.9.4** (`PENDING`) CSV values match.
+- [ ] **6.9.5** (`PENDING`) Parsed XLSX values match.
+- [ ] **6.9.6** (`PENDING`) Unknown and unavailable values remain meaningful.
+- [ ] **6.9.7** (`PENDING`) Review updates propagate consistently.
+- [ ] **6.9.8** (`PENDING`) Complaint ID remains traceable.
+- [ ] **6.9.9** (`PENDING`) Timestamps preserve the same instant.
+- [ ] **6.9.10** (`PENDING`) Exported synthetic formula-like content is safely represented.
+
+### 6.10 Notice Drafts (17 items)
+- [ ] **6.10.1** (`PENDING`) NO-02 — Notice generation is blocked before human verification.
+- [ ] **6.10.2** (`PENDING`) Pending record produces zero draft artifacts.
+- [ ] **6.10.3** (`PENDING`) Rejected record is blocked.
+- [ ] **6.10.4** (`PENDING`) Benign record is blocked.
+- [ ] **6.10.5** (`PENDING`) Missing evidence is blocked.
+- [ ] **6.10.6** (`PENDING`) Missing approved template is blocked.
+- [ ] **6.10.7** (`PENDING`) Unauthorized user is blocked.
+- [ ] **6.10.8** (`PENDING`) Stale verification is handled.
+- [ ] **6.10.9** (`PENDING`) NO-01 — Eligible human verification permits draft generation.
+- [ ] **6.10.10** (`PENDING`) Valid DOCX opens and contains correct evidence.
+- [ ] **6.10.11** (`PENDING`) Valid PDF opens and contains correct evidence.
+- [ ] **6.10.12** (`PENDING`) Both documents contain matching verified justification.
+- [ ] **6.10.13** (`PENDING`) Draft status is visible.
+- [ ] **6.10.14** (`PENDING`) Tamil rendering passes where applicable.
+- [ ] **6.10.15** (`PENDING`) Self-approval is denied.
+- [ ] **6.10.16** (`PENDING`) Separate authorized approval is recorded.
+- [ ] **6.10.17** (`PENDING`) No external transmission or autonomous enforcement occurs.
+
+### 6.11 Periodic Monitoring (12 items)
+- [ ] **6.11.1** (`PENDING`) MO-01 — A scheduled check executes once per due record.
+- [ ] **6.11.2** (`PENDING`) Unchanged baseline produces zero change alerts.
+- [ ] **6.11.3** (`PENDING`) All 11 independent monitoring dimensions pass.
+- [ ] **6.11.4** (`PENDING`) Significant changes generate exactly one alert.
+- [ ] **6.11.5** (`PENDING`) Minor changes below threshold are suppressed.
+- [ ] **6.11.6** (`PENDING`) Missing source data stays distinct from a confirmed change.
+- [ ] **6.11.7** (`PENDING`) Alert includes old value, new value, source and time.
+- [ ] **6.11.8** (`PENDING`) Alert links to the record and both snapshots.
+- [ ] **6.11.9** (`PENDING`) MO-02 — Repeated observations generate no duplicates.
+- [ ] **6.11.10** (`PENDING`) Unavailable and recovered states remain distinguishable.
+- [ ] **6.11.11** (`PENDING`) Filtered CSV and XLSX contain equivalent rows and timestamps.
+- [ ] **6.11.12** (`PENDING`) Monitoring state survives worker restart.
+
+### 6.12 Configuration and Safety (10 items)
+- [ ] **6.12.1** (`PENDING`) CF-01 — Authorized category addition succeeds.
+- [ ] **6.12.2** (`PENDING`) Authorized red-flag rule addition succeeds.
+- [ ] **6.12.3** (`PENDING`) Authorized payment-risk indicator addition succeeds.
+- [ ] **6.12.4** (`PENDING`) Approved synthetic feed addition succeeds.
+- [ ] **6.12.5** (`PENDING`) Authorized threshold change affects new results.
+- [ ] **6.12.6** (`PENDING`) Unauthorized configuration changes are denied.
+- [ ] **6.12.7** (`PENDING`) Previous scores retain configuration references.
+- [ ] **6.12.8** (`PENDING`) Local inference operates with external connectivity disabled.
+- [ ] **6.12.9** (`PENDING`) Protected complaint fields remain local.
+- [ ] **6.12.10** (`PENDING`) No automated credentials, payment or sensitive information submission occurs.
+
+---
+
+## 4. Mandatory Final End-to-End Runs (`E2E-01` & `E2E-02`)
+
+### E2E-01 — Successful Investigation (16 sub-checks)
+- [ ] **E2E-01.1** (`PENDING`) Import `SYN-001` through the actual intake interface.
+- [ ] **E2E-01.2** (`PENDING`) Extract and attribute the reported indicators.
+- [ ] **E2E-01.3** (`PENDING`) Create the correct registry and graph associations.
+- [ ] **E2E-01.4** (`PENDING`) Execute controlled local capture with redirect.
+- [ ] **E2E-01.5** (`PENDING`) Collect deterministic domain and intelligence observations.
+- [ ] **E2E-01.6** (`PENDING`) Perform passive payment analysis.
+- [ ] **E2E-01.7** (`PENDING`) Calculate the expected score and classifications.
+- [ ] **E2E-01.8** (`PENDING`) Verify all 24 Section C values.
+- [ ] **E2E-01.9** (`PENDING`) Attempt notice generation while Pending and confirm denial.
+- [ ] **E2E-01.10** (`PENDING`) Perform eligible human verification.
+- [ ] **E2E-01.11** (`PENDING`) Persist `Synthetic evidence reviewed`.
+- [ ] **E2E-01.12** (`PENDING`) Generate and independently validate DOCX and PDF drafts.
+- [ ] **E2E-01.13** (`PENDING`) Advance the monitoring clock.
+- [ ] **E2E-01.14** (`PENDING`) Detect the significant synthetic change.
+- [ ] **E2E-01.15** (`PENDING`) Verify alert and filtered exports.
+- [ ] **E2E-01.16** (`PENDING`) Reconcile the complaint ID, evidence references and audit history throughout.
+
+### E2E-02 — Unavailable Evidence and Blocked Notice (10 sub-checks)
+- [ ] **E2E-02.1** (`PENDING`) Import a synthetic complaint with an unavailable fixture.
+- [ ] **E2E-02.2** (`PENDING`) Persist the correct capture failure.
+- [ ] **E2E-02.3** (`PENDING`) Preserve the investigation for human review.
+- [ ] **E2E-02.4** (`PENDING`) Display unavailable evidence.
+- [ ] **E2E-02.5** (`PENDING`) Avoid unsupported low-risk or benign conclusions.
+- [ ] **E2E-02.6** (`PENDING`) Preserve an appropriate pending verification state.
+- [ ] **E2E-02.7** (`PENDING`) Attempt notice generation.
+- [ ] **E2E-02.8** (`PENDING`) Confirm no DOCX, PDF or final artifact is created.
+- [ ] **E2E-02.9** (`PENDING`) Confirm the denial reason and audit event.
+- [ ] **E2E-02.10** (`PENDING`) Verify that no external action occurred.
+
+---
+
+## 5. Phase 10 Site Acceptance Runs (13 Runs from `docs/phase10_runs.csv`)
+
+| Run | Gate | Profile | Status | Evidence URI |
+|---|---|---|---|---|
+| P10-01 | B1 | district | PENDING | |
+| P10-02 | B1 | state | PENDING | |
+| P10-03 | B2 | district | PENDING | |
+| P10-04 | B2 | state | PENDING | |
+| P10-05 | B3 | district | PENDING | |
+| P10-06 | B3 | state | PENDING | |
+| P10-07 | B6 | district | PENDING | |
+| P10-08 | B6 | state | PENDING | |
+| P10-09 | B5 | state | PENDING | |
+| P10-10 | B7 | district | PENDING | |
+| P10-11 | B7 | state | PENDING | |
+| P10-12 | B4 | district | PENDING | |
+| P10-13 | B4 | state | PENDING | |
+
+---
+
+## 6. Summary Counts
+
+- **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING`
+- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — 30 `PENDING`
+- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — 126 `PENDING`
+- **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — 26 `PENDING`
+- **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — 13 `PENDING`
