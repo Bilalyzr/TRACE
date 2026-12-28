@@ -147,6 +147,8 @@ def analyze_payment(
     claimed_entity: str | None = None,
     claimed_category: str | None = None,
     historical_payment_observations: list[set[str]] | None = None,
+    confirmed_unauthorised_gateway: bool = False,
+    confirmed_unauthorised_gateway_source: str | None = None,
 ) -> PaymentAnalysisResult:
     """Analyze payment infrastructure without ever submitting forms or inputs (PAY-1..10)."""
     site_domain = (urlsplit(site_url).hostname or "").lower()
@@ -308,18 +310,16 @@ def analyze_payment(
             for d in gw_res.checkout_domains
         )
     )
-    gateway_unauthorised = bool(
-        gw_res.unidentified_gateway_activity
-        or (
-            gw_res.gateways
-            and bool(gw_res.merchant_ids and (gateway_domain_mismatch or payment_page_off_domain))
-        )
-    )
-    gateway_unauthorised_status = (
-        "Yes"
-        if gateway_unauthorised
-        else ("Requires Verification" if gw_res.unidentified_gateway_activity else "No")
-    )
+    gateway_source = (confirmed_unauthorised_gateway_source or "").strip() or None
+    gateway_unauthorised = bool(confirmed_unauthorised_gateway and gateway_source)
+    if gateway_unauthorised:
+        gateway_unauthorised_status = "Yes"
+    elif gw_res.unidentified_gateway_activity or (
+        gw_res.gateways and (gateway_domain_mismatch or payment_page_off_domain)
+    ):
+        gateway_unauthorised_status = "Requires Verification"
+    else:
+        gateway_unauthorised_status = "No"
     embedded_image_or_raw = bool(
         ocr_res.bank_accounts
         or ocr_res.ifscs
@@ -380,6 +380,8 @@ def analyze_payment(
         "gateway_unidentified": gw_res.unidentified_gateway_activity,
         "gateway_unauthorised": gateway_unauthorised,
         "gateway_unauthorised_status": gateway_unauthorised_status,
+        "gateway_unauthorised_source": gateway_source,
+        "illegal_unauthorised_gateway": gateway_unauthorised_status,
         "gateway_domain_mismatch": gateway_domain_mismatch,
         "payment_page_found": bool(gw_res.checkout_urls),
         "payment_page_off_domain": payment_page_off_domain,

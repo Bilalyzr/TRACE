@@ -182,6 +182,7 @@ export function NoticeDrafterPage() {
     busy ||
     !rec ||
     rec.human_verification_status !== 'confirmed' ||
+    Boolean(rec.pending_reassessment && rec.review_freshness && rec.review_freshness !== 'current') ||
     (rec.is_whitelisted && !approved) ||
     (demo
       ? Object.values(known).some((v) => !v)

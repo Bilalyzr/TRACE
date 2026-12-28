@@ -22,6 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from trace_api.audit import AuditService
 from trace_api.auth import OPAClient, get_opa_client, require_policy, require_recent_auth
+from trace_api.compliance import (
+    evaluate_evidence_trust,
+    evaluate_payment_semantics,
+    resolve_investigation_binding,
+)
 from trace_api.db.models import (
     Action,
     Artifact,
@@ -111,6 +116,7 @@ def _misp_type_for_indicator(itype: str) -> str:
 @router.get("/exports")
 async def export_indicators_and_ti(
     user: Annotated[UserPrincipal, Depends(require_policy("export:read"))],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     format: Annotated[str, Query(pattern="^(csv|xlsx|stix|misp)$")] = "csv",
     verification_status: str | None = None,
@@ -126,11 +132,9 @@ async def export_indicators_and_ti(
     ind_ids = [r.id for r in inds]
 
     latest_ass: dict[Any, Assessment] = {}
-    latest_cap: dict[Any, Capture] = {}
     latest_ver: dict[Any, Verification] = {}
     complaint_refs: dict[Any, list[str]] = {}
     blacklist_sources: dict[Any, str] = {}
-    evidence_counts: dict[Any, int] = {}
     if ind_ids:
         ass_rows = (
             (
@@ -142,7 +146,7 @@ async def export_indicators_and_ti(
                         Assessment.unit == Indicator.unit,
                         Assessment.district == Indicator.district,
                     )
-                    .order_by(Assessment.created_at.desc())
+                    .order_by(Assessment.created_at.desc(), Assessment.id.desc())
                 )
             )
             .scalars()
@@ -151,34 +155,6 @@ async def export_indicators_and_ti(
         for a in ass_rows:
             if a.indicator_id not in latest_ass:
                 latest_ass[a.indicator_id] = a
-
-        cap_rows = (
-            (
-                await session.execute(
-                    select(Capture)
-                    .where(Capture.indicator_id.in_(ind_ids))
-                    .order_by(Capture.captured_at.desc())
-                )
-            )
-            .scalars()
-            .all()
-        )
-        for c in cap_rows:
-            if c.indicator_id not in latest_cap:
-                latest_cap[c.indicator_id] = c
-
-        cap_ids = [c.id for c in latest_cap.values()]
-        if cap_ids:
-            art_rows = (
-                await session.execute(
-                    select(Artifact.capture_id).where(Artifact.capture_id.in_(cap_ids))
-                )
-            ).all()
-            cap_counts: dict[Any, int] = {}
-            for (cid,) in art_rows:
-                cap_counts[cid] = cap_counts.get(cid, 0) + 1
-            for iid, cap_row in latest_cap.items():
-                evidence_counts[iid] = cap_counts.get(cap_row.id, 0)
 
         ass_ids = [a.id for a in latest_ass.values()]
         if ass_ids:
@@ -269,9 +245,25 @@ async def export_indicators_and_ti(
         dom_obs_merged_map = {}
 
     records: list[dict[str, Any]] = []
+    ev_auth_cache: dict[tuple[str, str], bool] = {}
     for ind in inds:
         ass = latest_ass.get(ind.id)
-        cap: Capture | None = latest_cap.get(ind.id)
+        binding = await resolve_investigation_binding(session, indicator=ind, assessment=ass)
+        cap: Capture | None = binding.bound_capture
+        scope_key = (ind.unit, ind.district)
+        if scope_key not in ev_auth_cache:
+            ev_auth_cache[scope_key] = await opa.check_allow(
+                action="evidence:read",
+                user=user,
+                resource={"unit": ind.unit, "district": ind.district},
+            )
+        ev_trust = await evaluate_evidence_trust(
+            session,
+            indicator_id=ind.id,
+            bound_capture=binding.bound_capture,
+            latest_capture=binding.latest_capture,
+            authorized=ev_auth_cache[scope_key],
+        )
         ver = latest_ver.get(ind.id)
         rat = dict(ass.rationale or {}) if ass else {}
         snap = dict(rat.get("input_snapshot") or {})
@@ -296,6 +288,7 @@ async def export_indicators_and_ti(
             vstat != VerificationStatus.CONFIRMED.value
             or ind.is_whitelisted
             or (ass is not None and ass.whitelisted_conflict)
+            or binding.review_freshness != "current"
         ):
             continue
         all_flags = list(overall_bd.get("flags") or [])
@@ -319,12 +312,14 @@ async def export_indicators_and_ti(
             or bool(pay_bd.get("insufficient_evidence"))
             or (pay_bd.get("applicable_weight_sum") == 0)
         )
-        susp_ids = (
-            list(pay_snap.get("vpas") or [])
-            + list(pay_snap.get("crypto_addresses") or [])
-            + list(pay_snap.get("bank_accounts") or [])
-            + list(pay_snap.get("payment_links") or [])
+        pay_sem = evaluate_payment_semantics(
+            has_assessment=ass is not None,
+            pay_snap=pay_snap,
+            pay_bd=pay_bd,
+            payment_red_flags=pay_flags,
+            all_flags=all_flags,
         )
+        susp_ids = list(pay_sem.observed_payment_identifiers)
         asn_list = dom_obs.get("asn_geo") if isinstance(dom_obs.get("asn_geo"), list) else []
         asn_first = asn_list[0] if asn_list and isinstance(asn_list[0], dict) else {}
         dom_ips = dom_snap.get("ips") or dom_obs.get("ips") or []
@@ -378,46 +373,16 @@ async def export_indicators_and_ti(
                 "hosting_asn": str(dom_asn) if dom_asn else "",
                 "cdn_provider": str(dom_cdn) if dom_cdn else "",
                 "payment_modes": ",".join(str(m) for m in (pay_snap.get("modes") or [])),
-                "payment_gateway": (
-                    "Unknown"
-                    if pay_insufficient
-                    else (
-                        "Identified"
-                        if (gws or pay_snap.get("gateway_identified"))
-                        else "Not Identified"
-                    )
-                ),
+                "payment_gateway": pay_sem.payment_gateway,
                 "payment_gateway_names": ",".join(str(g) for g in gws),
                 "gateway_domain": pay_snap.get("gateway_domain") or "",
-                "beneficiary_information": (
-                    "Unknown"
-                    if pay_insufficient
-                    else (
-                        pay_snap.get("beneficiary_information")
-                        or ("Visible" if susp_ids else "Not Visible")
-                    )
-                ),
-                "illegal_unauthorised_gateway": (
-                    "Requires Verification"
-                    if pay_insufficient
-                    else (
-                        "Yes"
-                        if "P08" in pay_flags
-                        else str(pay_snap.get("illegal_unauthorised_gateway") or "No")
-                    )
-                ),
+                "beneficiary_information": pay_sem.beneficiary_information,
+                "illegal_unauthorised_gateway": pay_sem.illegal_unauthorised_gateway,
+                "gateway_unauthorised_source": pay_sem.gateway_unauthorised_source or "",
                 "anonymous_transfer": (
-                    "" if pay_insufficient else bool(pay_snap.get("anonymous_transfer", False))
+                    "" if pay_sem.anonymous_transfer is None else pay_sem.anonymous_transfer
                 ),
-                "suspicious_payment_indicator": (
-                    "Unknown"
-                    if (pay_insufficient and not pay_snap.get("modes") and not susp_ids)
-                    else (
-                        "Yes"
-                        if (pay_flags or susp_ids or pay_snap.get("anonymous_transfer"))
-                        else "No"
-                    )
-                ),
+                "suspicious_payment_indicator": pay_sem.suspicious_payment_indicator,
                 "suspicious_payment_indicators": ",".join(str(x) for x in susp_ids),
                 "payment_red_flags": ",".join(pay_flags),
                 "payment_red_flag_count": len(pay_flags),
@@ -440,7 +405,14 @@ async def export_indicators_and_ti(
                 ),
                 "risk_level": lvl,
                 "ai_confidence": ai_conf_val,
-                "evidence_available": evidence_counts.get(ind.id, 0) > 0,
+                "evidence_available": ev_trust.available,
+                "evidence_status": ev_trust.status.value,
+                "bound_capture_id": str(binding.bound_capture.id) if binding.bound_capture else "",
+                "latest_capture_id": (
+                    str(binding.latest_capture.id) if binding.latest_capture else ""
+                ),
+                "review_freshness": binding.review_freshness,
+                "pending_reassessment": binding.pending_reassessment,
                 "failure_code": cap.failure_code if cap and cap.failure_code else "",
                 "failure_detail": cap.failure_detail if cap and cap.failure_detail else "",
                 "verification_status": vstat,
@@ -533,6 +505,7 @@ async def export_indicators_and_ti(
         "gateway_domain",
         "beneficiary_information",
         "illegal_unauthorised_gateway",
+        "gateway_unauthorised_source",
         "anonymous_transfer",
         "suspicious_payment_indicator",
         "suspicious_payment_indicators",
@@ -550,6 +523,11 @@ async def export_indicators_and_ti(
         "risk_level",
         "ai_confidence",
         "evidence_available",
+        "evidence_status",
+        "bound_capture_id",
+        "latest_capture_id",
+        "review_freshness",
+        "pending_reassessment",
         "failure_code",
         "failure_detail",
         "verification_status",

@@ -250,6 +250,12 @@ export function ReviewQueuePage() {
                 {t('queue.filterWhitelist')}
               </div>
             )}
+            {row.original.pending_reassessment && (
+              <div className="mt-1 inline-flex items-center gap-1 rounded border border-[var(--high-edge)] bg-[var(--high-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--high)]">
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                Stale / Reassess
+              </div>
+            )}
           </div>
         ),
       },

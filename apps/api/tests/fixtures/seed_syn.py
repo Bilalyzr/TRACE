@@ -131,6 +131,9 @@ async def seed_synthetic_fixtures(
     ass_1_id = uuid4()
     ass_2_id = uuid4()
     ass_oracle_id = uuid4()
+    cap_1_id = uuid4()
+    cap_2_id = uuid4()
+    cap_oracle_id = uuid4()
 
     session.add(
         IngestBatch(
@@ -384,6 +387,7 @@ async def seed_synthetic_fixtures(
     session.add_all(
         [
             Capture(
+                id=cap_1_id,
                 indicator_id=ind_1_id,
                 job_id=uuid4(),
                 target_url=SYN_001["url"],
@@ -393,6 +397,7 @@ async def seed_synthetic_fixtures(
                 captured_at=FROZEN_TS,
             ),
             Capture(
+                id=cap_2_id,
                 indicator_id=ind_2_id,
                 job_id=uuid4(),
                 target_url=SYN_002["url"],
@@ -402,6 +407,7 @@ async def seed_synthetic_fixtures(
                 captured_at=FROZEN_TS,
             ),
             Capture(
+                id=cap_oracle_id,
                 indicator_id=ind_oracle_id,
                 job_id=uuid4(),
                 target_url=SYN_ORACLE["url"],
@@ -412,12 +418,14 @@ async def seed_synthetic_fixtures(
             ),
         ]
     )
+    await session.flush()
 
     session.add_all(
         [
             Assessment(
                 id=ass_1_id,
                 indicator_id=ind_1_id,
+                capture_id=cap_1_id,
                 fraud_category=SYN_001["fraud_category"],
                 risk_score=SYN_001["risk_score"],
                 verification_status=SYN_001["verification_status"],
@@ -465,6 +473,7 @@ async def seed_synthetic_fixtures(
             Assessment(
                 id=ass_2_id,
                 indicator_id=ind_2_id,
+                capture_id=cap_2_id,
                 fraud_category=SYN_002["fraud_category"],
                 risk_score=SYN_002["risk_score"],
                 verification_status=SYN_002["verification_status"],
@@ -495,6 +504,7 @@ async def seed_synthetic_fixtures(
             Assessment(
                 id=ass_oracle_id,
                 indicator_id=ind_oracle_id,
+                capture_id=cap_oracle_id,
                 fraud_category=SYN_ORACLE["fraud_type_ai"],
                 risk_score=oracle_score.overall.percentage,
                 verification_status=SYN_ORACLE["verification_status"],
@@ -546,6 +556,7 @@ async def seed_synthetic_fixtures(
         [
             Verification(
                 assessment_id=ass_1_id,
+                capture_id=cap_1_id,
                 verifier_id=verifier_id,
                 decision="confirmed",
                 notes="SYN-001 verified",
@@ -553,6 +564,7 @@ async def seed_synthetic_fixtures(
             ),
             Verification(
                 assessment_id=ass_oracle_id,
+                capture_id=cap_oracle_id,
                 verifier_id=verifier_id,
                 decision="confirmed",
                 notes="SYN-ORACLE verified",

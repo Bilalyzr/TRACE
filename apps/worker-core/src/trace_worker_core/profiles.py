@@ -160,29 +160,38 @@ def match_mapping_profile(
     for profile in candidates:
         col_map: dict[str, str] = {}
         used_headers: set[str] = set()
+        used_fields: set[str] = set()
         scores: list[float] = []
 
+        # Score all (field, header) candidate pairs globally so exact matches (100.0)
+        # always win over lower-scoring fuzzy matches (e.g., 'Complainant Email' must
+        # bind to victim_email=100.0, never greedily to reported_at='Complaint Date').
         all_fields = {**profile.required_fields, **profile.optional_fields}
+        candidates_scored: list[tuple[float, int, str, str]] = []
         for canonical_field, aliases in all_fields.items():
-            best_header: str | None = None
-            best_score = 0.0
+            req_prio = 1 if canonical_field in profile.required_fields else 0
             for header in headers:
-                if header in used_headers:
-                    continue
                 h_norm = header.strip().lower()
+                best_pair = 0.0
                 for alias in aliases:
                     a_norm = alias.strip().lower()
                     if h_norm == a_norm:
-                        score = 100.0
+                        pair_score = 100.0
                     else:
-                        score = float(fuzz.token_sort_ratio(h_norm, a_norm))
-                    if score > best_score:
-                        best_score = score
-                        best_header = header
-            if best_header is not None and best_score >= 70.0:
-                col_map[canonical_field] = best_header
-                used_headers.add(best_header)
-                scores.append(best_score)
+                        pair_score = float(fuzz.token_sort_ratio(h_norm, a_norm))
+                    if pair_score > best_pair:
+                        best_pair = pair_score
+                if best_pair >= 70.0:
+                    candidates_scored.append((best_pair, req_prio, canonical_field, header))
+
+        candidates_scored.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+        for pair_score, _req_prio, canonical_field, header in candidates_scored:
+            if canonical_field in used_fields or header in used_headers:
+                continue
+            col_map[canonical_field] = header
+            used_fields.add(canonical_field)
+            used_headers.add(header)
+            scores.append(pair_score)
 
         missing = tuple(f for f in profile.required_fields if f not in col_map)
         avg_conf = (sum(scores) / len(scores)) if scores else 0.0

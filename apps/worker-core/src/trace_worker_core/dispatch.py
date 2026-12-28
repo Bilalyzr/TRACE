@@ -87,9 +87,34 @@ async def dispatch_one(sessions: async_sessionmaker[AsyncSession], client: Clien
                 elif row.is_whitelisted:
                     state = "blocked"
                 else:
+                    from urllib.parse import urlsplit
+
                     url = row.canonical_value
                     if row.indicator_type == "domain":
                         url = "https://" + url
+                    parsed_u = urlsplit(url)
+                    if (
+                        parsed_u.username
+                        or parsed_u.password
+                        or parsed_u.fragment
+                        or parsed_u.query
+                    ):
+                        # COL-12 / P0.5: never send query/credentials/fragments to enclave.
+                        # Log only host & reason code — never raw query parameters.
+                        log.warning(
+                            "Blocked enqueue %s (host=%s): forbidden_url_private_fields",
+                            oid,
+                            parsed_u.hostname or "<invalid>",
+                        )
+                        await session.execute(
+                            text(
+                                """UPDATE workflow_operation
+                                SET state='blocked', error_code='rejected_url_private_fields'
+                                WHERE id=:id"""
+                            ),
+                            params,
+                        )
+                        return True
                     inp = IndicatorWorkflowInput(
                         str(row.indicator_id),
                         url,

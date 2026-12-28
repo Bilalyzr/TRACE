@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -11,6 +12,8 @@ from fastapi import Depends, HTTPException, status
 from trace_api.auth.jwt import get_current_user, is_recent_auth
 from trace_api.config import get_settings
 from trace_domain import UserPrincipal
+
+log = logging.getLogger(__name__)
 
 
 class OPAClient:
@@ -41,11 +44,17 @@ class OPAClient:
             }
         }
         try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
+            async with httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.post(f"{self._opa_base_url}/allow", json=payload)
                 resp.raise_for_status()
                 return bool(resp.json().get("result") is True)
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            log.warning(
+                "OPA fail-closed denial action=%s user=%s err=%s",
+                action,
+                user.user_id,
+                type(exc).__name__,
+            )
             return False
 
 

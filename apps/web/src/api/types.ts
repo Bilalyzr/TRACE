@@ -70,6 +70,8 @@ export interface IndicatorSummary {
   risk_level: RiskLevel;
   ai_confidence: number | null;
   verification_status: VerificationStatus;
+  review_freshness?: string;
+  pending_reassessment?: boolean;
   first_seen_at: string;
   last_seen_at: string;
 }
@@ -133,7 +135,20 @@ export interface IndicatorConsolidated {
   redirect_chain?: Array<Record<string, unknown>>;
   page_flags?: Record<string, unknown>;
   evidence_available: boolean;
+  evidence_status?: string;
+  evidence_status_label?: string;
   evidence_artefact_count: number;
+  evidence_verified_artefact_count?: number;
+  evidence_integrity_error?: string | null;
+  qr_artifact_ids?: string[];
+  ocr_artifact_ids?: string[];
+  earlier_capture_id?: string | null;
+  bound_capture_id?: string | null;
+  latest_capture_id?: string | null;
+  review_freshness?: string;
+  pending_reassessment?: boolean;
+  stale_reason?: string | null;
+  gateway_unauthorised_source?: string | null;
   human_verification_status: VerificationStatus;
   verification_id?: string | null;
   assessment_revision?: string | null;

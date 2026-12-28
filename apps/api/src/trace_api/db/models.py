@@ -292,6 +292,12 @@ class Assessment(Base):
         nullable=False,
         index=True,
     )
+    capture_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("capture.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     cluster_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("cluster.id", ondelete="SET NULL"), nullable=True
     )
@@ -323,6 +329,12 @@ class Verification(Base):
         PG_UUID(as_uuid=True),
         ForeignKey("assessment.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    )
+    capture_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("capture.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     verifier_id: Mapped[str] = mapped_column(String(128), nullable=False)

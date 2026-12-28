@@ -204,7 +204,16 @@ def prepare_ingest_batch(
 
             # Separate victim PII fields (encrypted Core Zone only, NEVER fed to extraction).
             victim_pii: dict[str, str] = {}
-            for pii_field in ("victim_name", "victim_phone", "victim_email"):
+            for pii_field in (
+                "victim_name",
+                "victim_phone",
+                "victim_email",
+                "victim_account",
+                "victim_vpa",
+                "victim_upi",
+                "complainant_account",
+                "complainant_vpa",
+            ):
                 if pii_field in col_map:
                     val = str(row.get(col_map[pii_field], "") or "").strip()
                     if val:

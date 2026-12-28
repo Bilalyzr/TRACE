@@ -608,9 +608,32 @@ class DurableActivities:
                                     diff=diff_outcome.diff,
                                     previous_capture=str(previous.capture_id),
                                     capture=str(capture_uuid),
+                                    pending_reassessment=True,
+                                    reassessment_required_since=datetime.now(UTC).isoformat(),
                                 ),
                             )
                         )
+                        existing_reassess = await session.scalar(
+                            text(
+                                """SELECT 1 FROM workflow_operation
+                                WHERE indicator_id=:iid AND monitor_id IS NULL
+                                AND state IN ('queued','running','review','signalling','finalizing')
+                                LIMIT 1"""
+                            ),
+                            dict(iid=ind.id),
+                        )
+                        if not existing_reassess:
+                            await session.execute(
+                                text(
+                                    """INSERT INTO workflow_operation
+                                    (id,logical_key,indicator_id,provenance,profile)
+                                    VALUES (
+                                        gen_random_uuid(),:lkey,:iid,'monitor_reassess','in-mobile'
+                                    )
+                                    ON CONFLICT (logical_key) DO NOTHING"""
+                                ),
+                                dict(lkey=f"reassess:{oid}", iid=ind.id),
+                            )
                 elif previous and isinstance(previous.snapshot, dict):
                     delta = {
                         k: {"old": previous.snapshot.get(k), "new": v}
@@ -656,6 +679,7 @@ class DurableActivities:
                     Assessment(
                         id=oid,
                         indicator_id=ind.id,
+                        capture_id=capture_uuid,
                         cluster_id=cid,
                         unit=ind.unit,
                         district=ind.district,

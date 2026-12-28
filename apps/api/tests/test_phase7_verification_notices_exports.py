@@ -295,6 +295,7 @@ async def test_phase7_verification_notices_exports_and_config_gate(
                 Assessment(
                     id=ass_fraud,
                     indicator_id=ind_fraud,
+                    capture_id=cap_id,
                     cluster_id=cid,
                     fraud_category="investment_trading_scam",
                     risk_score=72.0,
@@ -480,11 +481,11 @@ async def test_phase7_verification_notices_exports_and_config_gate(
                     "final_category": "investment_trading_scam",
                     "confirmed_flags": ["P01", "C02"],
                     "remarks": "Confirmed via live capture and UPI check",
-                    "supporting_evidence_ids": ["a" * 64],
+                    "supporting_evidence_ids": [content.sha256],
                 },
                 headers={"Authorization": f"Bearer {sup_verifier_tok}"},
             )
-            assert r_ver.status_code == 200
+            assert r_ver.status_code == 200, r_ver.text
             assert r_ver.json()["verification_status"] == "confirmed"
             assert r_ver.json()["verified_by"] == "usr-sup-verifier-p7"
 

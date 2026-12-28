@@ -342,10 +342,14 @@ function CaptureDetails({
 export function EvidenceViewer({
   timeline,
   citation,
+  evidenceStatus,
+  evidenceStatusLabel,
   onSelectEvidenceId,
 }: {
   timeline: Record<string, unknown>[];
   citation?: string;
+  evidenceStatus?: string;
+  evidenceStatusLabel?: string;
   onSelectEvidenceId?: (sha: string) => void;
 }) {
   const { t } = useTranslation();
@@ -357,9 +361,33 @@ export function EvidenceViewer({
     (c) => c.capture_id === citation || c.artifact_refs?.includes(citation ?? ''),
   );
   const capture = captures.find((c) => c.capture_id === chosen) ?? cited ?? captures[0];
-  if (!capture) return <p className="empty">{t('desk.unavailable')}</p>;
+  if (evidenceStatus === 'unauthorized') {
+    return (
+      <div data-testid="evidence-viewer-unauthorized" role="alert" className="message critical">
+        {evidenceStatusLabel ?? 'Unauthorized Role'}
+      </div>
+    );
+  }
+  if (!capture) {
+    return (
+      <p className="empty" data-testid="evidence-viewer-empty">
+        {evidenceStatusLabel ?? t('desk.unavailable')}
+      </p>
+    );
+  }
+  const blockedStatus =
+    evidenceStatus && evidenceStatus !== 'available_verified' ? evidenceStatusLabel ?? evidenceStatus : null;
   return (
     <section className="space-y-3" data-testid="evidence-viewer">
+      {blockedStatus && (
+        <div
+          data-testid="evidence-viewer-status-banner"
+          role="status"
+          className={`message ${evidenceStatus === 'failed_integrity' || evidenceStatus === 'quarantined' ? 'critical' : 'high'}`}
+        >
+          {blockedStatus}
+        </div>
+      )}
       <select
         className="w-full"
         aria-label={t('workbench.captureSelect')}

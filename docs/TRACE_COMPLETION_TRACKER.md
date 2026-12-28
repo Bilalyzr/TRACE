@@ -53,12 +53,12 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 
 | Sub-Phase | Source Ref | Scope | Dependencies | Status | Evidence / Commit |
 |---|---|---|---|---|---|
-| 11.1 | Stage 1 / P0.1 | Correct payment finding semantics (P08 ambiguity, C13/C14 ordinary IDs) | None | PENDING | |
-| 11.2 | Stage 1 / P0.2 | Trustworthy evidence availability (beyond artifact counts) | None | PENDING | |
-| 11.3 | Stage 1 / P0.5 | Passive collection & complaint privacy boundary validation | None | PENDING | |
-| 12.1 | Stage 2 / P0.3 | Bind captures, assessments, and reviews to consistent state | 11.2 | PENDING | |
-| 12.2 | Stage 2 / P0.4 | Strengthen human review, evidence refs, flag validation & approval integrity | 11.2, 12.1 | PENDING | |
-| 12.3 | Stage 2 / P0.6 | Resolve audit-chain finding & recovery integrity | None | PENDING | |
+| 11.1 | Stage 1 / P0.1 | Correct payment finding semantics (P08 ambiguity, C13/C14 ordinary IDs) | None | VERIFIED | `analyzer.py`, `compliance.py`, `IndicatorWorkbenchPage.tsx`; `test_phase11_safety_gates.py` (4/4), `test_phase7` (6/6), worker-core (38/38) |
+| 11.2 | Stage 1 / P0.2 | Trustworthy evidence availability (beyond artifact counts) | None | VERIFIED | `compliance.py` (7 states), `verification_notices.py`, `exports_config.py`, `EvidenceViewer.tsx`; 1-byte tamper & RBAC passed |
+| 11.3 | Stage 1 / P0.5 | Passive collection & complaint privacy boundary validation | None | VERIFIED | Fixed `profiles.py` global match bug + `ingest.py` victim cols + `dispatch.py` query-URL block; enclave proxy 403 & DNS isolation passed |
+| 12.1 | Stage 2 / P0.3 | Bind captures, assessments, and reviews to consistent state | 11.2 | VERIFIED | Migration `0010_bind_capture_refs` (`assessment.capture_id`, `verification.capture_id`), `durable_activities.py`, stale-block API/UI |
+| 12.2 | Stage 2 / P0.4 | Strengthen human review, evidence refs, flag validation & approval integrity | 11.2, 12.1 | VERIFIED | `verification_notices.py` (pre-score flag check + bound evidence check + C05/C06 preserved + action recalc); OPA 17/17 |
+| 12.3 | Stage 2 / P0.6 | Resolve audit-chain finding & recovery integrity | None | VERIFIED (disposable) | `results/audit_chain_verification_phase11.md`: 31-row D-F05 copy repaired (`valid=true`), B4 `RPO=6.228s`, `RTO=23.96s` (pilot apply remains operator step) |
 | 13.1 | Stage 3 / P1.1 | Intake, narrative extraction, attribution & cross-district repeats | 11.3 | PENDING | |
 | 13.2 | Stage 3 / P1.2 | Controlled capture & all 10 typed failure scenarios | 11.2, 11.3 | PENDING | |
 | 13.3 | Stage 3 / P1.3 | Domain enrichment & blacklist connector config propagation | 11.3 | PENDING | |
@@ -138,8 +138,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [ ] **6.5.6** (`PENDING`) Failed capture never produces a clean finding by default.
 - [ ] **6.5.7** (`PENDING`) CA-03 — Payment evidence package is complete.
 - [ ] **6.5.8** (`PENDING`) Available QR and source metadata are retrievable.
-- [ ] **6.5.9** (`PENDING`) Unauthorized evidence access and export are denied.
-- [ ] **6.5.10** (`PENDING`) Evidence integrity failure is visibly reported.
+- [x] **6.5.9** (`VERIFIED`) Unauthorized evidence access and export are denied.
+- [x] **6.5.10** (`VERIFIED`) Evidence integrity failure is visibly reported.
 
 ### 6.6 Domain and Threat Intelligence (7 items)
 - [ ] **6.6.1** (`PENDING`) EN-01 — Registration, DNS, hosting, ASN and TLS values match fixtures.
@@ -154,8 +154,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [ ] **6.7.1** (`PENDING`) PA-01 — All 14 payment-mode families are covered.
 - [ ] **6.7.2** (`PENDING`) All 16 payment flags pass positive and negative fixtures.
 - [ ] **6.7.3** (`PENDING`) Synthetic QR evidence is correctly interpreted.
-- [ ] **6.7.4** (`PENDING`) Unidentified gateways require verification.
-- [ ] **6.7.5** (`PENDING`) Ordinary payment identifiers do not automatically imply suspicion.
+- [x] **6.7.4** (`VERIFIED`) Unidentified gateways require verification.
+- [x] **6.7.5** (`VERIFIED`) Ordinary payment identifiers do not automatically imply suspicion.
 - [ ] **6.7.6** (`PENDING`) PA-02 — All 11 payment risk fields are present.
 - [ ] **6.7.7** (`PENDING`) Payment score equals 60% for the weighted fixture.
 - [ ] **6.7.8** (`PENDING`) Missing payment evidence produces an unknown score.
@@ -177,9 +177,9 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [ ] **6.8.7** (`PENDING`) Add remarks.
 - [ ] **6.8.8** (`PENDING`) Record supporting evidence.
 - [ ] **6.8.9** (`PENDING`) Confirm individual flags.
-- [ ] **6.8.10** (`PENDING`) Unauthorized finalization is denied.
-- [ ] **6.8.11** (`PENDING`) Reviewer identity, timestamp and history persist.
-- [ ] **6.8.12** (`PENDING`) Materially changed evidence triggers appropriate re-review.
+- [x] **6.8.10** (`VERIFIED`) Unauthorized finalization is denied.
+- [x] **6.8.11** (`VERIFIED`) Reviewer identity, timestamp and history persist.
+- [x] **6.8.12** (`VERIFIED`) Materially changed evidence triggers appropriate re-review.
 
 ### 6.9 Consolidated Record and Exports (10 items)
 - [ ] **6.9.1** (`PENDING`) OUT-01 — All 24 corrected Section C fields pass.
@@ -208,8 +208,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [ ] **6.10.12** (`PENDING`) Both documents contain matching verified justification.
 - [ ] **6.10.13** (`PENDING`) Draft status is visible.
 - [ ] **6.10.14** (`PENDING`) Tamil rendering passes where applicable.
-- [ ] **6.10.15** (`PENDING`) Self-approval is denied.
-- [ ] **6.10.16** (`PENDING`) Separate authorized approval is recorded.
+- [x] **6.10.15** (`VERIFIED`) Self-approval is denied.
+- [x] **6.10.16** (`VERIFIED`) Separate authorized approval is recorded.
 - [ ] **6.10.17** (`PENDING`) No external transmission or autonomous enforcement occurs.
 
 ### 6.11 Periodic Monitoring (12 items)
@@ -235,8 +235,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [ ] **6.12.6** (`PENDING`) Unauthorized configuration changes are denied.
 - [ ] **6.12.7** (`PENDING`) Previous scores retain configuration references.
 - [ ] **6.12.8** (`PENDING`) Local inference operates with external connectivity disabled.
-- [ ] **6.12.9** (`PENDING`) Protected complaint fields remain local.
-- [ ] **6.12.10** (`PENDING`) No automated credentials, payment or sensitive information submission occurs.
+- [x] **6.12.9** (`VERIFIED`) Protected complaint fields remain local.
+- [x] **6.12.10** (`VERIFIED`) No automated credentials, payment or sensitive information submission occurs.
 
 ---
 
@@ -296,8 +296,21 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 
 ## 6. Summary Counts
 
-- **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING`
-- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — 30 `PENDING`
-- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — 126 `PENDING`
+- **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING` (full cross-phase closure in Phases 13–17)
+- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **6 `VERIFIED` (Phase 11 packages `P0.1`–`P0.6`: `11.1`–`11.3`, `12.1`–`12.3`; `12.3` pilot apply remains operator step)**, 24 `PENDING`
+- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **11 `VERIFIED` in Phase 11**, 115 `PENDING`
 - **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — 26 `PENDING`
 - **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — 13 `PENDING`
+
+## 7. Phase 11 Verification Evidence (`P0.1`–`P0.6`)
+
+- `opa test /policies -v`: **17/17 PASS**
+- `ruff check` (changed Phase 11 Python files): **0 errors**
+- `mypy libs apps/api/src apps/worker-core/src`: **0 issues (118 files)**
+- `apps/web` (`tsc --noEmit`, `eslint src e2e --max-warnings=0`, `vitest run`): **0 errors, 25/25 PASS**
+- Worker-core & Section 7 regressions (`test_compliance_suite`, `test_phase5_scam_range_intel`, `test_mon_pairs`, `test_ingest_and_watcher`): **38/38 PASS**
+- Baseline isolated suites `U2`–`U7` + `X1`: **31/31 PASS** (plus `U1`/`U1P`/`U6a` covered in worker-core run above)
+- Live API integration suite (disposable PostgreSQL `0010_bind_capture_refs` + live OPA + local WORM):
+  - `test_phase11_safety_gates.py` (4/4), `test_phase4_evidence_api.py` (1/1), `test_audit_integrity.py` (1/1), `test_auth_and_routes.py` (5/5), `test_phase5_scoring_api.py` (3/3), `test_phase7_verification_notices_exports.py` (6/6), `test_ds01_dashboard.py` (1/1), `test_b74_graph_review.py` (2/2 on fresh DB) = **23/23 PASS**
+- Enclave `mitmproxy-guard` & zone isolation (`disp-enclave-net`): **PASS** (`GET` 200; `POST`/`PUT`/`PATCH`/`DELETE` & query navigation blocked `403`; `postgres`/`opa`/`keycloak` unresolvable)
+- `D-F05` audit-chain verification & B4 disposable recovery drill (`results/audit_chain_verification_phase11.md`): **PASS** (31-row copy repaired `valid=true`; `RPO=6.228s`, `RTO=23.96s`, 3/3 SHA-256 digests reconciled, `pgcrypto` decrypt OK, `trace_audit_writer` UPDATE denied, OPA RBAC/four-eyes OK)

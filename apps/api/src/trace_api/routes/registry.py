@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trace_api.auth import require_policy
+from trace_api.compliance import resolve_investigation_binding
 from trace_api.db.models import Assessment, Indicator, WhitelistEntry
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_api.services import (
@@ -104,6 +105,7 @@ async def list_indicators(
     items: list[dict[str, object]] = []
     for r in inds:
         ass = latest_ass.get(r.id)
+        binding = await resolve_investigation_binding(session, indicator=r, assessment=ass)
         rat = dict(ass.rationale or {}) if ass else {}
         overall_bd = dict(rat.get("overall") or {})
         insufficient = (
@@ -139,6 +141,11 @@ async def list_indicators(
                 "risk_level": lvl,
                 "ai_confidence": ai_conf,
                 "verification_status": vstatus,
+                "bound_capture_id": (
+                    str(binding.bound_capture.id) if binding.bound_capture else None
+                ),
+                "review_freshness": binding.review_freshness,
+                "pending_reassessment": binding.pending_reassessment,
                 "first_seen_at": r.first_seen_at.isoformat(),
                 "last_seen_at": r.last_seen_at.isoformat(),
             }

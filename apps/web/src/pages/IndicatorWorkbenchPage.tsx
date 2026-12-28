@@ -139,8 +139,8 @@ export function IndicatorWorkbenchPage() {
           ? t('common.yes')
           : t('common.no'),
     ],
-    ['workbench.illegalGateway', rec.illegal_unauthorised_gateway ?? 'No'],
-    ['workbench.suspiciousPaymentFlag', rec.suspicious_payment_indicator ?? 'No'],
+    ['workbench.illegalGateway', rec.illegal_unauthorised_gateway ?? t('desk.insufficientEvidence')],
+    ['workbench.suspiciousPaymentFlag', rec.suspicious_payment_indicator ?? t('desk.insufficientEvidence')],
     ['UPI / VPA / Crypto', rec.suspicious_payment_indicators],
     ['workbench.redFlags', rec.payment_red_flags],
     [
@@ -218,6 +218,15 @@ export function IndicatorWorkbenchPage() {
           {t('queue.whitelistBanner')}
         </div>
       )}
+      {rec.pending_reassessment && rec.review_freshness && rec.review_freshness !== 'current' && (
+        <div data-testid="stale-review-banner" role="alert" className="message high">
+          <ShieldAlert size={15} />
+          <span>
+            Review stale ({rec.review_freshness}):{' '}
+            {rec.stale_reason ?? 'Newer capture recorded; reassessment required before new notices.'}
+          </span>
+        </div>
+      )}
 
       {/* Flagship 65 / 35 Split */}
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
@@ -238,16 +247,26 @@ export function IndicatorWorkbenchPage() {
             <Card className="pad space-y-3">
               <div className="spread">
                 <h2>{t('workbench.tabEvidence')}</h2>
-                <Badge className="font-forensic">
-                  {rec.evidence_available ? t('common.yes') : t('common.no')} ·{' '}
+                <Badge
+                  data-testid="evidence-status-badge"
+                  className={`font-forensic ${rec.evidence_available ? 'low' : 'high'}`}
+                >
+                  {rec.evidence_status_label ?? (rec.evidence_available ? t('common.yes') : t('common.no'))} ·{' '}
                   {rec.evidence_artefact_count} · {rec.captured_at ?? '—'}
                 </Badge>
               </div>
+              {rec.evidence_integrity_error && (
+                <div data-testid="evidence-integrity-alert" role="alert" className="message critical">
+                  {rec.evidence_integrity_error}
+                </div>
+              )}
               {!demo ? (
                 <EvidenceViewer
                   key={indicatorId + ':' + (citation ?? '')}
                   timeline={timeline}
                   citation={citation}
+                  evidenceStatus={rec.evidence_status}
+                  evidenceStatusLabel={rec.evidence_status_label}
                   onSelectEvidenceId={(sha) =>
                     setSupportingEvidenceIds((prev) =>
                       prev.includes(sha) ? prev : [...prev, sha],

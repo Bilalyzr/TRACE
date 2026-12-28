@@ -25,6 +25,11 @@ from trace_api.auth import (
     is_recent_auth,
     require_recent_auth,
 )
+from trace_api.compliance import (
+    evaluate_evidence_trust,
+    evaluate_payment_semantics,
+    resolve_investigation_binding,
+)
 from trace_api.db.models import (
     Action,
     Alert,
@@ -146,17 +151,6 @@ async def get_consolidated_indicator_record(
         .scalars()
         .all()
     )
-    latest_cap = (
-        (
-            await session.execute(
-                select(Capture)
-                .where(Capture.indicator_id == ind.id)
-                .order_by(Capture.captured_at.desc())
-            )
-        )
-        .scalars()
-        .first()
-    )
     latest_ass = (
         (
             await session.execute(
@@ -168,6 +162,9 @@ async def get_consolidated_indicator_record(
         .scalars()
         .first()
     )
+    binding = await resolve_investigation_binding(session, indicator=ind, assessment=latest_ass)
+    bound_cap = binding.bound_capture
+    latest_cap = binding.latest_capture
     observations = (
         (
             await session.execute(
@@ -180,13 +177,18 @@ async def get_consolidated_indicator_record(
         .scalars()
         .all()
     )
-    artefact_count = 0
-    if latest_cap is not None:
-        artefact_count = len(
-            (await session.execute(select(Artifact.id).where(Artifact.capture_id == latest_cap.id)))
-            .scalars()
-            .all()
-        )
+    can_read_evidence = await opa.check_allow(
+        action="evidence:read",
+        user=user,
+        resource={"unit": ind.unit, "district": ind.district},
+    )
+    ev_trust = await evaluate_evidence_trust(
+        session,
+        indicator_id=ind.id,
+        bound_capture=bound_cap,
+        latest_capture=latest_cap,
+        authorized=can_read_evidence,
+    )
     latest_ver: Verification | None = None
     if latest_ass is not None:
         latest_ver = (
@@ -299,12 +301,6 @@ async def get_consolidated_indicator_record(
 
     _nameservers = list(_dom_val("nameservers", record_type="NS") or [])
     _mx_records = list(_dom_val("mx_records", "mx", record_type="MX") or [])
-    _suspicious_pay_ids = (
-        list(pay_snap.get("vpas", []))
-        + list(pay_snap.get("crypto_addresses", []))
-        + list(pay_snap.get("bank_accounts", []))
-        + list(pay_snap.get("payment_links", []))
-    )
     _pay_insufficient = (
         latest_ass is None
         or bool(pay_bd.get("insufficient_evidence"))
@@ -315,22 +311,16 @@ async def get_consolidated_indicator_record(
         or bool(overall_bd.get("insufficient_evidence"))
         or (overall_bd.get("applicable_weight_sum") == 0)
     )
-    if _pay_insufficient and not pay_snap.get("modes") and not _suspicious_pay_ids:
-        _suspicious_pay_str = "Unknown"
-    elif payment_red_flags or _suspicious_pay_ids or pay_snap.get("anonymous_transfer"):
-        _suspicious_pay_str = "Yes"
-    else:
-        _suspicious_pay_str = "No"
-
-    _p08_flag = next((f for f in all_flags if f.get("id") == "P08"), None)
-    _illegal_unauth = str(pay_snap.get("gateway_unauthorised_status") or "").strip()
-    if not _illegal_unauth:
-        if _p08_flag and _p08_flag.get("triggered"):
-            _illegal_unauth = "Yes"
-        elif _gw_identified:
-            _illegal_unauth = "Requires Verification"
-        else:
-            _illegal_unauth = "No"
+    pay_sem = evaluate_payment_semantics(
+        has_assessment=latest_ass is not None,
+        pay_snap=pay_snap,
+        pay_bd=pay_bd,
+        payment_red_flags=payment_red_flags,
+        all_flags=all_flags,
+    )
+    _suspicious_pay_ids = list(pay_sem.observed_payment_identifiers)
+    _suspicious_pay_str = pay_sem.suspicious_payment_indicator
+    _illegal_unauth = pay_sem.illegal_unauthorised_gateway
 
     _cls_conf_raw = cls_payload.get("confidence")
     _ai_conf = (
@@ -344,12 +334,12 @@ async def get_consolidated_indicator_record(
         "indicator_id": str(ind.id),
         "complaint_ids": list(dict.fromkeys(complaints)),
         "url": ind.canonical_value,
-        "final_url": latest_cap.final_url if latest_cap else None,
+        "final_url": bound_cap.final_url if bound_cap else None,
         "domain": domain_val,
         "website_type_ai": cls_payload.get("website_type") or cls_payload.get("primary_category"),
         "fraud_type_ai": cls_payload.get("fraud_type") or cls_payload.get("primary_category"),
         "website_type_verified": (
-            latest_ass.fraud_category
+            rat.get("human_verified_category") or latest_ass.fraud_category
             if latest_ass and latest_ass.verification_status == "confirmed"
             else None
         ),
@@ -381,25 +371,13 @@ async def get_consolidated_indicator_record(
         "domain_intel_sources": _dom_sources,
         "domain_intel_timestamp": _domain_intel_ts,
         "payment_modes": pay_snap.get("modes", []),
-        "payment_gateway": (
-            "Unknown"
-            if _pay_insufficient
-            else ("Identified" if _gw_identified else "Not Identified")
-        ),
+        "payment_gateway": pay_sem.payment_gateway,
         "payment_gateway_names": _gateways,
         "gateway_domain": pay_snap.get("gateway_domain"),
-        "beneficiary_information": (
-            "Unknown"
-            if _pay_insufficient
-            else (
-                pay_snap.get("beneficiary_information")
-                or ("Visible" if _suspicious_pay_ids else "Not Visible")
-            )
-        ),
-        "anonymous_transfer": (
-            None if _pay_insufficient else bool(pay_snap.get("anonymous_transfer", False))
-        ),
+        "beneficiary_information": pay_sem.beneficiary_information,
+        "anonymous_transfer": pay_sem.anonymous_transfer,
         "illegal_unauthorised_gateway": _illegal_unauth,
+        "gateway_unauthorised_source": pay_sem.gateway_unauthorised_source,
         "suspicious_payment_indicator": _suspicious_pay_str,
         "suspicious_payment_indicators": _suspicious_pay_ids,
         "payment_red_flags": payment_red_flags,
@@ -438,20 +416,32 @@ async def get_consolidated_indicator_record(
             "unknown" if _overall_insufficient else str(rat.get("final_level", "low")).lower()
         ),
         "ai_confidence": _ai_conf,
-        "http_status": latest_cap.http_status if latest_cap else None,
-        "failure_code": latest_cap.failure_code if latest_cap else None,
-        "failure_detail": latest_cap.failure_detail if latest_cap else None,
-        "title": latest_cap.title if latest_cap else None,
-        "redirect_chain": list(latest_cap.redirect_chain or []) if latest_cap else [],
-        "page_flags": dict(latest_cap.page_flags or {}) if latest_cap else {},
-        "evidence_available": artefact_count > 0,
-        "evidence_artefact_count": artefact_count,
+        "http_status": bound_cap.http_status if bound_cap else None,
+        "failure_code": bound_cap.failure_code if bound_cap else None,
+        "failure_detail": bound_cap.failure_detail if bound_cap else None,
+        "title": bound_cap.title if bound_cap else None,
+        "redirect_chain": list(bound_cap.redirect_chain or []) if bound_cap else [],
+        "page_flags": dict(bound_cap.page_flags or {}) if bound_cap else {},
+        "evidence_available": ev_trust.available,
+        "evidence_status": ev_trust.status.value,
+        "evidence_status_label": ev_trust.label,
+        "evidence_artefact_count": ev_trust.artefact_count,
+        "evidence_verified_artefact_count": ev_trust.verified_artefact_count,
+        "evidence_integrity_error": ev_trust.integrity_error,
+        "qr_artifact_ids": list(ev_trust.qr_artifact_ids),
+        "ocr_artifact_ids": list(ev_trust.ocr_artifact_ids),
+        "earlier_capture_id": ev_trust.earlier_capture_id,
+        "bound_capture_id": str(bound_cap.id) if bound_cap else None,
+        "latest_capture_id": str(latest_cap.id) if latest_cap else None,
+        "review_freshness": binding.review_freshness,
+        "pending_reassessment": binding.pending_reassessment,
+        "stale_reason": binding.stale_reason,
         "human_verification_status": latest_ass.verification_status if latest_ass else "pending",
         "reviewer_remarks": latest_ver.notes if latest_ver else "",
         "action_recommended": rat.get(
             "recommended_action", "verify" if _overall_insufficient else "monitor"
         ),
-        "captured_at": latest_cap.captured_at.isoformat() if latest_cap else None,
+        "captured_at": bound_cap.captured_at.isoformat() if bound_cap else None,
         "cluster_id": str(ind.cluster_id) if ind.cluster_id else None,
         **state,
         "review_suggested": review_suggested,
@@ -673,6 +663,54 @@ async def _apply_verification(
         if isinstance(active_yaml, str) and active_yaml.strip()
         else RiskScoringEngine()
     )
+    # Validate flag IDs strictly against the original reviewed assessment & active ruleset (P0.4).
+    known_flag_ids: set[str] = {
+        str(f["id"])
+        for grp in ("overall", "payment")
+        for f in (rat.get(grp) or {}).get("flags", [])
+        if isinstance(f, dict) and f.get("id")
+    }
+    known_flag_ids.update(r.id for r in engine.ruleset.rules)
+    conf_list = list(payload.confirmed_flags or [])
+    rej_list = list(payload.rejected_flags or [])
+    overlap_flags = set(conf_list) & set(rej_list)
+    if overlap_flags:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Conflicting flag selections: {sorted(overlap_flags)}",
+        )
+    unknown_flags = (set(conf_list) | set(rej_list)) - known_flag_ids
+    if unknown_flags:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown flag ID(s) for reviewed assessment: {sorted(unknown_flags)}",
+        )
+
+    # Validate supporting_evidence_ids against the investigation's bound capture/artifacts (P0.4).
+    binding = await resolve_investigation_binding(session, indicator=ind, assessment=assessment)
+    bound_cap_id: UUID | None = binding.bound_capture.id if binding.bound_capture else None
+    if payload.supporting_evidence_ids:
+        valid_ev_refs: set[str] = set()
+        if binding.bound_capture is not None:
+            valid_ev_refs.add(str(binding.bound_capture.id))
+            cap_arts = (
+                await session.scalars(
+                    select(Artifact).where(Artifact.capture_id == binding.bound_capture.id)
+                )
+            ).all()
+            for a in cap_arts:
+                valid_ev_refs.add(str(a.id))
+                valid_ev_refs.add(a.sha256)
+        invalid_refs = [ref for ref in payload.supporting_evidence_ids if ref not in valid_ev_refs]
+        if invalid_refs:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    "Invalid supporting evidence reference(s) not belonging to bound capture: "
+                    f"{invalid_refs}"
+                ),
+            )
+
     recomputed = engine.score(snap) if snap else None
     updated_score = assessment.risk_score
     if recomputed is not None:
@@ -741,16 +779,42 @@ async def _apply_verification(
                 else threshold_level
             )
 
-    rat["supporting_evidence_ids"] = payload.supporting_evidence_ids
+    rat["supporting_evidence_ids"] = list(dict.fromkeys(payload.supporting_evidence_ids))
+    # Preserve AI website_type (C05) and fraud_type (C06); store human decision separately.
+    rat["human_verified_category"] = new_category
+    if payload.decision == VerificationStatus.BENIGN_FALSE_POSITIVE:
+        rat["recommended_action"] = "none"
+    elif payload.decision in (
+        VerificationStatus.REJECTED,
+        VerificationStatus.REQUIRES_FURTHER_EXAMINATION,
+    ):
+        rat["recommended_action"] = "verify"
+    elif payload.decision == VerificationStatus.CONFIRMED:
+        eff_level = str(rat.get("final_level") or "low").lower()
+        blocked_notice = bool(
+            assessment.whitelisted_conflict
+            or ind.is_whitelisted
+            or (recomputed is not None and recomputed.notice_blocked)
+        )
+        if eff_level in ("high", "critical") and not blocked_notice:
+            rat["recommended_action"] = "notice"
+        elif eff_level == "unknown":
+            rat["recommended_action"] = "verify"
+        else:
+            rat["recommended_action"] = "monitor"
+
     assessment.verification_status = payload.decision.value
     assessment.verified_by = user.user_id
     assessment.fraud_category = new_category
     assessment.risk_score = updated_score
     assessment.rationale = rat
+    if assessment.capture_id is None and bound_cap_id is not None:
+        assessment.capture_id = bound_cap_id
 
     ver = Verification(
         id=uuid4(),
         assessment_id=assessment.id,
+        capture_id=bound_cap_id,
         verifier_id=user.user_id,
         decision=payload.decision.value,
         notes=payload.remarks,
@@ -1027,6 +1091,8 @@ async def _resolve_notice(
     query = select(Capture).where(Capture.indicator_id == ind.id)
     if latest:
         query = query.where(Capture.id == latest.capture_id)
+    elif assessment.capture_id is not None:
+        query = query.where(Capture.id == assessment.capture_id)
     cap = (await session.execute(query.order_by(Capture.captured_at.desc()))).scalars().first()
     arts: Sequence[Artifact] = []
     if cap is not None:
@@ -1049,10 +1115,11 @@ async def _resolve_notice(
             (
                 await session.execute(
                     text(
-                        "SELECT result,signer FROM enclave_job WHERE job_id=:jid "
-                        "AND operation_id=:oid"
+                        "SELECT j.result,j.signer FROM enclave_job j "
+                        "JOIN workflow_operation o ON o.id=j.operation_id "
+                        "WHERE j.job_id=:jid AND o.assessment_id=:aid"
                     ),
-                    {"jid": cap.job_id, "oid": assessment.id},
+                    {"jid": cap.job_id, "aid": assessment.id},
                 )
             )
             .mappings()
@@ -1705,6 +1772,9 @@ async def _state(
             blockers.append("collection")
         if current != assessment.id:
             blockers.append("superseded")
+        binding = await resolve_investigation_binding(session, indicator=ind, assessment=assessment)
+        if binding.review_freshness != "current":
+            blockers.append("stale")
         if conflict:
             oid = await session.scalar(
                 text("""SELECT version FROM notice_decision
