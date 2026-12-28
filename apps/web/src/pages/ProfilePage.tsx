@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowUpRight,
   Check,
@@ -37,7 +37,13 @@ export function ProfilePage() {
   const { t, i18n } = useTranslation();
   const { user, logout, idleSecondsRemaining } = useAuth();
   const { visible } = usePermissions();
+  const navigate = useNavigate();
   if (!user) return null;
+
+  const handleLogout = () => {
+    logout();
+    navigate('/', { replace: true });
+  };
 
   const initials = user.displayName.slice(0, 2).toUpperCase();
   // Union of permissions across every assigned role, grouped by resource.
@@ -73,7 +79,7 @@ export function ProfilePage() {
           <h1>{t('profile.title')}</h1>
           <p className="meta mt-0.5">{t('profile.subtitle')}</p>
         </div>
-        <Button variant="danger" onClick={logout}>
+        <Button variant="danger" onClick={handleLogout}>
           <LogOut size={15} />
           {t('app.signOut')}
         </Button>

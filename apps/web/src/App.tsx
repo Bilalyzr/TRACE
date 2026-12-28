@@ -40,9 +40,10 @@ const queryClient = new QueryClient({
 });
 
 function RequireAuth() {
-  const { user, sessionExpired } = useAuth();
+  const { user, sessionExpired, loggedOut } = useAuth();
   const { pathname, search } = useLocation();
   if (!user) {
+    if (loggedOut) return <Navigate to="/" replace />;
     const next = encodeURIComponent(pathname + search);
     const reason = sessionExpired ? '&reason=expired' : '';
     return <Navigate to={`/login?next=${next}${reason}`} replace />;

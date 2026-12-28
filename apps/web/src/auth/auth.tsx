@@ -131,12 +131,14 @@ function principal(session: User): AuthUser {
 interface AuthContextValue {
   user: AuthUser | null;
   sessionExpired: boolean;
+  loggedOut: boolean;
   idleSecondsRemaining: number;
   showIdleWarning: boolean;
   stepUpOpen: boolean;
   loginWithOidc: () => Promise<void>;
   loginAsPersona: (role: TraceRole) => void;
   logout: () => void;
+  clearLoggedOut: () => void;
   clearSessionExpired: () => void;
   resetIdleTimer: () => void;
   requireStepUpAuth: (onConfirmed: (token: string) => void) => void;
@@ -164,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   });
   const [idleSecondsRemaining, setIdleSecondsRemaining] = useState<number>(IDLE_TIMEOUT_SECONDS);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [loggedOut, setLoggedOut] = useState(false);
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const pendingActionRef = useRef<((token: string) => void) | null>(null);
   const oidcManagerRef = useRef<UserManager | null>(null);
@@ -186,10 +189,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const performLogout = useCallback(
-    (expired = false) => {
+    (expired = false, explicit = false) => {
       pendingActionRef.current = null;
       setStepUpOpen(false);
       setSessionExpired(expired);
+      setLoggedOut(explicit && !expired);
       cache.clear();
       persistUser(null);
       sessionStorage.removeItem('trace_activity');
@@ -198,8 +202,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [cache, persistUser],
   );
 
-  const logout = useCallback(() => performLogout(false), [performLogout]);
-  const expireSession = useCallback(() => performLogout(true), [performLogout]);
+  const clearSession = useCallback(() => performLogout(false, false), [performLogout]);
+  const logout = useCallback(() => performLogout(false, true), [performLogout]);
+  const expireSession = useCallback(() => performLogout(true, false), [performLogout]);
+  const clearLoggedOut = useCallback(() => setLoggedOut(false), []);
   const clearSessionExpired = useCallback(() => setSessionExpired(false), []);
 
   const last = useRef(Number(sessionStorage.getItem('trace_activity')) || Date.now());
@@ -217,11 +223,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         persistUser(principal(u));
       } catch {
-        logout();
+        clearSession();
         setFailed(true);
       }
     });
-    manager.events.addAccessTokenExpired(logout);
+    manager.events.addAccessTokenExpired(clearSession);
     if (location.pathname === '/auth/callback') {
       if (window.opener) {
         void manager.signinPopupCallback();
@@ -235,7 +241,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           window.location.replace('/dashboard');
         })
         .catch(() => {
-          logout();
+          clearSession();
           setFailed(true);
         });
     } else
@@ -244,8 +250,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         .then((u) => {
           if (u && !u.expired) persistUser(principal(u));
         })
-        .catch(logout);
-  }, [persistUser, logout, resetIdleTimer]);
+        .catch(clearSession);
+  }, [persistUser, clearSession, resetIdleTimer]);
   useEffect(() => {
     if (!user) return;
     const tick = () => {
@@ -276,6 +282,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user, expireSession, resetIdleTimer]);
   const loginWithOidc = useCallback(async () => {
     setSessionExpired(false);
+    setLoggedOut(false);
     try {
       await oidcManagerRef.current?.signinRedirect({ prompt: 'login' });
     } catch {
@@ -287,6 +294,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (role: TraceRole) => {
       if (!demo) return;
       setSessionExpired(false);
+      setLoggedOut(false);
       resetIdleTimer();
       const base = DEMO_PERSONAS[role];
       persistUser({ ...base, authTime: Math.floor(Date.now() / 1000) });
@@ -327,13 +335,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       persistUser(next);
       cb(next.accessToken);
     } catch {
-      if (!demo) logout();
+      if (!demo) clearSession();
       setFailed(true);
     } finally {
       pendingActionRef.current = null;
       setStepUpOpen(false);
     }
-  }, [user, persistUser, logout]);
+  }, [user, persistUser, clearSession]);
 
   const cancelStepUpAuth = useCallback(() => {
     setStepUpOpen(false);
@@ -344,12 +352,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       sessionExpired,
+      loggedOut,
       idleSecondsRemaining,
       showIdleWarning: user !== null && idleSecondsRemaining <= IDLE_WARNING_THRESHOLD_SECONDS,
       stepUpOpen,
       loginWithOidc,
       loginAsPersona,
       logout,
+      clearLoggedOut,
       clearSessionExpired,
       resetIdleTimer,
       requireStepUpAuth,
@@ -359,11 +369,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       user,
       sessionExpired,
+      loggedOut,
       idleSecondsRemaining,
       stepUpOpen,
       loginWithOidc,
       loginAsPersona,
       logout,
+      clearLoggedOut,
       clearSessionExpired,
       resetIdleTimer,
       requireStepUpAuth,

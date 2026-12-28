@@ -30,10 +30,14 @@ function Mark({ size = 36 }: { size?: number }) {
 
 export function PublicLayout() {
   const { t, i18n } = useTranslation();
-  const { user } = useAuth();
+  const { user, clearLoggedOut } = useAuth();
   const { pathname } = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+
+  useEffect(() => {
+    clearLoggedOut();
+  }, [clearLoggedOut]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 12);

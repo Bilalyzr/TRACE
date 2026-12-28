@@ -22,6 +22,10 @@ export function AppShell() {
   const { t, i18n } = useTranslation();
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const handleLogout = () => {
+    logout();
+    navigate('/', { replace: true });
+  };
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [popup, setPopup] = useState('');
   const [term, setTerm] = useState('');
@@ -308,7 +312,7 @@ export function AppShell() {
         <Modal title={t('app.idleWarning', { seconds })} close={resetIdleTimer}>
           <div className="font-forensic text-lg font-semibold text-[var(--high)]">{clock}</div>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={logout}>
+            <Button variant="outline" onClick={handleLogout}>
               {t('app.signOut')}
             </Button>
             <Button onClick={resetIdleTimer}>{t('app.staySignedIn')}</Button>
