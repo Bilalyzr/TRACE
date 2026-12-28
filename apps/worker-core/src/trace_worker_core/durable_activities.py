@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -96,14 +97,27 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
     dns = obs.get("dns", {})
     records = dns.get("records", {})
     rdap = obs.get("rdap", {})
+    dom_intel_raw = obs.get("domain_intel", {})
+    dom_intel = (
+        dom_intel_raw.get("details")
+        if isinstance(dom_intel_raw.get("details"), dict)
+        else dom_intel_raw
+    )
     tls_wrap = obs.get("tls", {})
     tls_info = tls_wrap.get("tls", {}) if isinstance(tls_wrap, dict) else {}
     asn_geo_list = dns.get("asn_geo") if isinstance(dns.get("asn_geo"), list) else []
     asn_first = asn_geo_list[0] if asn_geo_list and isinstance(asn_geo_list[0], dict) else {}
     asn_info = dns.get("asn", {}) if isinstance(dns.get("asn"), dict) else asn_first
 
-    created_raw = rdap.get("registration_date") or rdap.get("created") or rdap.get("created_at")
-    exp_raw = rdap.get("expiration_date") or rdap.get("expires_at")
+    created_raw = (
+        rdap.get("registration_date")
+        or rdap.get("created")
+        or rdap.get("created_at")
+        or dom_intel.get("created_at")
+    )
+    exp_raw = (
+        rdap.get("expiration_date") or rdap.get("expires_at") or dom_intel.get("expires_at")
+    )
     status_raw = rdap.get("status")
     domain_status = [str(s) for s in status_raw] if isinstance(status_raw, list) else []
 
@@ -129,12 +143,19 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
             if isinstance(payload.get("historical_ips"), list):
                 hist_ips.extend(str(ip) for ip in payload["historical_ips"] if ip)
 
+    ips = list(records.get("A", []) or dns.get("ips", []) or dom_intel.get("ips", []))
+    ns_list = list(
+        records.get("NS", [])
+        or rdap.get("nameservers", [])
+        or dom_intel.get("nameservers", [])
+    )
+    mx_list = list(records.get("MX", []) or dom_intel.get("mx_records", []))
     enr = EnrichmentOutcome(
         result.domain,
-        ips=list(records.get("A", []) or dns.get("ips", [])),
+        ips=ips,
         historical_ips=sorted(set(hist_ips)),
-        nameservers=list(records.get("NS", []) or rdap.get("nameservers", [])),
-        mx_records=list(records.get("MX", []) or []),
+        nameservers=ns_list,
+        mx_records=mx_list,
         cdn_providers=[str(dns["cdn_waf"])] if dns.get("cdn_waf") else [],
         cert_sans=list(tls_wrap.get("ct_names", []) or []),
         registrant_pattern=(
@@ -144,48 +165,80 @@ def enrichment(result: EnrichResult) -> tuple[EnrichmentOutcome, ThreatIntelOutc
         expiration_date=str(exp_raw) if exp_raw else None,
         domain_status=domain_status,
         registrar_abuse_email=(
-            str(rdap.get("abuse_contact")) if rdap.get("abuse_contact") else None
+            str(rdap.get("abuse_contact") or dom_intel.get("registrar_abuse_email") or "") or None
         ),
         whois_privacy_or_unavailable=not bool(created_raw),
         lookalike_checked=True,
         is_lookalike=bool(lookalike_matches),
         matched_brand=top_lookalike.target_brand if top_lookalike else None,
         brand_category=matched_brand_category,
-        hosting_provider=str(asn_info.get("org") or dns.get("hosting_provider") or ""),
-        hosting_asn=str(asn_info.get("asn") or dns.get("hosting_asn") or ""),
-        registrar=str(rdap.get("registrar") or ""),
-        tls_issuer=str(tls_info.get("issuer") or ""),
-        tls_valid_until=str(tls_info.get("not_after")) if tls_info.get("not_after") else None,
+        hosting_provider=str(
+            asn_info.get("org")
+            or dns.get("hosting_provider")
+            or dom_intel.get("hosting_provider")
+            or ""
+        ),
+        hosting_asn=str(
+            asn_info.get("asn")
+            or dns.get("hosting_asn")
+            or dom_intel.get("hosting_asn")
+            or ""
+        ),
+        registrar=str(rdap.get("registrar") or dom_intel.get("registrar") or ""),
+        tls_issuer=str(tls_info.get("issuer") or dom_intel.get("tls_issuer") or ""),
+        tls_valid_until=(
+            str(tls_info.get("not_after") or dom_intel.get("tls_valid_until") or "") or None
+        ),
         tls_fingerprint=str(tls_info.get("sha256") or ""),
         dns_records={str(k): list(v) for k, v in records.items() if isinstance(v, list)},
-        dns_checked="dns" in obs,
-        rdap_checked="rdap" in obs,
-        tls_checked="tls" in obs,
+        dns_checked="dns" in obs or "domain_intel" in obs,
+        rdap_checked="rdap" in obs or "domain_intel" in obs,
+        tls_checked="tls" in obs or "domain_intel" in obs,
     )
-    ti_obs = [o for o in result.observations if o["observation_type"] == "threat_intel"]
-    hits = [o["source"] for o in ti_obs if (o.get("payload") or {}).get("matched")]
-    states = [
-        str((o.get("payload") or {}).get("blacklist_state") or "")
+    ti_obs = [
+        o
+        for o in result.observations
+        if o["observation_type"] in ("threat_intel", "blacklist")
+        and o.get("source") != "ti:mock_domain_intel"
+    ]
+
+    def _ti_details(o: dict[str, Any]) -> dict[str, Any]:
+        p = dict(o.get("payload") or {})
+        raw_det = p.get("details")
+        det: dict[str, Any] = raw_det if isinstance(raw_det, dict) else {}
+        return {**det, **p}
+
+    hits = [
+        str(_ti_details(o).get("source") or o["source"])
         for o in ti_obs
-        if (o.get("payload") or {}).get("blacklist_state")
+        if _ti_details(o).get("matched")
+    ]
+    states = [
+        str(_ti_details(o).get("blacklist_state") or "").strip().lower()
+        for o in ti_obs
+        if _ti_details(o).get("blacklist_state")
     ]
     explicit_not_found = any(
-        (o.get("payload") or {}).get("blacklist_state") == "not_found"
+        _ti_details(o).get("blacklist_state") == "not_found"
         or (
-            not (o.get("payload") or {}).get("matched")
-            and not (o.get("payload") or {}).get("error")
-            and not (o.get("payload") or {}).get("stub")
-            and (o.get("payload") or {}).get("blacklist_state") != "unknown"
-            and o.get("source") != "mock_blacklist"
+            not _ti_details(o).get("matched")
+            and not _ti_details(o).get("error")
+            and not _ti_details(o).get("stub")
+            and _ti_details(o).get("blacklist_state") != "unknown"
+            and o.get("source") not in ("mock_blacklist", "ti:mock_blacklist")
         )
         for o in ti_obs
     )
     if "confirmed_blacklisted" in states:
         bl_status = "confirmed_blacklisted"
-    elif "reported" in states or hits:
+    elif "reported" in states:
         bl_status = "reported"
     elif "suspected" in states:
         bl_status = "suspected"
+    elif "unknown" in states and not hits:
+        bl_status = "unknown"
+    elif hits and not states:
+        bl_status = "reported"
     elif explicit_not_found:
         bl_status = "not_found"
     else:
@@ -364,7 +417,11 @@ class DurableActivities:
         size = 0
         if result.manifest_uri and result.manifest_sha256:
             manifest, size = await asyncio.to_thread(
-                verify_capture, self.bridge.store, result, job.signer
+                verify_capture,
+                self.bridge.store,
+                result,
+                job.signer,
+                require_dom=not capture_failed,
             )
             cap = await asyncio.to_thread(hydrate, self.bridge.store, manifest, result)
         elif capture_failed:
@@ -401,14 +458,59 @@ class DurableActivities:
         )
         async with self.sessions() as session:
             calc.state.bundles = {b.indicator_id: b for b in await previous_signals(session, ind)}
+            prior_snaps = (
+                await session.execute(
+                    text(
+                        """SELECT snapshot FROM workflow_operation
+                        WHERE indicator_id=:iid AND snapshot IS NOT NULL
+                        ORDER BY created_at ASC"""
+                    ),
+                    {"iid": ind.id},
+                )
+            ).scalars()
+            hist_payment_obs = [
+                list(s.get("payment_ids") or [])
+                for s in prior_snaps
+                if isinstance(s, dict) and s.get("payment_ids")
+            ]
+        unauth_gw = False
+        unauth_gw_src: str | None = None
+        for obs in info.observations:
+            if obs.get("observation_type") in ("threat_intel", "blacklist"):
+                p = obs.get("payload") or {}
+                raw_det = p.get("details")
+                det: dict[str, Any] = raw_det if isinstance(raw_det, dict) else {}
+                if p.get("confirmed_unauthorised_gateway") is True or (
+                    det.get("confirmed_unauthorised_gateway") is True
+                ):
+                    src = str(p.get("source") or det.get("source") or obs.get("source") or "")
+                    if src.strip():
+                        unauth_gw = True
+                        unauth_gw_src = src.strip()
+                        break
         if capture_failed:
             from trace_worker_core.workflows.models import ContentKitOutcome, PaymentOutcome
 
             pay = PaymentOutcome()
             cnt = ContentKitOutcome()
         else:
-            pay = await calc.analyze_payment_activity(inp, cap)
+            # Sequence content/kit extraction BEFORE payment intel so P03/P04/P14/P15 receive
+            # grounded claimed entity, category, and historical payment observations.
             cnt = await calc.analyze_content_kit_activity(inp, cap)
+            brand_cat = str(cnt.scoring_context.get("claimed_brand_category") or "")
+            claimed_cat = {
+                "government": "govt_scheme_impersonation",
+                "bank": "kyc_banking_phishing",
+            }.get(brand_cat, brand_cat or None)
+            pay = await calc.run_payment_analysis(
+                inp,
+                cap,
+                claimed_entity=cnt.claimed_entity,
+                claimed_category=claimed_cat,
+                historical_payment_observations=hist_payment_obs or None,
+                confirmed_unauthorised_gateway=unauth_gw,
+                confirmed_unauthorised_gateway_source=unauth_gw_src,
+            )
         classification = await calc.classify_agent_activity(inp, cap, pay, cnt, ti)
         reg = RegistryResolution(
             inp.indicator_id,
@@ -418,7 +520,15 @@ class DurableActivities:
             ind.complaint_count,
         )
         score = await calc.score_rules_activity(reg, enr, ti, pay, cnt)
-        breakdown = calc.scoring_engine.score(score.input_snapshot)
+        frozen_raw = os.environ.get("TRACE_FROZEN_CLOCK_UTC", "").strip()
+        if frozen_raw:
+            try:
+                _ref = datetime.fromisoformat(frozen_raw.replace("Z", "+00:00"))
+            except ValueError:
+                _ref = datetime.now(UTC)
+        else:
+            _ref = datetime.now(UTC)
+        breakdown = calc.scoring_engine.score(score.input_snapshot, reference_time=_ref)
         capture_uuid = (
             manifest.capture_id if manifest is not None else uuid5(result.job_id, "failed-capture")
         )
@@ -523,7 +633,16 @@ class DurableActivities:
                             size_bytes=entry.size_bytes,
                             quarantine_status="clean"
                             if entry.artifact_type.startswith(
-                                ("screenshot", "dom_html", "visible_text", "har", "favicon")
+                                (
+                                    "screenshot",
+                                    "dom_html",
+                                    "visible_text",
+                                    "har",
+                                    "warc",
+                                    "favicon",
+                                    "qr_",
+                                    "ocr_",
+                                )
                             )
                             else "pending",
                         )
@@ -670,8 +789,10 @@ class DurableActivities:
                     "capture_failure": str(result.failure_code) if result.failure_code else None,
                     "failure_detail": result.failure_detail,
                     "evidence_analysis": {
-                        key: bool(pay.scoring_context.get(key))
-                        for key in ("qr_decoded", "ocr_detected")
+                        "qr_decoded": bool(pay.scoring_context.get("qr_decoded")),
+                        "ocr_detected": bool(pay.scoring_context.get("ocr_detected")),
+                        "qr_payloads": list(pay.scoring_context.get("qr_payloads") or []),
+                        "ocr_text_excerpt": pay.scoring_context.get("ocr_text_excerpt"),
                     },
                     "operation_id": str(oid),
                 }

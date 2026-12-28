@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
@@ -11,9 +14,116 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from trace_api.db.models import Alert, Artifact, Assessment, Capture, Indicator
+from trace_api.db.models import Alert, Artifact, Assessment, Capture, Indicator, Observation
 
 log = logging.getLogger(__name__)
+
+
+def _effective_reference_dt(as_of: datetime | None = None) -> datetime:
+    if as_of is not None:
+        return as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=UTC)
+    frozen = os.environ.get("TRACE_FROZEN_CLOCK_UTC", "").strip()
+    if frozen:
+        try:
+            dt = datetime.fromisoformat(frozen.replace("Z", "+00:00"))
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    return datetime.now(UTC)
+
+
+def compute_domain_age_days(
+    created_at: object,
+    *,
+    explicit_age_days: object = None,
+    as_of: datetime | None = None,
+) -> int | None:
+    """Compute unified domain age in days (C09) across detail API and exports."""
+    if isinstance(created_at, datetime):
+        c_dt = created_at if created_at.tzinfo is not None else created_at.replace(tzinfo=UTC)
+        return max(0, (_effective_reference_dt(as_of) - c_dt).days)
+    if isinstance(created_at, str) and created_at.strip():
+        raw = created_at.strip()
+        try:
+            c_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if c_dt.tzinfo is None:
+                c_dt = c_dt.replace(tzinfo=UTC)
+            return max(0, (_effective_reference_dt(as_of) - c_dt).days)
+        except ValueError:
+            try:
+                c_date = date.fromisoformat(raw[:10])
+                return max(0, (_effective_reference_dt(as_of).date() - c_date).days)
+            except ValueError:
+                pass
+    if isinstance(explicit_age_days, (int, float)) and not isinstance(explicit_age_days, bool):
+        return max(0, int(explicit_age_days))
+    return None
+
+
+def _obs_blacklist_state_and_source(obs: Observation) -> tuple[str | None, str | None]:
+    payload = dict(obs.payload or {})
+    raw_details = payload.get("details")
+    details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
+    raw_state = payload.get("blacklist_state") or details.get("blacklist_state")
+    state = str(raw_state).strip().lower() if raw_state else None
+    raw_source = payload.get("source") or details.get("source") or obs.source
+    source = str(raw_source).strip() if raw_source else None
+    return state, source
+
+
+def select_matching_blacklist_observation(
+    observations: Sequence[Observation],
+    blacklist_status: str | None,
+) -> tuple[Observation | None, str | None]:
+    """Ensure C08 Blacklist Source originates from the exact observation backing C07."""
+    if not blacklist_status or blacklist_status.strip().lower() == "unknown":
+        return None, None
+    target = blacklist_status.strip().lower()
+    candidates = [
+        o
+        for o in observations
+        if o.observation_type in ("blacklist", "threat_intel")
+        and o.source != "ti:mock_domain_intel"
+    ]
+    if not candidates:
+        return None, None
+    # 1. Exact blacklist_state match (preferred — guarantees C07 & C08 share one observation)
+    for obs in candidates:
+        state, source = _obs_blacklist_state_and_source(obs)
+        if state == target and source:
+            return obs, source
+    # 2. Legacy observations without explicit blacklist_state
+    for obs in candidates:
+        payload = dict(obs.payload or {})
+        state, source = _obs_blacklist_state_and_source(obs)
+        if state is None and source:
+            matched = payload.get("matched")
+            if target == "not_found" and matched is False:
+                return obs, source
+            if (
+                target in ("confirmed_blacklisted", "reported", "suspected")
+                and matched is True
+            ):
+                return obs, source
+    return None, None
+
+
+def build_payment_flag_explanations(
+    all_flags: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return triggered payment red flags with AI/rule explanations & evidence citations."""
+    out: list[dict[str, Any]] = []
+    for f in all_flags:
+        if f.get("group") == "payment" and f.get("triggered"):
+            out.append(
+                {
+                    "id": str(f.get("id", "")),
+                    "description": str(f.get("description") or f.get("explanation") or ""),
+                    "weight": f.get("weight"),
+                    "evidence_id": f.get("evidence_id"),
+                }
+            )
+    return out
 
 
 class EvidenceStatus(StrEnum):

@@ -151,24 +151,29 @@ class IndicatorWorkflow:
                 start_to_close_timeout=_ACT_TIMEOUT,
             )
 
-        # 4. Parallel payment intel & content/kit analysis
-        pay: PaymentOutcome
-        cnt: ContentKitOutcome
-        pay, cnt = await asyncio.gather(
-            workflow.execute_activity(
-                "analyze_payment_activity",
-                args=[inp, cap],
-                result_type=PaymentOutcome,
-                retry_policy=_ACT_RETRY,
-                start_to_close_timeout=_ACT_TIMEOUT,
-            ),
-            workflow.execute_activity(
-                "analyze_content_kit_activity",
-                args=[inp, cap],
-                result_type=ContentKitOutcome,
-                retry_policy=_ACT_RETRY,
-                start_to_close_timeout=_ACT_TIMEOUT,
-            ),
+        # 4. Content/kit extraction FIRST so claimed entity/category feed payment checks
+        cnt: ContentKitOutcome = await workflow.execute_activity(
+            "analyze_content_kit_activity",
+            args=[inp, cap],
+            result_type=ContentKitOutcome,
+            retry_policy=_ACT_RETRY,
+            start_to_close_timeout=_ACT_TIMEOUT,
+        )
+        brand_cat = str(cnt.scoring_context.get("claimed_brand_category") or "")
+        claimed_cat = {
+            "government": "govt_scheme_impersonation",
+            "bank": "kyc_banking_phishing",
+        }.get(brand_cat, brand_cat or None)
+        if cnt.claimed_entity:
+            cap.page_flags["_claimed_entity"] = cnt.claimed_entity
+        if claimed_cat:
+            cap.page_flags["_claimed_category"] = claimed_cat
+        pay: PaymentOutcome = await workflow.execute_activity(
+            "analyze_payment_activity",
+            args=[inp, cap],
+            result_type=PaymentOutcome,
+            retry_policy=_ACT_RETRY,
+            start_to_close_timeout=_ACT_TIMEOUT,
         )
 
         # 5. Update infrastructure edges & compute incremental clusters

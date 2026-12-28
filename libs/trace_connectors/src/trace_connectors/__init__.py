@@ -10,6 +10,12 @@ from trace_connectors.builtin import (
     URLhausConnector,
     WebRiskStubConnector,
 )
+from trace_connectors.config import (
+    MOCK_CONNECTOR_NAMES,
+    load_connectors_overrides,
+    parse_connectors_config,
+    write_connectors_runtime_config,
+)
 from trace_connectors.mock_blacklist import MockBlacklistConnector
 from trace_connectors.mock_domain import MockDomainConnector
 from trace_connectors.sdk import (
@@ -22,6 +28,7 @@ from trace_connectors.sdk import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "MOCK_CONNECTOR_NAMES",
     "BaseConnector",
     "ConnectorMetadata",
     "ConnectorObservation",
@@ -37,4 +44,7 @@ __all__ = [
     "WebRiskStubConnector",
     "__version__",
     "discover_connectors",
+    "load_connectors_overrides",
+    "parse_connectors_config",
+    "write_connectors_runtime_config",
 ]

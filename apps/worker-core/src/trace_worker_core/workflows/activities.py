@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -185,7 +186,7 @@ class CoreWorkflowActivities:
             if "blacklist_state" in obs.details:
                 blacklist_state = str(obs.details["blacklist_state"])
             if obs.matched:
-                matched_sources.append(name)
+                matched_sources.append(str(obs.details.get("source") or name))
         return ThreatIntelOutcome(
             checked=True,
             matched=bool(matched_sources),
@@ -233,14 +234,28 @@ class CoreWorkflowActivities:
         self.state.captures[inp.indicator_id] = sub
         return sub
 
-    @activity.defn
-    async def analyze_payment_activity(
-        self, inp: IndicatorWorkflowInput, cap: CaptureOutcome
+    async def run_payment_analysis(
+        self,
+        inp: IndicatorWorkflowInput,
+        cap: CaptureOutcome,
+        *,
+        claimed_entity: str | None = None,
+        claimed_category: str | None = None,
+        historical_payment_observations: list[list[str]] | None = None,
+        confirmed_unauthorised_gateway: bool = False,
+        confirmed_unauthorised_gateway_source: str | None = None,
     ) -> PaymentOutcome:
         images = [base64.b64decode(b) for b in cap.images_b64 if b]
         js_texts = [
             base64.b64decode(b).decode("utf-8", errors="ignore") for b in cap.js_blobs_b64 if b
         ]
+        hist_sets: list[set[str]] = []
+        if historical_payment_observations is not None:
+            hist_sets = [set(s) for s in historical_payment_observations if s]
+        else:
+            for prev_snap in self.state.snapshots.get(inp.indicator_id, []):
+                if prev_snap.payment_ids:
+                    hist_sets.append(set(prev_snap.payment_ids))
         res = analyze_payment(
             site_url=cap.final_url or inp.url_or_value,
             dom_html=cap.dom_html,
@@ -248,7 +263,26 @@ class CoreWorkflowActivities:
             images=images,
             har_entries=cap.har_entries,
             js_texts=js_texts,
+            claimed_entity=claimed_entity
+            or (
+                str(cap.page_flags["_claimed_entity"])
+                if cap.page_flags.get("_claimed_entity")
+                else None
+            ),
+            claimed_category=claimed_category
+            or (
+                str(cap.page_flags["_claimed_category"])
+                if cap.page_flags.get("_claimed_category")
+                else None
+            ),
+            historical_payment_observations=hist_sets or None,
+            confirmed_unauthorised_gateway=confirmed_unauthorised_gateway,
+            confirmed_unauthorised_gateway_source=confirmed_unauthorised_gateway_source,
         )
+        ctx = dict(res.scoring_context)
+        ctx["qr_payloads"] = list(res.qr_payloads)
+        if res.ocr_extraction.raw_text.strip():
+            ctx["ocr_text_excerpt"] = res.ocr_extraction.raw_text.strip()[:500]
         out = PaymentOutcome(
             modes=list(res.modes),
             vpas=[v.vpa for v in res.vpas],
@@ -256,7 +290,7 @@ class CoreWorkflowActivities:
             crypto_addresses=list(res.crypto_addresses),
             merchant_ids=list(res.gateway_fingerprint.merchant_ids),
             red_flags=list(res.red_flags_triggered),
-            scoring_context=res.scoring_context,
+            scoring_context=ctx,
             promoted_indicators=[
                 {"indicator_type": p.indicator_type.value, "canonical_value": p.canonical_value}
                 for p in res.promotions
@@ -264,6 +298,14 @@ class CoreWorkflowActivities:
         )
         self.state.payments[inp.indicator_id] = out
         return out
+
+    @activity.defn
+    async def analyze_payment_activity(
+        self,
+        inp: IndicatorWorkflowInput,
+        cap: CaptureOutcome,
+    ) -> PaymentOutcome:
+        return await self.run_payment_analysis(inp, cap)
 
     @activity.defn
     async def analyze_content_kit_activity(
@@ -458,7 +500,19 @@ class CoreWorkflowActivities:
                 created_dt = datetime.fromisoformat(enr.created_at.replace("Z", "+00:00"))
                 if created_dt.tzinfo is None:
                     created_dt = created_dt.replace(tzinfo=UTC)
-                domain_age_days = max(0, (datetime.now(UTC) - created_dt).days)
+                frozen_raw = os.environ.get("TRACE_FROZEN_CLOCK_UTC", "").strip()
+                ref_dt = datetime.now(UTC)
+                if frozen_raw:
+                    try:
+                        parsed_ref = datetime.fromisoformat(frozen_raw.replace("Z", "+00:00"))
+                        ref_dt = (
+                            parsed_ref
+                            if parsed_ref.tzinfo is not None
+                            else parsed_ref.replace(tzinfo=UTC)
+                        )
+                    except ValueError:
+                        pass
+                domain_age_days = max(0, (ref_dt - created_dt).days)
             except ValueError:
                 domain_age_days = None
 

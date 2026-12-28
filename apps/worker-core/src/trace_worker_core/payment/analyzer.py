@@ -29,6 +29,16 @@ _GIFT_CARD_RE = re.compile(
     r"amazon\s*pay\s*(?:gift|voucher)|itunes\s*card|steam\s*wallet)",
     re.IGNORECASE,
 )
+_GIFT_CARD_PROMO_ONLY_RE = re.compile(
+    r"\b(?:free|bonus|win|reward|complimentary|loyalty)\s+(?:\w+\s+){0,2}gift\s*card\b",
+    re.IGNORECASE,
+)
+_GIFT_CARD_DEMAND_RE = re.compile(
+    r"(?:pay\s+(?:via|with|using)|send|buy|redeem|submit|purchase|enter)\s+"
+    r"(?:\w+\s+){0,3}(?:gift\s*card|voucher|claim\s*code|pin)|"
+    r"(?:voucher\s*pin|claim\s*code|gift\s*card\s+(?:only|payment|code|pin))",
+    re.IGNORECASE,
+)
 _BANK_TRANSFER_RE = re.compile(
     r"(imps|neft|rtgs|bank\s*transfer|account\s*number|ifsc|a/c|கணக்கு)",
     re.IGNORECASE,
@@ -124,7 +134,9 @@ def _detect_modes(
         _add("wallets")
     if crypto_addresses or re.search(r"\b(usdt|bitcoin|btc|trc20|erc20|crypto)\b", corpus, re.I):
         _add("crypto")
-    if _GIFT_CARD_RE.search(corpus):
+    if _GIFT_CARD_RE.search(corpus) and (
+        not _GIFT_CARD_PROMO_ONLY_RE.search(corpus) or _GIFT_CARD_DEMAND_RE.search(corpus)
+    ):
         _add("gift_cards")
     if payment_links:
         _add("payment_links")
@@ -272,10 +284,16 @@ def analyze_payment(
         "crypto" in modes
         and not any(m in modes for m in ("upi", "upi_qr", "bank_transfer", "card", "net_banking"))
     )
+    qr_unidentified_beneficiary = bool(
+        upi_qrs and any(not q.pn or looks_like_personal_name(q.pn) or not q.mc for q in upi_qrs)
+    )
     anonymous_transfer = bool(
         "crypto" in modes
         or "gift_cards" in modes
-        or ((bool(upi_qrs) or bool(vpa_list) or bool(bank_accounts)) and personal_payee)
+        or (
+            (bool(upi_qrs) or bool(vpa_list) or bool(bank_accounts))
+            and (personal_payee or qr_unidentified_beneficiary)
+        )
     )
     known_gw_hosts = {h for g in gw_res.gateways for h in _KNOWN_GATEWAY_HOSTS.get(g, ())}
     suspicious_links = any(
@@ -326,9 +344,6 @@ def analyze_payment(
         or (vpa_list and not gw_res.gateways)
         or (bank_accounts and not gw_res.gateways)
     )
-    qr_unidentified_beneficiary = bool(
-        upi_qrs and any(not q.pn or looks_like_personal_name(q.pn) or not q.mc for q in upi_qrs)
-    )
     method_inconsistent = bool(
         claimed_category
         and (
@@ -346,6 +361,14 @@ def analyze_payment(
         )
     )
 
+    distinct_vpa_roots = {
+        re.sub(r"[^a-z0-9]", "", v.split("@", 1)[0].lower()) for v in vpa_list if "@" in v
+    }
+    multiple_unrelated_ids = (
+        len(distinct_vpa_roots) >= 2
+        or len(bank_accounts) >= 2
+        or (len(distinct_vpa_roots) >= 1 and len(bank_accounts) >= 1 and unrelated_third_party)
+    )
     ctx: dict[str, Any] = {
         "info_found": info_found,
         "modes": list(modes),
@@ -366,7 +389,7 @@ def analyze_payment(
         "personal_bank_account": personal_bank,
         "unrelated_third_party": unrelated_third_party,
         "vpa_inconsistent": vpa_inconsistent,
-        "multiple_unrelated_ids": (len(vpa_list) + len(bank_accounts)) >= 2,
+        "multiple_unrelated_ids": multiple_unrelated_ids,
         "gateway_activity_seen": bool(
             gw_res.gateways or gw_res.checkout_urls or gw_res.merchant_ids
         ),

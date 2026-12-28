@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -23,10 +24,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from trace_api.audit import AuditService
 from trace_api.auth import OPAClient, get_opa_client, require_policy, require_recent_auth
 from trace_api.compliance import (
+    build_payment_flag_explanations,
+    compute_domain_age_days,
     evaluate_evidence_trust,
     evaluate_payment_semantics,
     resolve_investigation_binding,
+    select_matching_blacklist_observation,
 )
+from trace_api.config import get_settings
 from trace_api.db.models import (
     Action,
     Artifact,
@@ -212,11 +217,15 @@ async def export_indicators_and_ti(
             .scalars()
             .all()
         )
+        bl_obs_by_ind: dict[Any, list[Observation]] = {}
         for o in obs_rows:
-            if o.indicator_id not in blacklist_sources:
-                src = (o.payload or {}).get("source") or o.source
-                if src:
-                    blacklist_sources[o.indicator_id] = str(src)
+            bl_obs_by_ind.setdefault(o.indicator_id, []).append(o)
+        for ind_obj in inds:
+            _m_obs, m_src = select_matching_blacklist_observation(
+                bl_obs_by_ind.get(ind_obj.id, []), ind_obj.blacklist_status
+            )
+            if m_src:
+                blacklist_sources[ind_obj.id] = m_src
 
         dom_obs_rows = (
             (
@@ -238,7 +247,10 @@ async def export_indicators_and_ti(
         for do in dom_obs_rows:
             bucket = dom_obs_merged_map.setdefault(do.indicator_id, {})
             p = dict(do.payload or {})
-            for k, v in p.items():
+            raw_det = p.get("details")
+            det: dict[str, Any] = raw_det if isinstance(raw_det, dict) else {}
+            merged_p = {**det, **{k: v for k, v in p.items() if k != "details"}}
+            for k, v in merged_p.items():
                 if v not in (None, "", [], {}):
                     bucket[k] = v
     else:
@@ -338,9 +350,24 @@ async def export_indicators_and_ti(
             or dom_obs.get("cdn_waf")
             or ""
         )
-        dom_age = dom_snap.get("domain_age_days")
-        if dom_age is None:
-            dom_age = dom_obs.get("domain_age_days")
+        created_at_val = (
+            dom_snap.get("created_at")
+            or dom_obs.get("created_at")
+            or dom_obs.get("registration_date")
+            or dom_obs.get("created")
+        )
+        raw_explicit_age = dom_snap.get("domain_age_days")
+        if raw_explicit_age is None:
+            raw_explicit_age = dom_obs.get("domain_age_days")
+        dom_age = compute_domain_age_days(
+            created_at_val,
+            explicit_age_days=raw_explicit_age,
+            as_of=ass.created_at if ass else None,
+        )
+        pay_flag_exps = build_payment_flag_explanations(all_flags)
+        pay_flag_exp_str = "; ".join(
+            f"{item['id']}: {item['description']}" for item in pay_flag_exps if item["id"]
+        )
         ai_conf_val: float | str = (
             ""
             if (insufficient or cls_payload.get("confidence") is None)
@@ -386,6 +413,7 @@ async def export_indicators_and_ti(
                 "suspicious_payment_indicators": ",".join(str(x) for x in susp_ids),
                 "payment_red_flags": ",".join(pay_flags),
                 "payment_red_flag_count": len(pay_flags),
+                "payment_red_flag_explanations": pay_flag_exp_str,
                 "website_red_flags": ",".join(web_flags),
                 "website_red_flag_count": len(web_flags),
                 "payment_risk_percentage": (
@@ -511,6 +539,7 @@ async def export_indicators_and_ti(
         "suspicious_payment_indicators",
         "payment_red_flags",
         "payment_red_flag_count",
+        "payment_red_flag_explanations",
         "website_red_flags",
         "website_red_flag_count",
         "payment_risk_percentage",
@@ -831,6 +860,20 @@ async def update_config_kind(
         raise HTTPException(409, "Use the dedicated ruleset publish endpoint")
     if kind == "notice_templates":
         _validate_notice_template_payload(body.payload)
+    if kind == "connectors":
+        from trace_connectors import parse_connectors_config
+
+        allow_mocks = (
+            get_settings().environment != "prod"
+            and os.environ.get("TRACE_ENABLE_MOCK_CONNECTORS") == "1"
+        )
+        try:
+            parse_connectors_config(body.payload, allow_mocks=allow_mocks)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
 
     canonical_json = json.dumps(body.payload, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
@@ -852,6 +895,14 @@ async def update_config_kind(
         from trace_extract.validators import load_psp_handles
 
         load_psp_handles.cache_clear()
+    elif kind == "connectors":
+        from trace_connectors import write_connectors_runtime_config
+
+        allow_mocks = (
+            get_settings().environment != "prod"
+            and os.environ.get("TRACE_ENABLE_MOCK_CONNECTORS") == "1"
+        )
+        write_connectors_runtime_config(body.payload, allow_mocks=allow_mocks)
 
     async with get_audit_sessionmaker()() as audit_sess:
         await AuditService.append_event(
@@ -971,6 +1022,14 @@ async def rollback_config_kind(
         from trace_extract.validators import load_psp_handles
 
         load_psp_handles.cache_clear()
+    elif kind == "connectors":
+        from trace_connectors import write_connectors_runtime_config
+
+        allow_mocks = (
+            get_settings().environment != "prod"
+            and os.environ.get("TRACE_ENABLE_MOCK_CONNECTORS") == "1"
+        )
+        write_connectors_runtime_config(target.payload, allow_mocks=allow_mocks)
 
     async with get_audit_sessionmaker()() as audit_sess:
         await AuditService.append_event(

@@ -13,6 +13,36 @@ FROZEN_AS_OF = date(2027, 1, 1)
 
 # Fixture table — deterministic domain metadata for offline EN-01 / T03 verification
 _DOMAIN_FIXTURES: dict[str, dict[str, Any]] = {
+    "trace-fixture.test": {
+        "registrar": "Fixture Registrar Pvt Ltd",
+        "registrar_abuse_email": None,
+        "created_at": "2026-12-02T10:00:00Z",
+        "expires_at": None,
+        "domain_age_days": (FROZEN_AS_OF - date(2026, 12, 2)).days,
+        "nameservers": ["ns1.trace-fixture.test", "ns2.trace-fixture.test"],
+        "mx_records": [],
+        "ips": ["192.0.2.10"],
+        "hosting_provider": "Fixture Host",
+        "hosting_asn": "AS64512",
+        "tls_issuer": None,
+        "tls_valid_until": None,
+        "country": "IN",
+    },
+    "trace-unavailable.test": {
+        "registrar": None,
+        "registrar_abuse_email": None,
+        "created_at": None,
+        "expires_at": None,
+        "domain_age_days": None,
+        "nameservers": [],
+        "mx_records": [],
+        "ips": [],
+        "hosting_provider": None,
+        "hosting_asn": None,
+        "tls_issuer": None,
+        "tls_valid_until": None,
+        "country": None,
+    },
     "syn001.example.in": {
         "registrar": "BigRock Solutions Pvt Ltd",
         "registrar_abuse_email": "abuse@bigrock.in",

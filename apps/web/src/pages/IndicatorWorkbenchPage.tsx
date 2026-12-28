@@ -125,6 +125,12 @@ export function IndicatorWorkbenchPage() {
     ? rec.payment_gateway_names
     : rec.payment_gateway;
 
+  const paymentExplanations = rec.payment_red_flag_explanations?.length
+    ? rec.payment_red_flag_explanations.map((e) => `${e.id}: ${e.description}`)
+    : triggeredFlags
+        .filter((f) => f.group === 'payment')
+        .map((f) => `${f.id}: ${f.description}`);
+
   const info: Array<[string, unknown]> = [
     ['workbench.paymentModes', rec.payment_modes],
     ['workbench.paymentGatewayStatus', rec.payment_gateway],
@@ -139,14 +145,16 @@ export function IndicatorWorkbenchPage() {
           ? t('common.yes')
           : t('common.no'),
     ],
-    ['workbench.illegalGateway', rec.illegal_unauthorised_gateway ?? t('desk.insufficientEvidence')],
     ['workbench.suspiciousPaymentFlag', rec.suspicious_payment_indicator ?? t('desk.insufficientEvidence')],
-    ['UPI / VPA / Crypto', rec.suspicious_payment_indicators],
-    ['workbench.redFlags', rec.payment_red_flags],
+    ['workbench.illegalGateway', rec.illegal_unauthorised_gateway ?? t('desk.insufficientEvidence')],
+    ['workbench.redFlags', `${rec.payment_red_flag_count ?? rec.payment_red_flags.length}`],
     [
       'workbench.paymentRiskPct',
       rec.payment_risk_percentage != null ? `${rec.payment_risk_percentage}%` : t('desk.insufficientEvidence'),
     ],
+    ['AI Flag Explanations', paymentExplanations.length ? paymentExplanations : '—'],
+    ['desk.status', t('desk.' + rec.human_verification_status)],
+    ['UPI / VPA / Crypto', rec.suspicious_payment_indicators],
   ];
 
   return (

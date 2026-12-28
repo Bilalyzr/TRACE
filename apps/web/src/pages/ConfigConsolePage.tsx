@@ -50,10 +50,12 @@ const examples: Record<string, string> = {
   notice_templates: fields.map((k) => '{{ ' + k + ' }}').join('\n'),
   connectors: stringify({
     connectors: [
-      { name: 'Internal CCW Intelligence DB', enabled: true, grade: 'A1' },
-      { name: 'abuse.ch URLhaus', enabled: false, grade: 'B2' },
-      { name: 'ThreatFox', enabled: false, grade: 'B2' },
-      { name: 'OpenPhish Community', enabled: false, grade: 'C3' },
+      { name: 'internal_ccw', label: 'Internal CCW Intelligence DB', feed_tier: 'operational', enabled: true, grade: 'A2' },
+      { name: 'abusech_urlhaus', label: 'abuse.ch URLhaus', feed_tier: 'operational', enabled: false, grade: 'B2' },
+      { name: 'abusech_threatfox', label: 'ThreatFox', feed_tier: 'operational', enabled: false, grade: 'B2' },
+      { name: 'openphish_community', label: 'OpenPhish Community', feed_tier: 'operational', enabled: false, grade: 'C3' },
+      { name: 'mock_domain_intel', label: 'Mock Domain Intel (offline only)', feed_tier: 'mock', enabled: false, grade: 'B2' },
+      { name: 'mock_blacklist', label: 'Mock Blacklist Feed (offline only)', feed_tier: 'mock', enabled: false, grade: 'B2' },
     ],
   }),
 };

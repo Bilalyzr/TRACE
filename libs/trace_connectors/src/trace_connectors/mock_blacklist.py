@@ -38,6 +38,14 @@ _FIXTURE_TABLE: dict[str, tuple[str, dict[str, Any]]] = {
         "reported",
         {"source": "internal_ccw", "confidence": "medium"},
     ),
+    "trace-fixture.test": (
+        "not_found",
+        {"source": "Fixture intelligence feed", "confidence": "high"},
+    ),
+    "trace-unavailable.test": (
+        "reported",
+        {"source": "Fixture intelligence feed", "confidence": "medium"},
+    ),
 }
 
 

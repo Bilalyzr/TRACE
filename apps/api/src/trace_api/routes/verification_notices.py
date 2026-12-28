@@ -26,9 +26,12 @@ from trace_api.auth import (
     require_recent_auth,
 )
 from trace_api.compliance import (
+    build_payment_flag_explanations,
+    compute_domain_age_days,
     evaluate_evidence_trust,
     evaluate_payment_semantics,
     resolve_investigation_binding,
+    select_matching_blacklist_observation,
 )
 from trace_api.db.models import (
     Action,
@@ -254,20 +257,10 @@ async def get_consolidated_indicator_record(
         f["id"] for f in all_flags if f.get("group") != "payment" and f.get("triggered")
     ]
 
-    _bl_obs = next(
-        (
-            o
-            for o in observations
-            if o.observation_type in ("blacklist", "threat_intel")
-            and ((o.payload or {}).get("source") or o.source)
-        ),
-        None,
+    _bl_obs, _blacklist_source = select_matching_blacklist_observation(
+        observations, ind.blacklist_status
     )
     _bl_payload = dict(_bl_obs.payload or {}) if _bl_obs is not None else {}
-    if _bl_obs is not None and ind.blacklist_status not in ("unknown", None):
-        _blacklist_source = _bl_payload.get("source") or _bl_obs.source
-    else:
-        _blacklist_source = None
 
     _dom_observations = [
         o
@@ -279,7 +272,10 @@ async def get_consolidated_indicator_record(
     _dom_sources: list[str] = []
     for _do in reversed(_dom_observations):  # oldest -> newest so latest wins
         _p = dict(_do.payload or {})
-        _dom_obs_merged.update({k: v for k, v in _p.items() if v not in (None, "", [], {})})
+        _raw_det = _p.get("details")
+        _det: dict[str, Any] = _raw_det if isinstance(_raw_det, dict) else {}
+        _merged_p = {**_det, **{k: v for k, v in _p.items() if k != "details"}}
+        _dom_obs_merged.update({k: v for k, v in _merged_p.items() if v not in (None, "", [], {})})
         if isinstance(_p.get("records"), dict):
             for rk, rv in _p["records"].items():
                 if rv:
@@ -293,18 +289,14 @@ async def get_consolidated_indicator_record(
         or _dom_obs_merged.get("registration_date")
         or _dom_obs_merged.get("created")
     )
-    _domain_age_days = dom_snap.get("domain_age_days")
-    if _domain_age_days is None:
-        _domain_age_days = _dom_obs_merged.get("domain_age_days")
-    if _domain_age_days is None and isinstance(_created_at, str) and _created_at.strip():
-        try:
-            _parsed_dt = datetime.fromisoformat(_created_at.replace("Z", "+00:00"))
-            _ref_dt = latest_ass.created_at if latest_ass else datetime.now(UTC)
-            if _parsed_dt.tzinfo is None:
-                _parsed_dt = _parsed_dt.replace(tzinfo=UTC)
-            _domain_age_days = max(0, (_ref_dt - _parsed_dt).days)
-        except ValueError:
-            _domain_age_days = None
+    _raw_explicit_age = dom_snap.get("domain_age_days")
+    if _raw_explicit_age is None:
+        _raw_explicit_age = _dom_obs_merged.get("domain_age_days")
+    _domain_age_days = compute_domain_age_days(
+        _created_at,
+        explicit_age_days=_raw_explicit_age,
+        as_of=latest_ass.created_at if latest_ass else None,
+    )
 
     _asn_list = (
         _dom_obs_merged.get("asn_geo") if isinstance(_dom_obs_merged.get("asn_geo"), list) else []
@@ -409,6 +401,7 @@ async def get_consolidated_indicator_record(
         "suspicious_payment_indicators": _suspicious_pay_ids,
         "payment_red_flags": payment_red_flags,
         "payment_red_flag_count": len(payment_red_flags),
+        "payment_red_flag_explanations": build_payment_flag_explanations(all_flags),
         "website_red_flags": website_red_flags,
         "website_red_flag_count": len(website_red_flags),
         "payment_risk_percentage": (

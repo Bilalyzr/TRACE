@@ -120,6 +120,13 @@ export interface IndicatorConsolidated {
   suspicious_payment_indicator?: string | null;
   suspicious_payment_indicators: string[];
   payment_red_flags: string[];
+  payment_red_flag_count?: number;
+  payment_red_flag_explanations?: Array<{
+    id: string;
+    description: string;
+    weight?: number | null;
+    evidence_id?: string | null;
+  }>;
   website_red_flags: string[];
   payment_risk_percentage: number | null;
   red_flag_percentage: number | null;

@@ -21,6 +21,7 @@ import nats
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from trace_evidence.signing import EnvelopeSignatureError, sign_nats_envelope
 
+from trace_connectors import load_connectors_overrides
 from trace_domain import CollectResult, EnrichResult, FailureCode
 from trace_worker_enclave.collector import collect_url
 from trace_worker_enclave.enricher import DomainEnricher
@@ -89,12 +90,19 @@ async def process_enrich_message(
     signing_key: Ed25519PrivateKey,
     trusted_keys: set[str] | None = None,
     enricher: DomainEnricher | None = None,
+    enabled_connectors: dict[str, bool] | None = None,
 ) -> bytes:
     """Verify enrich.request, run domain enrichment, and return signed enrich.result JSON bytes."""
     req = decode_enrich_request(raw_bytes, trusted_keys=trusted_keys)
     eng = enricher or DomainEnricher()
+    effective_overrides = (
+        enabled_connectors if enabled_connectors is not None else load_connectors_overrides()
+    )
     try:
-        bundle = await eng.enrich_domain(req.domain)
+        if isinstance(eng, DomainEnricher):
+            bundle = await eng.enrich_domain(req.domain, enabled_connectors=effective_overrides)
+        else:
+            bundle = await eng.enrich_domain(req.domain)
         result = EnrichResult(
             job_id=req.job_id,
             domain=req.domain,

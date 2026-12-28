@@ -60,10 +60,10 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 | 12.2 | Stage 2 / P0.4 | Strengthen human review, evidence refs, flag validation & approval integrity | 11.2, 12.1 | VERIFIED | `verification_notices.py` (pre-score flag check + bound evidence check + C05/C06 preserved + action recalc); OPA 17/17 |
 | 12.3 | Stage 2 / P0.6 | Resolve audit-chain finding & recovery integrity | None | VERIFIED (disposable) | `results/audit_chain_verification_phase11.md`: 31-row D-F05 copy repaired (`valid=true`), B4 `RPO=6.228s`, `RTO=23.96s` (pilot apply remains operator step) |
 | 13.1 | Stage 3 / P1.1 | Intake, narrative extraction, attribution & cross-district repeats | 11.3 | VERIFIED | `validators.py`, `extractor.py`, `language.py`, `ingest.py`, `watcher.py`, `ingest_service.py`, `registry_service.py`, `mentions.py`, `registry.py`, `verification_notices.py`, `IngestPage.tsx`; `test_phase12` (5/5), `test_phase2_benchmark` (2/2), `test_phase3` (2/2), `test_b74` (2/2), Hypothesis extract+scoring |
-| 13.2 | Stage 3 / P1.2 | Controlled capture & all 10 typed failure scenarios | 11.2, 11.3 | PENDING | |
-| 13.3 | Stage 3 / P1.3 | Domain enrichment & blacklist connector config propagation | 11.3 | PENDING | |
-| 14.1 | Stage 4 / P1.4 | Complete all payment intelligence inputs (`analyze_payment` context & history) | 11.1–11.3, 12.1, 13.2 | PENDING | |
-| 14.2 | Stage 4 / P1.5 | Complete 11-field payment risk table (`PA-02`, 60% weighted, unknown on missing) | 11.1, 14.1 | PENDING | |
+| 13.2 | Stage 3 / P1.2 | Controlled capture & all 10 typed failure scenarios | 11.2, 11.3 | VERIFIED | `durable_activities.py` (`require_dom=not capture_failed`, `warc`/`qr_`/`ocr_` clean allowlist); `test_ws_a` (all 10 CA-02 + failed manifest), `test_capture_compliance`, `test_phase4_evidence_api`, `test_e2e02` (`6.5.1`–`6.5.4` live Playwright crawl tracked in `E2E-01`/`B6`) |
+| 13.3 | Stage 3 / P1.3 | Domain enrichment & blacklist connector config propagation | 11.3 | VERIFIED | `trace_connectors/config.py`, `mock_domain.py`, `mock_blacklist.py`, `enricher.py`, `worker.py`, `compliance.py` (`compute_domain_age_days`, `select_matching_blacklist_observation`), `exports_config.py`, `ConfigConsolePage.tsx`; `test_ws_b`, `test_phase13_live`, `test_en01`, `test_ti01` |
+| 14.1 | Stage 4 / P1.4 | Complete all payment intelligence inputs (`analyze_payment` context & history) | 11.1–11.3, 12.1, 13.2 | VERIFIED | `workflows.py`, `activities.py` (`run_payment_analysis`), `durable_activities.py` (content→payment sequencing + `hist_payment_obs` + `P08` confirmed source), `analyzer.py` (`P01`/`P05`/`P12` refinements) |
+| 14.2 | Stage 4 / P1.5 | Complete 11-field payment risk table (`PA-02`, 60% weighted, unknown on missing) | 11.1, 14.1 | VERIFIED | `compliance.py` (`build_payment_flag_explanations`), `verification_notices.py`, `exports_config.py`, `IndicatorWorkbenchPage.tsx`, `types.ts`; `test_ws_c` (16/16 pos+ctrl + PA-02 60%), `test_phase13_live` (API/CSV/XLSX parity) |
 | 14.3 | Stage 4 / P1.6 | Explainable website scoring (50% raw / 60% weighted / High, reproducible) | 13.2–14.2 | PENDING | |
 | 14.4 | Stage 4 / P1.7 | Local AI classification (0.80 mock vs 0.75 fallback, context, evidence refs) | 11.3, 13.1–13.3 | PENDING | |
 | 14.5 | Stage 4 / P1.8 | Infrastructure correlation graph (all 9 edge types, CDN suppression) | 13.1–14.1 | PENDING | |
@@ -134,31 +134,31 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [ ] **6.5.2** (`PENDING`) HTTP status, title, text and timestamp match.
 - [ ] **6.5.3** (`PENDING`) Screenshot opens and digest verifies.
 - [ ] **6.5.4** (`PENDING`) Local evidence storage is demonstrated.
-- [ ] **6.5.5** (`PENDING`) CA-02 — All ten failure scenarios pass.
-- [ ] **6.5.6** (`PENDING`) Failed capture never produces a clean finding by default.
-- [ ] **6.5.7** (`PENDING`) CA-03 — Payment evidence package is complete.
-- [ ] **6.5.8** (`PENDING`) Available QR and source metadata are retrievable.
+- [x] **6.5.5** (`VERIFIED`) CA-02 — All ten failure scenarios pass.
+- [x] **6.5.6** (`VERIFIED`) Failed capture never produces a clean finding by default.
+- [x] **6.5.7** (`VERIFIED`) CA-03 — Payment evidence package is complete.
+- [x] **6.5.8** (`VERIFIED`) Available QR and source metadata are retrievable.
 - [x] **6.5.9** (`VERIFIED`) Unauthorized evidence access and export are denied.
 - [x] **6.5.10** (`VERIFIED`) Evidence integrity failure is visibly reported.
 
 ### 6.6 Domain and Threat Intelligence (7 items)
-- [ ] **6.6.1** (`PENDING`) EN-01 — Registration, DNS, hosting, ASN and TLS values match fixtures.
-- [ ] **6.6.2** (`PENDING`) Missing fields remain unknown.
-- [ ] **6.6.3** (`PENDING`) TI-01 — Confirmed, Reported and Suspected remain distinct.
-- [ ] **6.6.4** (`PENDING`) Successful no-match produces Not Found.
-- [ ] **6.6.5** (`PENDING`) Unavailable provider produces Unknown.
-- [ ] **6.6.6** (`PENDING`) Source, time, category and available confidence remain traceable.
-- [ ] **6.6.7** (`PENDING`) Connector configurations reach the operating worker.
+- [x] **6.6.1** (`VERIFIED`) EN-01 — Registration, DNS, hosting, ASN and TLS values match fixtures.
+- [x] **6.6.2** (`VERIFIED`) Missing fields remain unknown.
+- [x] **6.6.3** (`VERIFIED`) TI-01 — Confirmed, Reported and Suspected remain distinct.
+- [x] **6.6.4** (`VERIFIED`) Successful no-match produces Not Found.
+- [x] **6.6.5** (`VERIFIED`) Unavailable provider produces Unknown.
+- [x] **6.6.6** (`VERIFIED`) Source, time, category and available confidence remain traceable.
+- [x] **6.6.7** (`VERIFIED`) Connector configurations reach the operating worker.
 
 ### 6.7 Payment and Risk Assessment (15 items)
-- [ ] **6.7.1** (`PENDING`) PA-01 — All 14 payment-mode families are covered.
-- [ ] **6.7.2** (`PENDING`) All 16 payment flags pass positive and negative fixtures.
-- [ ] **6.7.3** (`PENDING`) Synthetic QR evidence is correctly interpreted.
+- [x] **6.7.1** (`VERIFIED`) PA-01 — All 14 payment-mode families are covered.
+- [x] **6.7.2** (`VERIFIED`) All 16 payment flags pass positive and negative fixtures.
+- [x] **6.7.3** (`VERIFIED`) Synthetic QR evidence is correctly interpreted.
 - [x] **6.7.4** (`VERIFIED`) Unidentified gateways require verification.
 - [x] **6.7.5** (`VERIFIED`) Ordinary payment identifiers do not automatically imply suspicion.
-- [ ] **6.7.6** (`PENDING`) PA-02 — All 11 payment risk fields are present.
-- [ ] **6.7.7** (`PENDING`) Payment score equals 60% for the weighted fixture.
-- [ ] **6.7.8** (`PENDING`) Missing payment evidence produces an unknown score.
+- [x] **6.7.6** (`VERIFIED`) PA-02 — All 11 payment risk fields are present.
+- [x] **6.7.7** (`VERIFIED`) Payment score equals 60% for the weighted fixture.
+- [x] **6.7.8** (`VERIFIED`) Missing payment evidence produces an unknown score.
 - [ ] **6.7.9** (`PENDING`) RS-01 — Raw percentage equals 50%.
 - [ ] **6.7.10** (`PENDING`) Weighted score equals 60%.
 - [ ] **6.7.11** (`PENDING`) Risk level equals High.
@@ -297,8 +297,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 ## 6. Summary Counts
 
 - **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING` (full cross-phase closure in Phases 13–17)
-- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **7 `VERIFIED` (Phase 11 `P0.1`–`P0.6`: `11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step]; Phase 12 `P1.1`: `13.1`)**, 23 `PENDING`
-- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **33 `VERIFIED` (`11` in Phase 11, `22` in Phase 12)**, 93 `PENDING`
+- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **11 `VERIFIED` (Phase 11 `P0.1`–`P0.6`: `11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step]; Phase 12 `P1.1`: `13.1`; Phase 13 `P1.2`–`P1.5`: `13.2`, `13.3`, `14.1`, `14.2`)**, 19 `PENDING`
+- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **50 `VERIFIED` (`11` in Phase 11, `22` in Phase 12, `17` in Phase 13)**, 76 `PENDING`
 - **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — 26 `PENDING`
 - **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — 13 `PENDING`
 
@@ -326,3 +326,14 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
   - `trace_test` (`test_phase12` 5/5, `test_phase11` 4/4, `test_phase7` 6/6) = **15/15 PASS** (after `verification_notices.py` cross-district shared read-only fix)
   - `trace_test` prior run (`test_phase4_evidence_api` 1/1, `test_audit_integrity` 1/1, `test_auth_and_routes` 5/5, `test_phase5_scoring_api` 3/3, `test_ds01_dashboard` 1/1) = **11/11 PASS**
   - Fresh disposable DB `trace_p12_clean_test` (`test_b74_graph_review` 2/2, `test_phase2_benchmark` 2/2 incl. 10k XLSX < 120s, `test_phase3_agents_and_eval` 2/2) = **6/6 PASS** (DB dropped cleanly)
+
+## 9. Phase 13 Verification Evidence (`P1.2`–`P1.5` / `13.2`, `13.3`, `14.1`, `14.2`)
+
+- `ruff check` (all changed Phase 13 Python files): **0 errors**
+- `mypy libs apps/api/src apps/worker-core/src`: **0 issues (119 source files)**
+- `apps/web` (`tsc --noEmit`, `eslint src e2e --max-warnings=0`, `vitest run`): **0 errors, 25/25 PASS**
+- Phase 13 unit & full compliance suite (`test_phase13` 4/4 unit + `test_compliance_suite` 22/22 incl. `E2E-02` Temporal workflow): **26/26 PASS**
+- Enclave/connector/payment regressions (`task-5837` pre-fix batch had 36/38 passing, with only `test_ws_c` & `test_e2e02` failing — both passed in post-fix `task-5856` above; covers `test_capture_compliance`, `test_enclave_unit`, `test_connectors`, `test_phase5_scam_range_intel`, `test_phase11` unit)
+- Live disposable PostgreSQL (`0010_bind_capture_refs`) + OPA integration:
+  - `test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields`: **1/1 PASS** (`C07`/`C08` exact source binding, `C09=30d` API/CSV/XLSX parity, connector mock guard `422` + atomic handoff, 11 payment fields, evidence-free `Unknown`)
+  - `trace_test` regression batch (`test_phase12` 5/5, `test_phase11` 4/4, `test_phase7` 6/6, `test_phase5_scoring_api` 3/3, `test_phase4_evidence_api` 1/1, `test_ws_a_failed_capture_manifest_verified_without_dom` 1/1): **20/20 PASS**

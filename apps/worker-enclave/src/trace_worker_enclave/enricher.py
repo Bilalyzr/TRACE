@@ -19,7 +19,7 @@ import httpx
 import redis.asyncio as aioredis
 from cryptography import x509
 
-from trace_connectors import discover_connectors
+from trace_connectors import discover_connectors, load_connectors_overrides
 from trace_domain import IndicatorType
 
 # Built-in offline CIDR -> (ASN, org, country) table (fallback when RouteViews/DB-IP files absent)
@@ -291,15 +291,19 @@ class DomainEnricher:
             {"source": "tls_ct", "observation_type": "tls", "payload": tls_res},
         ]
 
+        overrides = (
+            enabled_connectors if enabled_connectors is not None else load_connectors_overrides()
+        )
         connectors = discover_connectors()
         for name, conn in sorted(connectors.items()):
-            if not conn.is_enabled(enabled_connectors):
+            if not conn.is_enabled(overrides):
                 continue
             obs = await conn.lookup(IndicatorType.DOMAIN, domain)
+            obs_type = "domain_intel" if name == "mock_domain_intel" else "threat_intel"
             observations.append(
                 {
                     "source": f"ti:{name}",
-                    "observation_type": "threat_intel",
+                    "observation_type": obs_type,
                     "payload": obs.model_dump(mode="json"),
                 }
             )
@@ -345,6 +349,7 @@ class GuardedEnricher(DomainEnricher):
                     if item.get("observation_type") not in (
                         "rdap",
                         "tls",
+                        "domain_intel",
                         "threat_intel",
                     ) or not isinstance(item.get("payload"), dict):
                         raise ValueError("Invalid enrichment observation")
@@ -366,15 +371,21 @@ class GuardedEnricher(DomainEnricher):
                     {"source": "tls_ct", "observation_type": "tls", "payload": tls_res},
                 ]
             )
+            overrides = (
+                enabled_connectors
+                if enabled_connectors is not None
+                else load_connectors_overrides()
+            )
             connectors = discover_connectors()
             for name, conn in sorted(connectors.items()):
-                if not conn.is_enabled(enabled_connectors):
+                if not conn.is_enabled(overrides):
                     continue
                 obs = await conn.lookup(IndicatorType.DOMAIN, domain)
+                obs_type = "domain_intel" if name == "mock_domain_intel" else "threat_intel"
                 observations.append(
                     {
                         "source": f"ti:{name}",
-                        "observation_type": "threat_intel",
+                        "observation_type": obs_type,
                         "payload": obs.model_dump(mode="json"),
                     }
                 )
