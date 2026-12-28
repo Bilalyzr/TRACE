@@ -8,6 +8,13 @@ from functools import lru_cache
 from lingua import Language, LanguageDetector, LanguageDetectorBuilder
 
 _TAMIL_SCRIPT_RE = re.compile(r"[\u0B80-\u0BFF]")
+_URL_EMAIL_TOKEN_RE = re.compile(
+    r"https?://\S+|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\b|\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,24}\b",
+    re.IGNORECASE,
+)
+_TECH_ACRONYMS = frozenset(
+    {"upi", "otp", "kyc", "ifsc", "sms", "apk", "atm", "neft", "imps", "rtgs", "pan", "pdf", "id"}
+)
 _LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
 _TANGLISH_CUES = frozenset(
     {
@@ -23,6 +30,16 @@ _TANGLISH_CUES = frozenset(
         "parisu",
         "thodarbu",
         "kanakku",
+        "ketanga",
+        "kettanga",
+        "anuppu",
+        "anuppunga",
+        "pannunga",
+        "panniten",
+        "koduthen",
+        "irukku",
+        "solli",
+        "venum",
     }
 )
 
@@ -42,8 +59,11 @@ def detect_narrative_language(text: str) -> str:
     if not stripped:
         return "other"
 
-    has_tamil_script = bool(_TAMIL_SCRIPT_RE.search(stripped))
-    latin_words = [w.lower() for w in _LATIN_WORD_RE.findall(stripped)]
+    prose = _URL_EMAIL_TOKEN_RE.sub(" ", stripped)
+    has_tamil_script = bool(_TAMIL_SCRIPT_RE.search(prose))
+    latin_words = [
+        w.lower() for w in _LATIN_WORD_RE.findall(prose) if w.lower() not in _TECH_ACRONYMS
+    ]
     has_tanglish = any(w in _TANGLISH_CUES for w in latin_words)
 
     if has_tamil_script and len(latin_words) >= 3:

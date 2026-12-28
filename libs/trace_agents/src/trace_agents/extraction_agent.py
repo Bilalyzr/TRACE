@@ -205,9 +205,16 @@ def merge_attributions(
     for det in deterministic_hits:
         if (det.indicator_type, det.canonical_value) in matched_det_keys:
             continue
-        idx = source_text.find(det.raw_value)
-        span_start = idx if idx >= 0 else 0
-        span_end = (idx + len(det.raw_value)) if idx >= 0 else 0
+        if (
+            det.span_start is not None
+            and det.span_end is not None
+            and source_text[det.span_start : det.span_end] == det.raw_value
+        ):
+            span_start, span_end = det.span_start, det.span_end
+        else:
+            idx = source_text.find(det.raw_value)
+            span_start = idx if idx >= 0 else 0
+            span_end = (idx + len(det.raw_value)) if idx >= 0 else 0
         merged.append(
             MergedMention(
                 value=det.raw_value,

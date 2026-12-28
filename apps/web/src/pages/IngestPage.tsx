@@ -62,9 +62,9 @@ export function IngestPage() {
           await request('/v1/ingest/batches/' + b.batch_id, user!.accessToken)
         ).json();
         const rows: BatchSummary['rejections'] = (report.rejection_report ?? []).map(
-          (r: { row_number: number; sheet: string; reason: string }) => ({
+          (r: { row_number: number; sheet: string; complaint_id?: string; reason: string }) => ({
             row_number: r.row_number,
-            field: r.sheet,
+            field: r.complaint_id ? `${r.sheet} (${r.complaint_id})` : r.sheet,
             reason: r.reason,
           }),
         );

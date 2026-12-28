@@ -41,3 +41,16 @@ optional_fields:
   victim_email:
     - "Complainant Email"
     - "Victim Email"
+  victim_account:
+    - "Complainant Account"
+    - "Victim Account"
+    - "Victim Bank Account"
+    - "Complainant Bank Account"
+  victim_vpa:
+    - "Complainant VPA"
+    - "Victim VPA"
+  victim_upi:
+    - "Complainant UPI"
+    - "Victim UPI"
+    - "Complainant UPI ID"
+    - "Victim UPI ID"

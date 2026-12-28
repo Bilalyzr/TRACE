@@ -59,7 +59,7 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 | 12.1 | Stage 2 / P0.3 | Bind captures, assessments, and reviews to consistent state | 11.2 | VERIFIED | Migration `0010_bind_capture_refs` (`assessment.capture_id`, `verification.capture_id`), `durable_activities.py`, stale-block API/UI |
 | 12.2 | Stage 2 / P0.4 | Strengthen human review, evidence refs, flag validation & approval integrity | 11.2, 12.1 | VERIFIED | `verification_notices.py` (pre-score flag check + bound evidence check + C05/C06 preserved + action recalc); OPA 17/17 |
 | 12.3 | Stage 2 / P0.6 | Resolve audit-chain finding & recovery integrity | None | VERIFIED (disposable) | `results/audit_chain_verification_phase11.md`: 31-row D-F05 copy repaired (`valid=true`), B4 `RPO=6.228s`, `RTO=23.96s` (pilot apply remains operator step) |
-| 13.1 | Stage 3 / P1.1 | Intake, narrative extraction, attribution & cross-district repeats | 11.3 | PENDING | |
+| 13.1 | Stage 3 / P1.1 | Intake, narrative extraction, attribution & cross-district repeats | 11.3 | VERIFIED | `validators.py`, `extractor.py`, `language.py`, `ingest.py`, `watcher.py`, `ingest_service.py`, `registry_service.py`, `mentions.py`, `registry.py`, `verification_notices.py`, `IngestPage.tsx`; `test_phase12` (5/5), `test_phase2_benchmark` (2/2), `test_phase3` (2/2), `test_b74` (2/2), Hypothesis extract+scoring |
 | 13.2 | Stage 3 / P1.2 | Controlled capture & all 10 typed failure scenarios | 11.2, 11.3 | PENDING | |
 | 13.3 | Stage 3 / P1.3 | Domain enrichment & blacklist connector config propagation | 11.3 | PENDING | |
 | 14.1 | Stage 4 / P1.4 | Complete all payment intelligence inputs (`analyze_payment` context & history) | 11.1–11.3, 12.1, 13.2 | PENDING | |
@@ -98,32 +98,32 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [ ] **6.1.7** (`PENDING`) G1 and G3 calculations match their selected definitions.
 
 ### 6.2 Upload and Intake (5 items)
-- [ ] **6.2.1** (`PENDING`) UP-01 — CSV imports both valid records.
-- [ ] **6.2.2** (`PENDING`) UP-01 — XLSX imports equivalent records.
-- [ ] **6.2.3** (`PENDING`) UP-02 — Malformed rows display row numbers and reasons.
-- [ ] **6.2.4** (`PENDING`) Repeated upload creates no duplicate complaints.
-- [ ] **6.2.5** (`PENDING`) Original complaint references and lineage remain available.
+- [x] **6.2.1** (`VERIFIED`) UP-01 — CSV imports both valid records.
+- [x] **6.2.2** (`VERIFIED`) UP-01 — XLSX imports equivalent records.
+- [x] **6.2.3** (`VERIFIED`) UP-02 — Malformed rows display row numbers and reasons.
+- [x] **6.2.4** (`VERIFIED`) Repeated upload creates no duplicate complaints.
+- [x] **6.2.5** (`VERIFIED`) Original complaint references and lineage remain available.
 
 ### 6.3 Complaint and Indicator Extraction (10 items)
-- [ ] **6.3.1** (`PENDING`) IN-01 — English extraction matches the labeled manifest.
-- [ ] **6.3.2** (`PENDING`) IN-01 — Tamil extraction matches the labeled manifest.
-- [ ] **6.3.3** (`PENDING`) IN-01 — Mixed-language extraction matches the labeled manifest.
-- [ ] **6.3.4** (`PENDING`) Every B(b) indicator family is covered.
-- [ ] **6.3.5** (`PENDING`) Source spans are correct.
-- [ ] **6.3.6** (`PENDING`) Local contextual processing is demonstrated.
-- [ ] **6.3.7** (`PENDING`) IN-02 — Victim identifiers remain restricted.
-- [ ] **6.3.8** (`PENDING`) Repeated suspect identifiers are correctly associated.
-- [ ] **6.3.9** (`PENDING`) Legitimate references remain separate.
-- [ ] **6.3.10** (`PENDING`) Ambiguous identifiers remain reviewable.
+- [x] **6.3.1** (`VERIFIED`) IN-01 — English extraction matches the labeled manifest.
+- [x] **6.3.2** (`VERIFIED`) IN-01 — Tamil extraction matches the labeled manifest.
+- [x] **6.3.3** (`VERIFIED`) IN-01 — Mixed-language extraction matches the labeled manifest.
+- [x] **6.3.4** (`VERIFIED`) Every B(b) indicator family is covered (17 patterned types + `other` canonicalizer = 18/18).
+- [x] **6.3.5** (`VERIFIED`) Source spans are correct.
+- [x] **6.3.6** (`VERIFIED`) Local contextual processing is demonstrated (tool-free constrained runtime + span-grounding mock; live Qwen3 qualified in `14.4`/`B3`).
+- [x] **6.3.7** (`VERIFIED`) IN-02 — Victim identifiers remain restricted.
+- [x] **6.3.8** (`VERIFIED`) Repeated suspect identifiers are correctly associated.
+- [x] **6.3.9** (`VERIFIED`) Legitimate references remain separate.
+- [x] **6.3.10** (`VERIFIED`) Ambiguous identifiers remain reviewable.
 
 ### 6.4 Registry and Graph (11 items)
-- [ ] **6.4.1** (`PENDING`) GR-01 — New.
-- [ ] **6.4.2** (`PENDING`) Previously Reported.
-- [ ] **6.4.3** (`PENDING`) Blacklisted.
-- [ ] **6.4.4** (`PENDING`) Under Monitoring.
-- [ ] **6.4.5** (`PENDING`) Previously Actioned.
-- [ ] **6.4.6** (`PENDING`) Whitelisted/Benign.
-- [ ] **6.4.7** (`PENDING`) Exact repeats and lookalikes remain distinguishable.
+- [x] **6.4.1** (`VERIFIED`) GR-01 — New.
+- [x] **6.4.2** (`VERIFIED`) Previously Reported.
+- [x] **6.4.3** (`VERIFIED`) Blacklisted.
+- [x] **6.4.4** (`VERIFIED`) Under Monitoring.
+- [x] **6.4.5** (`VERIFIED`) Previously Actioned.
+- [x] **6.4.6** (`VERIFIED`) Whitelisted/Benign.
+- [x] **6.4.7** (`VERIFIED`) Exact repeats and lookalikes remain distinguishable.
 - [ ] **6.4.8** (`PENDING`) GR-02 — All supported infrastructure relationships carry evidence.
 - [ ] **6.4.9** (`PENDING`) Unrelated commodity-hosting domains are weakly associated or suppressed.
 - [ ] **6.4.10** (`PENDING`) Missing historical intelligence remains explicit.
@@ -297,8 +297,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 ## 6. Summary Counts
 
 - **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING` (full cross-phase closure in Phases 13–17)
-- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **6 `VERIFIED` (Phase 11 packages `P0.1`–`P0.6`: `11.1`–`11.3`, `12.1`–`12.3`; `12.3` pilot apply remains operator step)**, 24 `PENDING`
-- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **11 `VERIFIED` in Phase 11**, 115 `PENDING`
+- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **7 `VERIFIED` (Phase 11 `P0.1`–`P0.6`: `11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step]; Phase 12 `P1.1`: `13.1`)**, 23 `PENDING`
+- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **33 `VERIFIED` (`11` in Phase 11, `22` in Phase 12)**, 93 `PENDING`
 - **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — 26 `PENDING`
 - **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — 13 `PENDING`
 
@@ -314,3 +314,15 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
   - `test_phase11_safety_gates.py` (4/4), `test_phase4_evidence_api.py` (1/1), `test_audit_integrity.py` (1/1), `test_auth_and_routes.py` (5/5), `test_phase5_scoring_api.py` (3/3), `test_phase7_verification_notices_exports.py` (6/6), `test_ds01_dashboard.py` (1/1), `test_b74_graph_review.py` (2/2 on fresh DB) = **23/23 PASS**
 - Enclave `mitmproxy-guard` & zone isolation (`disp-enclave-net`): **PASS** (`GET` 200; `POST`/`PUT`/`PATCH`/`DELETE` & query navigation blocked `403`; `postgres`/`opa`/`keycloak` unresolvable)
 - `D-F05` audit-chain verification & B4 disposable recovery drill (`results/audit_chain_verification_phase11.md`): **PASS** (31-row copy repaired `valid=true`; `RPO=6.228s`, `RTO=23.96s`, 3/3 SHA-256 digests reconciled, `pgcrypto` decrypt OK, `trace_audit_writer` UPDATE denied, OPA RBAC/four-eyes OK)
+
+## 8. Phase 12 Verification Evidence (`P1.1` / `13.1`)
+
+- `ruff check` (all modified Phase 12 Python files + `verification_notices.py`): **0 errors**
+- `mypy libs apps/api/src apps/worker-core/src`: **0 issues (118 files)**
+- `apps/web` (`tsc --noEmit`, `eslint src e2e --max-warnings=0`, `vitest run`): **0 errors, 25/25 PASS**
+- Hypothesis property tests & unit regressions (`test_extract_and_properties.py`, `test_scoring_and_properties.py`, `test_connectors.py`, `test_runtime_and_attribution.py`, `test_ingest_and_watcher.py`, `test_b6_controls.py`, `test_compliance_suite.py`, `test_phase12` unit, `test_phase11` unit): **51/51 PASS** (exact post-fix re-run `test_extract_and_properties.py` + `test_phase12` unit: **11/11 PASS**)
+- Remaining baseline `U2`, `U4`–`U7` (`test_capture_compliance`, `test_safety_integrity_and_zones`, `test_graph_and_clustering`, `test_rgw_policy`, `test_b4_contracts`, `test_mon_pairs`, `test_enclave_unit`, `test_phase7_documents_unit`, `test_phase6_temporal_e2e -k monitoring_tiers`): **44/44 PASS**
+- Live disposable PostgreSQL (`0010_bind_capture_refs`) + OPA integration suite:
+  - `trace_test` (`test_phase12` 5/5, `test_phase11` 4/4, `test_phase7` 6/6) = **15/15 PASS** (after `verification_notices.py` cross-district shared read-only fix)
+  - `trace_test` prior run (`test_phase4_evidence_api` 1/1, `test_audit_integrity` 1/1, `test_auth_and_routes` 5/5, `test_phase5_scoring_api` 3/3, `test_ds01_dashboard` 1/1) = **11/11 PASS**
+  - Fresh disposable DB `trace_p12_clean_test` (`test_b74_graph_review` 2/2, `test_phase2_benchmark` 2/2 incl. 10k XLSX < 120s, `test_phase3_agents_and_eval` 2/2) = **6/6 PASS** (DB dropped cleanly)

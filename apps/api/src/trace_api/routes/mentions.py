@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +29,9 @@ from trace_api.config import get_settings
 from trace_api.db.crypto import decrypt_pii, encrypt_pii
 from trace_api.db.models import Complaint, ConfigVersion, Indicator, Mention
 from trace_api.db.session import get_app_sessionmaker, get_audit_sessionmaker, get_db_session
+from trace_api.services.registry_service import reconcile_indicator_complaint_counts
 from trace_domain import IndicatorType, MentionRole, RegistryStatus, UserPrincipal
+from trace_extract import canonicalize_indicator
 
 router = APIRouter(prefix="/v1/complaints", tags=["attribution"])
 
@@ -79,8 +81,6 @@ async def search_complaints(
                 Mention.complaint_id == row.id,
                 Mention.is_victim_pii.is_(False),
                 Mention.mention_role != "victim",
-                Indicator.unit == row.unit,
-                Indicator.district == row.district,
             )
             .distinct()
             .order_by(Indicator.id)
@@ -207,6 +207,7 @@ async def run_complaint_attribution(
     suffixes, wl_domains = await _load_effective_whitelist(session)
 
     persisted_mentions: list[dict[str, object]] = []
+    touched_indicator_ids: set[UUID] = set()
     for m in res.merged_mentions:
         indicator_id: UUID | None = None
         encrypted_val: bytes | None = None
@@ -235,32 +236,39 @@ async def run_complaint_attribution(
             )
             upsert = ins.on_conflict_do_update(
                 index_elements=["indicator_type", "canonical_value"],
-                set_={
-                    "complaint_count": Indicator.complaint_count + 1,
-                    "registry_status": Indicator.registry_status,
-                },
-            ).returning(Indicator.id, Indicator.registry_status, Indicator.is_whitelisted)
-            row_ind = (await session.execute(upsert)).one()
-            indicator_id = row_ind.id
-            if not row_ind.is_whitelisted and row_ind.registry_status == RegistryStatus.NEW.value:
-                ind_obj = await session.get(Indicator, indicator_id)
-                if ind_obj is not None and ind_obj.complaint_count > 1:
-                    ind_obj.registry_status = RegistryStatus.PREVIOUSLY_REPORTED.value
+                set_={"last_seen_at": func.now()},
+            ).returning(Indicator.id)
+            indicator_id = (await session.execute(upsert)).scalar_one()
+            touched_indicator_ids.add(indicator_id)
 
-        mention_row = Mention(
-            id=uuid4(),
-            complaint_id=complaint.id,
-            indicator_id=indicator_id,
-            mention_role=m.role.value,
-            is_victim_pii=is_victim,
-            encrypted_value=encrypted_val,
-            context_snippet=(
-                "[VICTIM_PII_ENCRYPTED]"
-                if is_victim
-                else f"{m.source}:{m.confidence_tier}:{m.value}"[:200]
-            ),
-        )
-        session.add(mention_row)
+        existing_mention = None
+        if indicator_id is not None:
+            existing_mention = (
+                await session.execute(
+                    select(Mention).where(
+                        Mention.complaint_id == complaint.id,
+                        Mention.indicator_id == indicator_id,
+                        Mention.mention_role == m.role.value,
+                    )
+                )
+            ).scalar_one_or_none()
+        if existing_mention is not None:
+            mention_row = existing_mention
+        else:
+            mention_row = Mention(
+                id=uuid4(),
+                complaint_id=complaint.id,
+                indicator_id=indicator_id,
+                mention_role=m.role.value,
+                is_victim_pii=is_victim,
+                encrypted_value=encrypted_val,
+                context_snippet=(
+                    "[VICTIM_PII_ENCRYPTED]"
+                    if is_victim
+                    else f"{m.source}:{m.confidence_tier}:{m.value}"[:200]
+                ),
+            )
+            session.add(mention_row)
         persisted_mentions.append(
             {
                 "mention_id": str(mention_row.id),
@@ -273,6 +281,9 @@ async def run_complaint_attribution(
             }
         )
 
+    await session.flush()
+    if touched_indicator_ids:
+        await reconcile_indicator_complaint_counts(session, list(touched_indicator_ids))
     await session.commit()
     return {
         "complaint_id": str(complaint.id),
@@ -281,6 +292,74 @@ async def run_complaint_attribution(
         "routed_to_human": res.agent_result.routed_to_human,
         "rejected_hallucinations": len(res.rejected_hallucinations),
         "mentions": persisted_mentions,
+    }
+
+
+def _parse_snippet_indicator(snippet: str) -> tuple[IndicatorType, str] | None:
+    """Extract (IndicatorType, canonical_value) from an unattributed/platform_reference snippet."""
+    if not snippet or snippet == "[VICTIM_PII_ENCRYPTED]":
+        return None
+    for prefix in ("unattributed:", "platform_reference:", "deterministic_only:"):
+        if snippet.startswith(prefix):
+            rest = snippet[len(prefix) :]
+            if ":" not in rest:
+                return None
+            raw_type, raw_val_and_span = rest.split(":", 1)
+            raw_val = raw_val_and_span.rsplit("@", 1)[0]
+            try:
+                itype = IndicatorType(raw_type.strip().lower())
+            except ValueError:
+                return None
+            canon = canonicalize_indicator(itype, raw_val)
+            return (itype, canon) if canon is not None else None
+    return None
+
+
+@router.get("/{complaint_id}/mentions")
+async def list_complaint_mentions(
+    complaint_id: UUID,
+    user: Annotated[UserPrincipal, Depends(get_current_user)],
+    opa: Annotated[OPAClient, Depends(get_opa_client)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, object]:
+    """List all persisted mentions for a complaint with victim PII masked."""
+    complaint = (
+        await session.execute(select(Complaint).where(Complaint.id == complaint_id))
+    ).scalar_one_or_none()
+    if complaint is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Complaint not found")
+    if not await opa.check_allow(
+        action="case:read",
+        user=user,
+        resource={"unit": complaint.unit, "district": complaint.district},
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
+    rows = (
+        (
+            await session.execute(
+                select(Mention)
+                .where(Mention.complaint_id == complaint.id)
+                .order_by(Mention.created_at.asc(), Mention.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "complaint_id": str(complaint.id),
+        "mentions": [
+            {
+                "id": str(m.id),
+                "indicator_id": str(m.indicator_id) if m.indicator_id else None,
+                "mention_role": m.mention_role,
+                "is_victim_pii": m.is_victim_pii,
+                "context_snippet": (
+                    "[VICTIM_PII_ENCRYPTED]" if m.is_victim_pii else m.context_snippet
+                ),
+                "needs_review": m.mention_role == MentionRole.UNKNOWN.value,
+            }
+            for m in rows
+        ],
     }
 
 
@@ -307,6 +386,13 @@ async def correct_complaint_mentions(
     if not allowed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
+    from trace_api.services.ingest_service import (
+        _load_effective_whitelist,
+        is_domain_whitelisted,
+    )
+
+    suffixes, wl_domains = await _load_effective_whitelist(session)
+    affected_indicator_ids: set[UUID] = set()
     updated_count = 0
     for item in payload.corrections:
         mention = (
@@ -324,22 +410,70 @@ async def correct_complaint_mentions(
             )
 
         prev_role = mention.mention_role
+        prev_indicator_id = mention.indicator_id
         mention.mention_role = item.corrected_role.value
         if item.corrected_role == MentionRole.VICTIM:
             # EXT-7: Sever any indicator link and encrypt snippet if reclassified to victim
+            if prev_indicator_id is not None:
+                affected_indicator_ids.add(prev_indicator_id)
             mention.is_victim_pii = True
             mention.indicator_id = None
             if mention.encrypted_value is None and mention.context_snippet:
                 mention.encrypted_value = await encrypt_pii(session, mention.context_snippet)
                 mention.context_snippet = "[VICTIM_PII_ENCRYPTED]"
+        elif item.corrected_role in (MentionRole.PLATFORM_REFERENCE, MentionRole.UNKNOWN):
+            mention.is_victim_pii = False
+            if prev_indicator_id is not None:
+                affected_indicator_ids.add(prev_indicator_id)
+                mention.indicator_id = None
         else:
             mention.is_victim_pii = False
+            if (
+                item.corrected_role == MentionRole.SUSPECT
+                and mention.indicator_id is None
+                and prev_role != MentionRole.VICTIM.value
+            ):
+                parsed = _parse_snippet_indicator(mention.context_snippet)
+                if parsed is not None:
+                    p_type, p_val = parsed
+                    eff_type = item.corrected_type or p_type
+                    eff_canon = canonicalize_indicator(eff_type, p_val)
+                    if eff_canon is not None:
+                        is_wl = (
+                            is_domain_whitelisted(
+                                eff_canon, suffixes=suffixes, domains=wl_domains
+                            )
+                            if eff_type.value in ("url", "domain")
+                            else False
+                        )
+                        ins = pg_insert(Indicator).values(
+                            id=uuid4(),
+                            indicator_type=eff_type.value,
+                            canonical_value=eff_canon,
+                            registry_status=(
+                                RegistryStatus.WHITELISTED_BENIGN.value
+                                if is_wl
+                                else RegistryStatus.NEW.value
+                            ),
+                            is_whitelisted=is_wl,
+                            unit=complaint.unit,
+                            district=complaint.district,
+                            complaint_count=1,
+                        )
+                        upsert = ins.on_conflict_do_update(
+                            index_elements=["indicator_type", "canonical_value"],
+                            set_={"last_seen_at": func.now()},
+                        ).returning(Indicator.id)
+                        linked_id = (await session.execute(upsert)).scalar_one()
+                        mention.indicator_id = linked_id
+                        affected_indicator_ids.add(linked_id)
 
         corr_payload = {
             "mention_id": str(mention.id),
             "previous_role": prev_role,
             "corrected_role": item.corrected_role.value,
             "corrected_type": item.corrected_type.value if item.corrected_type else None,
+            "indicator_id": str(mention.indicator_id) if mention.indicator_id else None,
             "notes": item.notes,
         }
         raw_corr = json.dumps(corr_payload, sort_keys=True)
@@ -355,6 +489,9 @@ async def correct_complaint_mentions(
         )
         updated_count += 1
 
+    await session.flush()
+    if affected_indicator_ids:
+        await reconcile_indicator_complaint_counts(session, list(affected_indicator_ids))
     await session.commit()
 
     async with get_audit_sessionmaker()() as audit_sess:

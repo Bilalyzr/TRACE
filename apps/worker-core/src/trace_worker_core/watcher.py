@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import shutil
 from collections.abc import Awaitable, Callable
@@ -32,7 +33,11 @@ async def poll_watch_folder_once(
             continue
         data = entry.read_bytes()
         await handler(entry, data)
-        shutil.move(str(entry), str(processed_dir / entry.name))
+        dest = processed_dir / entry.name
+        if dest.exists():
+            digest = hashlib.sha256(data).hexdigest()[:12]
+            dest = processed_dir / f"{entry.stem}-{digest}{entry.suffix}"
+        shutil.move(str(entry), str(dest))
         processed_count += 1
     return processed_count
 

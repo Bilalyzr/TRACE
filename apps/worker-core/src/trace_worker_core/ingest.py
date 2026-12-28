@@ -8,7 +8,12 @@ import io
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+import yaml
 
 from trace_evidence import StoredEvidence, WORMStore
 from trace_extract import ExtractedIndicator, extract_indicators
@@ -20,6 +25,47 @@ from trace_worker_core.profiles import (
 )
 
 MAX_INGEST_BYTES = 200 * 1024 * 1024  # 200 MB (ING-1)
+
+
+@lru_cache(maxsize=1)
+def _load_reference_whitelist() -> tuple[frozenset[str], frozenset[str]]:
+    candidates = [
+        Path("config/whitelists/trusted_domains.yaml"),
+        Path(__file__).resolve().parents[4] / "config" / "whitelists" / "trusted_domains.yaml",
+    ]
+    for path in candidates:
+        if path.exists():
+            raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            suffixes = frozenset(str(s).strip().lower() for s in raw.get("suffix_allowlist", []))
+            domains = frozenset(str(d).strip().lower() for d in raw.get("trusted_domains", []))
+            return suffixes, domains
+    return frozenset({"gov.in", "nic.in"}), frozenset({"cybercrime.gov.in", "sbi.co.in"})
+
+
+def _is_trusted_reference(canonical_value: str) -> bool:
+    suffixes, domains = _load_reference_whitelist()
+    raw = canonical_value.strip().lower()
+    host = (urlsplit(raw).hostname or raw) if "://" in raw else raw.split("/")[0].split(":")[0]
+    host = host.strip(".")
+    if not host:
+        return False
+    if host in domains or any(host.endswith(f".{d}") for d in domains):
+        return True
+    return any(host == suf or host.endswith(f".{suf}") for suf in suffixes)
+
+
+@dataclass(frozen=True)
+class ReviewMentionCandidate:
+    """Preserved non-suspect mention (victim/platform_reference/unattributed) with exact spans."""
+
+    indicator_type: str
+    raw_value: str
+    canonical_value: str
+    mention_role: str  # victim | platform_reference | unknown
+    is_victim_pii: bool
+    span_start: int | None
+    span_end: int | None
+    context_snippet: str
 
 
 @dataclass(frozen=True)
@@ -51,6 +97,7 @@ class ParsedComplaintRow:
     reported_at: datetime
     victim_pii_payload: str | None
     extracted_indicators: tuple[ExtractedIndicator, ...]
+    review_mentions: tuple[ReviewMentionCandidate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -235,8 +282,9 @@ def prepare_ingest_batch(
             suspect = {i.canonical_value for i in candidates.indicators}
 
             # Only non-personal infrastructure indicators are auto-promoted when
-            # suspect_details is blank; payment identifiers require explicit
-            # suspect attribution so narrative victim payment IDs never leak.
+            # suspect_details is blank; payment/personal identifiers stay in
+            # review_mentions (never silently dropped, never leaked as suspect
+            # into the indicator registry or enclave).
             _INFRA_NO_SUSPECT_COL_TYPES = frozenset(
                 {
                     "url",
@@ -247,16 +295,63 @@ def prepare_ingest_batch(
             )
             has_suspect_col = bool(suspect_details.strip())
             redacted = extraction.normalized_text
-            victim_only = set()
-            unattributed = set()
+            victim_only: set[str] = set()
+            review_only: set[tuple[str, str]] = set()
+            review_mentions: list[ReviewMentionCandidate] = []
             for item in extraction.indicators:
                 value = item.canonical_value
+                itype_val = item.indicator_type.value
+                is_ref = itype_val in ("url", "domain") and _is_trusted_reference(value)
                 if value in known:
                     victim_only.add(value)
+                    review_mentions.append(
+                        ReviewMentionCandidate(
+                            indicator_type=itype_val,
+                            raw_value=item.raw_value,
+                            canonical_value=value,
+                            mention_role="victim",
+                            is_victim_pii=True,
+                            span_start=item.span_start,
+                            span_end=item.span_end,
+                            context_snippet="[VICTIM_PII_ENCRYPTED]",
+                        )
+                    )
+                elif value not in suspect and is_ref:
+                    review_only.add((itype_val, value))
+                    review_mentions.append(
+                        ReviewMentionCandidate(
+                            indicator_type=itype_val,
+                            raw_value=item.raw_value,
+                            canonical_value=value,
+                            mention_role="platform_reference",
+                            is_victim_pii=False,
+                            span_start=item.span_start,
+                            span_end=item.span_end,
+                            context_snippet=(
+                                f"platform_reference:{itype_val}:{value}"
+                                f"@{item.span_start}:{item.span_end}"
+                            )[:200],
+                        )
+                    )
                 elif value not in suspect and (
-                    has_suspect_col or item.indicator_type.value not in _INFRA_NO_SUSPECT_COL_TYPES
+                    has_suspect_col or itype_val not in _INFRA_NO_SUSPECT_COL_TYPES
                 ):
-                    unattributed.add(value)
+                    review_only.add((itype_val, value))
+                    review_mentions.append(
+                        ReviewMentionCandidate(
+                            indicator_type=itype_val,
+                            raw_value=item.raw_value,
+                            canonical_value=value,
+                            mention_role="unknown",
+                            is_victim_pii=False,
+                            span_start=item.span_start,
+                            span_end=item.span_end,
+                            context_snippet=(
+                                f"unattributed:{itype_val}:{value}"
+                                f"@{item.span_start}:{item.span_end}"
+                            )[:200],
+                        )
+                    )
             for item in sorted(extraction.indicators, key=lambda i: -len(i.raw_value)):
                 if item.canonical_value in victim_only:
                     redacted = redacted.replace(item.raw_value, "[REDACTED]")
@@ -285,8 +380,9 @@ def prepare_ingest_batch(
                         i
                         for i in extraction.indicators
                         if i.canonical_value not in victim_only
-                        and i.canonical_value not in unattributed
+                        and (i.indicator_type.value, i.canonical_value) not in review_only
                     ),
+                    review_mentions=tuple(review_mentions),
                 )
             )
 

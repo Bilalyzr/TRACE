@@ -127,30 +127,57 @@ async def get_consolidated_indicator_record(
 ) -> dict[str, object]:
     """Return exact FRD-C Consolidated Output Record (PRD Sec 6.4, RPT-1)."""
     ind = await _load_indicator_or_404(session, indicator_id)
-    if not await opa.check_allow(
-        action="indicator:read",
-        user=user,
-        resource={"unit": ind.unit, "district": ind.district},
-    ):
+    is_hq = user.unit == "hq" and user.district == "statewide"
+    opa_resource = {"unit": ind.unit, "district": ind.district}
+    allowed_ind = await opa.check_allow(action="indicator:read", user=user, resource=opa_resource)
+    is_shared_read_only = False
+    if not allowed_ind and not is_hq:
+        from trace_api.services.registry_service import indicator_has_in_scope_complaint
+
+        if await indicator_has_in_scope_complaint(
+            session, indicator_id=ind.id, unit=user.unit, district=user.district
+        ):
+            opa_resource = {"unit": user.unit, "district": user.district}
+            allowed_ind = await opa.check_allow(
+                action="indicator:read", user=user, resource=opa_resource
+            )
+            is_shared_read_only = allowed_ind
+    if not allowed_ind:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
-    complaints = (
-        (
-            await session.execute(
-                select(Complaint.external_ref)
-                .join(Mention, Mention.complaint_id == Complaint.id)
-                .where(
-                    Mention.indicator_id == ind.id,
-                    Complaint.unit == ind.unit,
-                    Complaint.district == ind.district,
-                    Mention.is_victim_pii.is_(False),
-                    Mention.mention_role != "victim",
-                )
-            )
+    comp_query = (
+        select(Complaint.external_ref)
+        .join(Mention, Mention.complaint_id == Complaint.id)
+        .where(
+            Mention.indicator_id == ind.id,
+            Mention.is_victim_pii.is_(False),
+            Mention.mention_role != "victim",
         )
-        .scalars()
-        .all()
+        .distinct()
     )
+    if not is_hq:
+        comp_query = comp_query.where(
+            Complaint.unit == user.unit,
+            Complaint.district == user.district,
+        )
+    complaints = (await session.execute(comp_query)).scalars().all()
+    if is_shared_read_only:
+        domain_val = urlsplit(ind.canonical_value).hostname or ind.canonical_value
+        return {
+            "indicator_id": str(ind.id),
+            "complaint_ids": list(dict.fromkeys(complaints)),
+            "url": ind.canonical_value,
+            "final_url": None,
+            "domain": domain_val,
+            "registry_status": ind.registry_status,
+            "blacklist_status": ind.blacklist_status,
+            "shared_across_districts": True,
+            "evidence_available": False,
+            "evidence_status": "unauthorized_role",
+            "human_verification_status": "pending",
+            "action_recommended": "verify",
+            "notice_blockers": ["cross_district_shared_read_only"],
+        }
     latest_ass = (
         (
             await session.execute(

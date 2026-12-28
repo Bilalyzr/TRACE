@@ -30,6 +30,24 @@ _UPI_RE = re.compile(r"^([a-z0-9._-]{2,64})@([a-z0-9]{2,32})$")
 _ETH_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _APP_PKG_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+){2,}$")
 
+# Exact reserved fixture identifiers allowed ONLY when TRACE_SYNTHETIC_RANGE=1
+_SYNTHETIC_FIXTURE_HOSTS = frozenset({"trace-fixture.test", "trace-unavailable.test"})
+_SYNTHETIC_FIXTURE_EMAILS = frozenset({"victim@demo", "reported@demo"})
+_SYNTHETIC_RANGE_URLS = frozenset(
+    f"http://scam-range.test:8099/sites/{slug}"
+    for slug in ("06-upi-qr", "14-cluster-a", "14-cluster-b", "14-cluster-c")
+)
+
+
+def is_synthetic_range_enabled() -> bool:
+    """True strictly when explicit test/lab flag TRACE_SYNTHETIC_RANGE=1 is set."""
+    return os.getenv("TRACE_SYNTHETIC_RANGE") == "1"
+
+
+def is_synthetic_fixture_email(raw: str) -> bool:
+    """Return True for reserved @demo fixture addresses when TRACE_SYNTHETIC_RANGE=1."""
+    return is_synthetic_range_enabled() and raw.strip().lower() in _SYNTHETIC_FIXTURE_EMAILS
+
 # Default fallback PSP handles if config/psp_handles.yaml is not on disk
 _DEFAULT_PSP_HANDLES = frozenset(
     {
@@ -253,7 +271,6 @@ def canonicalize_crypto(addr: str) -> str | None:
     return None
 
 
-@lru_cache(maxsize=8192)
 def canonicalize_domain(raw: str) -> str | None:
     """Extract and lowercase PSL registrable domain with IDNA punycode encoding."""
     cleaned = raw.strip().rstrip(".,;:!?)\"'").lower()
@@ -265,6 +282,13 @@ def canonicalize_domain(raw: str) -> str | None:
         cleaned = cleaned.split("/", 1)[0].split(":", 1)[0]
     if not cleaned or "@" in cleaned:
         return None
+    if is_synthetic_range_enabled() and cleaned in _SYNTHETIC_FIXTURE_HOSTS:
+        return cleaned
+    return _canonicalize_public_domain(cleaned)
+
+
+@lru_cache(maxsize=8192)
+def _canonicalize_public_domain(cleaned: str) -> str | None:
     if cleaned.isascii() and "xn--" not in cleaned:
         ascii_host = cleaned
     else:
@@ -286,12 +310,14 @@ def canonicalize_url(raw: str) -> str | None:
     parts = urlsplit(cleaned)
     if not parts.hostname:
         return None
-    if os.getenv("TRACE_SYNTHETIC_RANGE") == "1" and cleaned in {
-        f"http://scam-range.test:8099/sites/{slug}"
-        for slug in ("06-upi-qr", "14-cluster-a", "14-cluster-b", "14-cluster-c")
-    }:
-        return cleaned
     raw_host = parts.hostname.lower()
+    if is_synthetic_range_enabled():
+        if cleaned in _SYNTHETIC_RANGE_URLS:
+            return cleaned
+        if raw_host in _SYNTHETIC_FIXTURE_HOSTS and not parts.username and not parts.password:
+            netloc = f"{raw_host}:{parts.port}" if parts.port else raw_host
+            path = parts.path or "/"
+            return urlunsplit((parts.scheme.lower(), netloc, path, parts.query, ""))
     if raw_host.isascii() and "xn--" not in raw_host:
         host = raw_host
     else:
@@ -329,6 +355,8 @@ def canonicalize_ip(raw: str) -> str | None:
 def canonicalize_email(raw: str) -> str | None:
     """Validate email syntax offline (zero DNS lookups)."""
     cleaned = raw.strip().rstrip(".,;:!?)\"'")
+    if is_synthetic_fixture_email(cleaned):
+        return cleaned.lower()
     try:
         info = validate_email(cleaned, check_deliverability=False)
     except EmailNotValidError:

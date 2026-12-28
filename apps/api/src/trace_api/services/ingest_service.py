@@ -320,6 +320,7 @@ async def ingest_batch_file(
     suffixes, wl_domains = await _load_effective_whitelist(session)
     indicator_agg: dict[tuple[str, str], dict[str, Any]] = {}
     mention_links: list[tuple[UUID, str, str]] = []
+    review_mention_rows: list[dict[str, Any]] = []
 
     for key, complaint_id in inserted_by_key.items():
         parsed_row = row_lookup[key]
@@ -347,11 +348,22 @@ async def ingest_batch_file(
                     "district": parsed_row.district,
                     "complaint_count": 1,
                 }
-            else:
-                indicator_agg[ik]["complaint_count"] += 1
             mention_links.append((complaint_id, itype, canon))
+        for rm in getattr(parsed_row, "review_mentions", ()):
+            review_mention_rows.append(
+                {
+                    "id": uuid4(),
+                    "complaint_id": complaint_id,
+                    "mention_role": rm.mention_role,
+                    "is_victim_pii": bool(rm.is_victim_pii),
+                    "pii_plain": rm.raw_value if rm.is_victim_pii else None,
+                    "context_snippet": (
+                        "[VICTIM_PII_ENCRYPTED]" if rm.is_victim_pii else rm.context_snippet[:200]
+                    ),
+                }
+            )
 
-    # Bulk upsert indicators via UNNEST
+    # Bulk upsert indicators via UNNEST (distinct complaint_count reconciled below)
     indicator_id_map: dict[tuple[str, str], UUID] = {}
     ind_values = list(indicator_agg.values())
     if ind_values:
@@ -373,10 +385,8 @@ async def ingest_batch_file(
             )
             ON CONFLICT (indicator_type, canonical_value) DO UPDATE SET
                 last_seen_at = now(),
-                complaint_count = indicator.complaint_count + EXCLUDED.complaint_count,
                 registry_status = CASE
                     WHEN indicator.is_whitelisted THEN 'whitelisted_benign'
-                    WHEN indicator.registry_status = 'new' THEN 'previously_reported'
                     ELSE indicator.registry_status
                 END
             RETURNING id, indicator_type, canonical_value
@@ -398,16 +408,18 @@ async def ingest_batch_file(
         for iid, itype, canon in res.all():
             indicator_id_map[(str(itype), str(canon))] = UUID(str(iid))
 
-    # Bulk insert mentions via UNNEST
+    # Bulk insert suspect indicator mentions via UNNEST
     m_ids: list[UUID] = []
     m_cids: list[UUID] = []
     m_iids: list[UUID] = []
     m_roles: list[str] = []
     m_snips: list[str] = []
     role_val = MentionRole.SUSPECT.value
+    seen_mention_pairs: set[tuple[UUID, UUID]] = set()
     for complaint_id, itype, canon in mention_links:
         found_iid = indicator_id_map.get((itype, canon))
-        if found_iid is not None:
+        if found_iid is not None and (complaint_id, found_iid) not in seen_mention_pairs:
+            seen_mention_pairs.add((complaint_id, found_iid))
             m_ids.append(uuid4())
             m_cids.append(complaint_id)
             m_iids.append(found_iid)
@@ -438,6 +450,78 @@ async def ingest_batch_file(
                 "iids": m_iids,
                 "roles": m_roles,
                 "snips": m_snips,
+            },
+        )
+
+        # Reconcile complaint_count from DISTINCT non-victim complaint associations (GR-01)
+        touched_iids = list(set(m_iids))
+        await session.execute(
+            text(
+                """
+                WITH touched AS (
+                    SELECT unnest(CAST(:touched_ids AS uuid[])) AS id
+                ),
+                counts AS (
+                    SELECT t.id, COUNT(DISTINCT m.complaint_id)::int4 AS cnt
+                    FROM touched t
+                    LEFT JOIN mention m
+                      ON m.indicator_id = t.id
+                     AND m.is_victim_pii = false
+                     AND m.mention_role <> 'victim'
+                    GROUP BY t.id
+                )
+                UPDATE indicator i
+                SET complaint_count = GREATEST(counts.cnt, 1),
+                    registry_status = CASE
+                        WHEN i.is_whitelisted THEN 'whitelisted_benign'
+                        WHEN i.registry_status = 'new' AND counts.cnt > 1
+                            THEN 'previously_reported'
+                        ELSE i.registry_status
+                    END
+                FROM counts
+                WHERE i.id = counts.id
+                """
+            ),
+            {"touched_ids": touched_iids},
+        )
+
+    # Persist victim (encrypted), platform_reference, and unattributed narrative mentions
+    if review_mention_rows:
+        await session.execute(
+            text(
+                """
+                INSERT INTO mention (
+                    id, complaint_id, indicator_id, mention_role,
+                    is_victim_pii, encrypted_value, context_snippet
+                )
+                SELECT
+                    u.id, u.cid, NULL, u.role, u.is_vic,
+                    CASE
+                        WHEN u.pii_plain IS NOT NULL
+                        THEN pgp_sym_encrypt(
+                            u.pii_plain, :pii_key, 'cipher-algo=aes256, s2k-mode=1'
+                        )
+                        ELSE NULL
+                    END,
+                    u.snip
+                FROM unnest(
+                    CAST(:ids AS uuid[]),
+                    CAST(:cids AS uuid[]),
+                    CAST(:roles AS text[]),
+                    CAST(:is_vics AS bool[]),
+                    CAST(:pii_plains AS text[]),
+                    CAST(:snips AS text[])
+                ) AS u(id, cid, role, is_vic, pii_plain, snip)
+                """
+            ),
+            {
+                "pii_key": pii_key,
+                "ids": [r["id"] for r in review_mention_rows],
+                "cids": [r["complaint_id"] for r in review_mention_rows],
+                "roles": [r["mention_role"] for r in review_mention_rows],
+                "is_vics": [r["is_victim_pii"] for r in review_mention_rows],
+                "pii_plains": [r["pii_plain"] for r in review_mention_rows],
+                "snips": [r["context_snippet"] for r in review_mention_rows],
             },
         )
 

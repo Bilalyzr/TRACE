@@ -21,6 +21,10 @@ from trace_api.services import (
     scan_watchlist_against_registry,
     seed_registry_from_bytes,
 )
+from trace_api.services.registry_service import (
+    get_scoped_complaint_counts,
+    indicator_scope_clause,
+)
 from trace_domain import UserPrincipal
 from trace_extract import LookalikeEngine, inspect_homoglyphs
 
@@ -60,8 +64,9 @@ async def list_indicators(
 ) -> list[dict[str, object]]:
     """List indicators filtered and sorted for the Review Queue (HV-5)."""
     stmt = select(Indicator)
-    if not (user.unit == "hq" and user.district == "statewide"):
-        stmt = stmt.where(Indicator.unit == user.unit, Indicator.district == user.district)
+    is_hq = user.unit == "hq" and user.district == "statewide"
+    if not is_hq:
+        stmt = stmt.where(indicator_scope_clause(user.unit, user.district))
     if indicator_type:
         stmt = stmt.where(Indicator.indicator_type == indicator_type)
     if registry_status:
@@ -86,6 +91,12 @@ async def list_indicators(
         return []
 
     ind_ids = [r.id for r in inds]
+    scoped_counts: dict[UUID, int] = {}
+    total_counts: dict[UUID, int] = {}
+    if not is_hq:
+        scoped_counts, total_counts = await get_scoped_complaint_counts(
+            session, indicator_ids=ind_ids, unit=user.unit, district=user.district
+        )
     ass_rows = (
         (
             await session.execute(
@@ -125,6 +136,19 @@ async def list_indicators(
         if verification_status and vstatus.lower() != verification_status.lower():
             continue
 
+        effective_count = r.complaint_count
+        shared_across_districts = False
+        if not is_hq:
+            sc_cnt = scoped_counts.get(r.id, 0)
+            tot_cnt = total_counts.get(r.id, 0)
+            if tot_cnt > 0:
+                effective_count = sc_cnt
+                shared_across_districts = tot_cnt > sc_cnt
+            elif r.unit == user.unit and r.district == user.district:
+                effective_count = r.complaint_count
+            else:
+                effective_count = 0
+
         items.append(
             {
                 "id": str(r.id),
@@ -132,7 +156,8 @@ async def list_indicators(
                 "canonical_value": r.canonical_value,
                 "registry_status": r.registry_status,
                 "is_whitelisted": r.is_whitelisted,
-                "complaint_count": r.complaint_count,
+                "complaint_count": effective_count,
+                "shared_across_districts": shared_across_districts,
                 "admiralty_grade": r.admiralty_grade,
                 "cluster_id": str(r.cluster_id) if r.cluster_id else None,
                 "unit": r.unit,

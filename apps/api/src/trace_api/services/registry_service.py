@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from trace_worker_core.cli import parse_legacy_seed_rows
 
 from trace_api.audit import AuditService
-from trace_api.db.models import Alert, Indicator, WhitelistEntry
+from trace_api.db.models import Alert, Complaint, Indicator, Mention, WhitelistEntry
 from trace_api.services.ingest_service import (
     _load_effective_whitelist,
     _load_static_whitelist,
@@ -192,6 +192,122 @@ async def mutate_whitelist(
     return entry
 
 
+def indicator_scope_clause(unit: str, district: str) -> Any:
+    """Allow access to indicators owned by scope OR linked via in-scope non-victim mention."""
+    linked_in_scope = (
+        select(Mention.id)
+        .join(Complaint, Complaint.id == Mention.complaint_id)
+        .where(
+            Mention.indicator_id == Indicator.id,
+            Mention.is_victim_pii.is_(False),
+            Mention.mention_role != "victim",
+            Complaint.unit == unit,
+            Complaint.district == district,
+        )
+        .exists()
+    )
+    return or_((Indicator.unit == unit) & (Indicator.district == district), linked_in_scope)
+
+
+async def indicator_has_in_scope_complaint(
+    session: AsyncSession, *, indicator_id: UUID, unit: str, district: str
+) -> bool:
+    """Return True if indicator links to a non-victim complaint within caller's ABAC scope."""
+    found = (
+        await session.execute(
+            select(Mention.id)
+            .join(Complaint, Complaint.id == Mention.complaint_id)
+            .where(
+                Mention.indicator_id == indicator_id,
+                Mention.is_victim_pii.is_(False),
+                Mention.mention_role != "victim",
+                Complaint.unit == unit,
+                Complaint.district == district,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return found is not None
+
+
+async def get_scoped_complaint_counts(
+    session: AsyncSession,
+    *,
+    indicator_ids: list[UUID],
+    unit: str,
+    district: str,
+) -> tuple[dict[UUID, int], dict[UUID, int]]:
+    """Return (scoped_distinct_counts, total_distinct_counts) without leaking foreign IDs."""
+    if not indicator_ids:
+        return {}, {}
+    total_rows = (
+        await session.execute(
+            select(Mention.indicator_id, func.count(func.distinct(Mention.complaint_id)))
+            .where(
+                Mention.indicator_id.in_(indicator_ids),
+                Mention.is_victim_pii.is_(False),
+                Mention.mention_role != "victim",
+            )
+            .group_by(Mention.indicator_id)
+        )
+    ).all()
+    scoped_rows = (
+        await session.execute(
+            select(Mention.indicator_id, func.count(func.distinct(Mention.complaint_id)))
+            .join(Complaint, Complaint.id == Mention.complaint_id)
+            .where(
+                Mention.indicator_id.in_(indicator_ids),
+                Mention.is_victim_pii.is_(False),
+                Mention.mention_role != "victim",
+                Complaint.unit == unit,
+                Complaint.district == district,
+            )
+            .group_by(Mention.indicator_id)
+        )
+    ).all()
+    totals = {UUID(str(iid)): int(cnt) for iid, cnt in total_rows if iid is not None}
+    scoped = {UUID(str(iid)): int(cnt) for iid, cnt in scoped_rows if iid is not None}
+    return scoped, totals
+
+
+async def reconcile_indicator_complaint_counts(
+    session: AsyncSession, indicator_ids: list[UUID]
+) -> None:
+    """Recompute complaint_count from DISTINCT non-victim complaint links (GR-01)."""
+    unique_ids = list({UUID(str(i)) for i in indicator_ids})
+    if not unique_ids:
+        return
+    await session.execute(
+        text(
+            """
+            WITH touched AS (
+                SELECT unnest(CAST(:touched_ids AS uuid[])) AS id
+            ),
+            counts AS (
+                SELECT t.id, COUNT(DISTINCT m.complaint_id)::int4 AS cnt
+                FROM touched t
+                LEFT JOIN mention m
+                  ON m.indicator_id = t.id
+                 AND m.is_victim_pii = false
+                 AND m.mention_role <> 'victim'
+                GROUP BY t.id
+            )
+            UPDATE indicator i
+            SET complaint_count = counts.cnt,
+                registry_status = CASE
+                    WHEN i.is_whitelisted THEN 'whitelisted_benign'
+                    WHEN i.registry_status = 'new' AND counts.cnt > 1
+                        THEN 'previously_reported'
+                    ELSE i.registry_status
+                END
+            FROM counts
+            WHERE i.id = counts.id
+            """
+        ),
+        {"touched_ids": unique_ids},
+    )
+
+
 async def find_pg_trgm_lookalikes(
     session: AsyncSession,
     *,
@@ -209,7 +325,11 @@ async def find_pg_trgm_lookalikes(
             "similarity(canonical_value, :dom) AS sim "
             "FROM indicator "
             "WHERE indicator_type = 'domain' "
-            "AND (:is_global OR (unit = :unit AND district = :district)) "
+            "AND (:is_global OR (unit = :unit AND district = :district) OR EXISTS ("
+            "  SELECT 1 FROM mention m JOIN complaint c ON c.id = m.complaint_id "
+            "  WHERE m.indicator_id = indicator.id AND m.is_victim_pii = false "
+            "  AND m.mention_role <> 'victim' AND c.unit = :unit AND c.district = :district"
+            ")) "
             "AND canonical_value % :dom "
             "AND similarity(canonical_value, :dom) >= :min_sim "
             "ORDER BY sim DESC LIMIT :lim"

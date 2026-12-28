@@ -43,7 +43,7 @@ async def upload_ingest_batch(
             detail="OPA policy denied batch ingestion",
         )
 
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(MAX_INGEST_BYTES + 1)
     if len(raw_bytes) > MAX_INGEST_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,

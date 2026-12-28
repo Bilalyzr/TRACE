@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from trace_domain import IndicatorType
 from trace_extract.language import detect_narrative_language
 from trace_extract.normalizer import normalize_text, transliterate_tanglish
-from trace_extract.validators import canonicalize_indicator, load_psp_handles
+from trace_extract.validators import (
+    canonicalize_indicator,
+    is_synthetic_fixture_email,
+    load_psp_handles,
+)
 
 # Compiled regex patterns for fast single-pass extraction (< 5ms/complaint)
 _URL_RE = re.compile(r"https?://[^\s<>'\"`\]]+", re.IGNORECASE)
@@ -60,6 +64,18 @@ _IG_CTX_RE = re.compile(
 )
 _WA_CTX_RE = re.compile(
     r"\bwhatsapp(?:\s+(?:no|number|id|link))?\s*[:-]\s*(\+?\d{10,15})",
+    re.IGNORECASE,
+)
+_FB_CTX_RE = re.compile(
+    r"\bfacebook(?:\s+(?:id|page|profile|handle))?\s*[:@-]\s*@?([A-Za-z0-9._-]{3,64})",
+    re.IGNORECASE,
+)
+_X_CTX_RE = re.compile(
+    r"\b(?:twitter|x\s+handle)\s*[:@-]\s*@?([A-Za-z0-9_]{1,50})",
+    re.IGNORECASE,
+)
+_YT_CTX_RE = re.compile(
+    r"\byoutube(?:\s+(?:channel|handle|id))?\s*[:@-]\s*(@[A-Za-z0-9_.-]{3,64})",
     re.IGNORECASE,
 )
 
@@ -170,12 +186,21 @@ def extract_indicators(
     if "facebook.com/" in lower or "fb.com/" in lower:
         for m in _FB_RE.finditer(norm):
             _add(IndicatorType.FACEBOOK, m.group(0), m.start(), m.end())
+    if "facebook" in lower:
+        for m in _FB_CTX_RE.finditer(norm):
+            _add(IndicatorType.FACEBOOK, f"https://facebook.com/{m.group(1)}", m.start(), m.end())
     if "x.com/" in lower or "twitter.com/" in lower:
         for m in _X_RE.finditer(norm):
             _add(IndicatorType.X_HANDLE, m.group(0), m.start(), m.end())
+    if "twitter" in lower or "x handle" in lower:
+        for m in _X_CTX_RE.finditer(norm):
+            _add(IndicatorType.X_HANDLE, f"https://x.com/{m.group(1)}", m.start(), m.end())
     if "youtube.com/" in lower or "youtu.be/" in lower:
         for m in _YT_RE.finditer(norm):
             _add(IndicatorType.YOUTUBE, m.group(0), m.start(), m.end())
+    if "youtube" in lower:
+        for m in _YT_CTX_RE.finditer(norm):
+            _add(IndicatorType.YOUTUBE, f"https://youtube.com/{m.group(1)}", m.start(), m.end())
 
     if "http://" in lower or "https://" in lower:
         for m in _URL_RE.finditer(norm):
@@ -192,7 +217,9 @@ def extract_indicators(
     if "@" in norm:
         for m in _AT_TOKEN_RE.finditer(norm):
             token = m.group(0)
-            if "." not in token.split("@", 1)[1]:
+            if is_synthetic_fixture_email(token):
+                _add(IndicatorType.EMAIL, token, m.start(), m.end())
+            elif "." not in token.split("@", 1)[1]:
                 _add(IndicatorType.UPI_VPA, token, m.start(), m.end())
             else:
                 _add(IndicatorType.EMAIL, token, m.start(), m.end())

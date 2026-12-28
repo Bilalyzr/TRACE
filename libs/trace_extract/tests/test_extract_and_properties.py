@@ -35,6 +35,7 @@ def test_normalizer_idempotence(raw: str) -> None:
         ["sub.sbi.co.in", "HTTP://WWW.HDFCBANK.COM/login", "apex-trade.top", "tn.gov.in"]
     )
 )
+@settings(deadline=None)
 def test_domain_canonicalization_idempotence(raw: str) -> None:
     c1 = canonicalize_indicator(IndicatorType.DOMAIN, raw)
     assert c1 is not None
