@@ -63,6 +63,8 @@
     "inspect": "ஆய்வு",
     "colCategory": "வகை",
     "verificationProgress": "வழக்கு உறுதி & அறிவிப்புகள்",
+    "pendingCount": "சரிபார்ப்பு நிலுவையில்",
+    "confirmedCount": "உறுதிசெய்யப்பட்ட மதிப்பீடுகள்",
     "noticesIssued": "வழங்கப்பட்ட அறிவிப்புகள்",
     "clusterBreakdown": "குழு இணைப்புகள்",
     "activeClusters": "செயல்பாட்டு குழுக்கள்",

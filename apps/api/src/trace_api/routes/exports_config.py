@@ -647,6 +647,9 @@ async def get_unit_kpis(
         if clusters
         else None,
         "total_indicators": total_inds,
+        "pending_assessments": sum(
+            a.verification_status == VerificationStatus.PENDING.value for a in ass_rows
+        ),
         "confirmed_assessments": sum(
             a.verification_status == VerificationStatus.CONFIRMED.value for a in ass_rows
         ),
@@ -753,6 +756,19 @@ async def update_config_kind(
     if not await opa.check_allow(action=required_action, user=user, resource={}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
+    if kind == "categories":
+        cats = body.payload.get("categories")
+        if not isinstance(cats, list) or not cats:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="categories config requires a non-empty 'categories' list",
+            )
+        for item in cats:
+            if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Each category entry must be an object with non-empty 'id'",
+                )
     if kind == "rulesets":
         raise HTTPException(409, "Use the dedicated ruleset publish endpoint")
     if kind == "notice_templates":
@@ -856,6 +872,19 @@ async def dry_run_config_kind(
             "downgraded_count": summary.downgraded_count,
         }
 
+    if kind == "categories":
+        cats = body.payload.get("categories")
+        if not isinstance(cats, list) or not cats:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="categories config requires a non-empty 'categories' list",
+            )
+        for item in cats:
+            if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Each category entry must be an object with non-empty 'id'",
+                )
     if kind == "notice_templates":
         _validate_notice_template_payload(body.payload)
     return {"kind": kind, "valid": True, "preview": "validated_no_regression"}

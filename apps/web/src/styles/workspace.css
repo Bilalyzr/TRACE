@@ -446,17 +446,17 @@ main {
   box-shadow: var(--shadow-raised);
 }
 
-/* Electric-cyan accent CTA (hero / login / primary conversions) */
+/* Institutional navy primary action CTA */
 .btn.cyan {
-  background: linear-gradient(135deg, var(--accent) 0%, #0ea5e9 100%);
-  border-color: transparent;
-  color: #04121f;
-  box-shadow: var(--shadow-glow);
+  background: var(--brand-primary);
+  border-color: var(--brand-primary);
+  color: #ffffff;
+  box-shadow: var(--shadow-card);
 }
 
 .btn.cyan:hover:not(:disabled) {
-  background: linear-gradient(135deg, #5accfa 0%, #38bdf8 100%);
-  border-color: transparent;
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
 }
 
 .btn.outline {
@@ -1148,9 +1148,9 @@ kbd {
   display: grid;
   grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
   background: var(--bg-surface);
-  border: 1px solid var(--nav-border-lit);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
-  box-shadow: 0 40px 100px -30px rgba(2, 6, 18, 0.8), var(--shadow-glow);
+  box-shadow: var(--shadow-popover);
   overflow: hidden;
   align-items: stretch;
 }
@@ -1170,9 +1170,7 @@ kbd {
   inset: 0;
   pointer-events: none;
   background-image:
-    radial-gradient(420px 320px at 18% 8%, rgba(56, 189, 248, 0.2), transparent 64%),
-    radial-gradient(360px 300px at 100% 100%, rgba(124, 58, 237, 0.16), transparent 66%),
-    linear-gradient(rgba(142, 162, 192, 0.06) 1px, transparent 1px),
+    linear-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px),
     linear-gradient(90deg, rgba(142, 162, 192, 0.06) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px;
   mask-image: radial-gradient(120% 110% at 20% 20%, #000 55%, transparent 100%);

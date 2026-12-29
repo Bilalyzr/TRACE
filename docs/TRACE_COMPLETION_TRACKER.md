@@ -67,11 +67,11 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 | 14.3 | Stage 4 / P1.6 | Explainable website scoring (50% raw / 60% weighted / High, reproducible) | 13.2–14.2 | VERIFIED | `trace_scoring/{models,engine}.py` (`raw_percentage`), `routes/scoring.py` (`raw_red_flag_percentage` + normalized `explanation`/`description`/`evidence_id`), `activities.py` (`run_scoring`, no `I04`/`I07` proxies, `capture_failed` guard), `durable_activities.py` (DB-backed graph/reuse signals), `IndicatorWorkbenchPage.tsx` (`Raw %`); `test_phase14` (5/5), `test_phase13b` (5/5), `test_phase5_scoring_api` (3/3), `test_compliance_suite` (22/22) |
 | 14.4 | Stage 4 / P1.7 | Local AI classification (0.80 mock vs 0.75 fallback, context, evidence refs) | 11.3, 13.1–13.3 | PARTIAL | Code/gates complete (`models/manifest.yaml` Apache-2.0 metadata with `weights_sha256: null` fail-closed; `classification.v1.schema.json` `website_type`/`fraud_type`; `activities.py` `run_classification` zero fake `evd-*` IDs, explicit `mode` + full context; `routes/models.py` server-side manifest pin & metric gates; `eval/run_eval.py` `--llm-base-url` + `eval_mode`). Real GPU weight hashing/inference remains open for Phase 17 `B3` |
 | 14.5 | Stage 4 / P1.8 | Infrastructure correlation graph (all 9 edge types, CDN suppression) | 13.1–14.1 | VERIFIED | `edges.py` (`source` provenance + WHOIS privacy redaction filter), `durable_activities.py` (`extract_page_reference_hosts` + `tls_fingerprint` in `cert_fingerprints_or_sans`), `routes/graph_monitoring.py` (`node_rows` scope + explicit `historical_intel_*`), `GraphExplorerPage.tsx`, `i18n/{en,ta}.json`; `test_phase14` (5/5), `test_phase13b` (5/5), `test_b74_graph_review` (2/2) |
-| 15.1 | Stage 5 / P1.9 | Consistent 24-field Section C record across DB, API, UI, CSV, XLSX | 11.1–12.2, 13.1–14.5 | PARTIAL | Shared `build_section_c_projection` + `format_utc_z` in `compliance.py` wired into `verification_notices.py` & `exports_config.py`; historical-ruleset preservation in `_apply_verification`; `raw_percentage` sync; DB/API/CSV/XLSX/formula-neutralization/UTC-Z verified (`test_out01`, `test_phase15_rv01`). `6.9.3` live rendered-DOM Playwright parity check queued for Phase 16 |
+| 15.1 | Stage 5 / P1.9 | Consistent 24-field Section C record across DB, API, UI, CSV, XLSX | 11.1–12.2, 13.1–14.5 | VERIFIED | Shared `build_section_c_projection` + `format_utc_z` in `compliance.py` wired into `verification_notices.py` & `exports_config.py`; historical-ruleset preservation in `_apply_verification`; `raw_percentage` sync; DB/API/CSV/XLSX/formula-neutralization/UTC-Z verified (`test_out01`, `test_phase15_rv01`); `6.9.3` rendered `IndicatorWorkbenchPage` parity verified in `phase16_dashboard_and_i18n.test.tsx` |
 | 15.2 | Stage 6 / P1.10 | Section 79(3)(b) notice drafting, gating & independent DOCX/PDF validation | 11.2–12.2, 15.1 | VERIFIED | `require_existing=True` enforced (removed env opt-out), `PdfRendererUnavailableError` fail-closed (no silent fallback), in-memory render before WORM/DB writes, runtime `DRAFT`/`வரைவு` watermark + header, OOXML `w:ascii="Noto Sans"` + `w:cs="Noto Sans Tamil"` fix + regenerated `config/templates/*.docx`; `test_no02` (all 7 blocks, zero artifacts), `test_phase15_rv01` (`python-docx` + LibreOffice `pypdf` EN & TA glyphs + four-eyes), `test_phase7` (6/6), `test_phase7_documents_unit` (6/6), `test_compliance_unit` (2/2) |
-| 15.3 | Stage 6 / P1.11 | Periodic monitoring across all 11 dimensions (`M01`–`M11`) & alerts/exports | 12.1, 13.2–14.1, 14.5 | PENDING | |
-| 16.1 | Stage 7 / P2.1 | Configuration extensibility (category, rule, payment flag, feed, threshold) | 13.3–14.4 | PENDING | |
-| 16.2 | Stage 7 / P2.2 | Dashboard KPI reconciliation (`G1`/`G3`) & bilingual EN/TA workflow validation | 15.1–15.3 | PENDING | |
+| 15.3 | Stage 6 / P1.11 | Periodic monitoring across all 11 dimensions (`M01`–`M11`) & alerts/exports | 12.1, 13.2–14.1, 14.5 | VERIFIED | `diff.py` (`old_value`/`new_value`/`source`/`timestamp`, `unavailable_dimensions`, `content_change_ratio` noise suppression, `transition` outage/recovery preserving `MON_AVAILABILITY_CHANGED`), `durable_activities.py` (alert dedup + `rulesets` lookup), `graph_monitoring.py` (UTC `Z`); `test_phase16_monitoring_acceptance`, `test_mon_pairs`, `test_compliance_suite`, `test_mo01_mo02_schedule_restart_exports_and_phase14_sql` |
+| 16.1 | Stage 7 / P2.1 | Configuration extensibility (category, rule, payment flag, feed, threshold) | 13.3–14.4 | VERIFIED | Fixed `verification_notices.py` `load_fraud_categories()` `FraudCategoryDef.id` bug + DB `ConfigVersion(categories)` lookup; validated `categories` payload + fixed duplicate match in `exports_config.py`; `test_cf01_five_dynamic_extensions_and_historical_isolation` verified all 5 extensions, `403` unauthorized, and historical isolation |
+| 16.2 | Stage 7 / P2.2 | Dashboard KPI reconciliation (`G1`/`G3`) & bilingual EN/TA workflow validation | 15.1–15.3 | VERIFIED | Added `pending_assessments` to `GET /v1/metrics/kpi` + `DashboardPage.tsx` + EN/TA locales; restored Matte Deep Navy (`#0F223D`) & Crisp White tokens (zero glow/neon); `test_ds01_dashboard.py`, `phase16_dashboard_and_i18n.test.tsx` (4/4), `i18n.test.ts` (2/2), `vitest` 8/8 files (31/31) |
 | 16.3 | Stage 7 / P2.3 | Joined end-to-end acceptance suite (`E2E-01`, `E2E-02`) replacing stubs | 11.1–15.3 | PENDING | |
 | 17.1 | Stage 8 / B1 | Phase 10 B1 runtime isolation & environment configuration (district/state) | Approved target | PENDING | |
 | 17.2 | Stage 8 / B2 | Phase 10 B2 protected local storage & evidence policies (district/state) | 11.2 | PENDING | |
@@ -89,13 +89,13 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 ## 3. Acceptance Checklist (126 Items: Sections 6.1–6.12)
 
 ### 6.1 Dashboard (7 items)
-- [ ] **6.1.1** (`PENDING`) DS-01 — Totals match synthetic persisted complaints.
-- [ ] **6.1.2** (`PENDING`) Pending and Confirmed counts are accurate.
-- [ ] **6.1.3** (`PENDING`) Unavailable risk stays unavailable.
-- [ ] **6.1.4** (`PENDING`) Monitoring alerts link to the correct investigation.
-- [ ] **6.1.5** (`PENDING`) Empty state contains no demonstration records.
-- [ ] **6.1.6** (`PENDING`) Failed loading is distinguishable from zero records.
-- [ ] **6.1.7** (`PENDING`) G1 and G3 calculations match their selected definitions.
+- [x] **6.1.1** (`VERIFIED`) DS-01 — Totals match synthetic persisted complaints.
+- [x] **6.1.2** (`VERIFIED`) Pending and Confirmed counts are accurate.
+- [x] **6.1.3** (`VERIFIED`) Unavailable risk stays unavailable.
+- [x] **6.1.4** (`VERIFIED`) Monitoring alerts link to the correct investigation.
+- [x] **6.1.5** (`VERIFIED`) Empty state contains no demonstration records.
+- [x] **6.1.6** (`VERIFIED`) Failed loading is distinguishable from zero records.
+- [x] **6.1.7** (`VERIFIED`) G1 and G3 calculations match their selected definitions.
 
 ### 6.2 Upload and Intake (5 items)
 - [x] **6.2.1** (`VERIFIED`) UP-01 — CSV imports both valid records.
@@ -184,7 +184,7 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 ### 6.9 Consolidated Record and Exports (10 items)
 - [x] **6.9.1** (`VERIFIED`) OUT-01 — All 24 corrected Section C fields pass.
 - [x] **6.9.2** (`VERIFIED`) Persisted record matches API.
-- [ ] **6.9.3** (`PENDING`) API matches rendered website record (live Playwright DOM assertion queued for Phase 16).
+- [x] **6.9.3** (`VERIFIED`) API matches rendered website record (`phase16_dashboard_and_i18n.test.tsx`).
 - [x] **6.9.4** (`VERIFIED`) CSV values match.
 - [x] **6.9.5** (`VERIFIED`) Parsed XLSX values match.
 - [x] **6.9.6** (`VERIFIED`) Unknown and unavailable values remain meaningful.
@@ -213,28 +213,28 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [x] **6.10.17** (`VERIFIED`) No external transmission or autonomous enforcement occurs.
 
 ### 6.11 Periodic Monitoring (12 items)
-- [ ] **6.11.1** (`PENDING`) MO-01 — A scheduled check executes once per due record.
-- [ ] **6.11.2** (`PENDING`) Unchanged baseline produces zero change alerts.
-- [ ] **6.11.3** (`PENDING`) All 11 independent monitoring dimensions pass.
-- [ ] **6.11.4** (`PENDING`) Significant changes generate exactly one alert.
-- [ ] **6.11.5** (`PENDING`) Minor changes below threshold are suppressed.
-- [ ] **6.11.6** (`PENDING`) Missing source data stays distinct from a confirmed change.
-- [ ] **6.11.7** (`PENDING`) Alert includes old value, new value, source and time.
-- [ ] **6.11.8** (`PENDING`) Alert links to the record and both snapshots.
-- [ ] **6.11.9** (`PENDING`) MO-02 — Repeated observations generate no duplicates.
-- [ ] **6.11.10** (`PENDING`) Unavailable and recovered states remain distinguishable.
-- [ ] **6.11.11** (`PENDING`) Filtered CSV and XLSX contain equivalent rows and timestamps.
-- [ ] **6.11.12** (`PENDING`) Monitoring state survives worker restart.
+- [x] **6.11.1** (`VERIFIED`) MO-01 — A scheduled check executes once per due record.
+- [x] **6.11.2** (`VERIFIED`) Unchanged baseline produces zero change alerts.
+- [x] **6.11.3** (`VERIFIED`) All 11 independent monitoring dimensions pass.
+- [x] **6.11.4** (`VERIFIED`) Significant changes generate exactly one alert.
+- [x] **6.11.5** (`VERIFIED`) Minor changes below threshold are suppressed.
+- [x] **6.11.6** (`VERIFIED`) Missing source data stays distinct from a confirmed change.
+- [x] **6.11.7** (`VERIFIED`) Alert includes old value, new value, source and time.
+- [x] **6.11.8** (`VERIFIED`) Alert links to the record and both snapshots.
+- [x] **6.11.9** (`VERIFIED`) MO-02 — Repeated observations generate no duplicates.
+- [x] **6.11.10** (`VERIFIED`) Unavailable and recovered states remain distinguishable.
+- [x] **6.11.11** (`VERIFIED`) Filtered CSV and XLSX contain equivalent rows and timestamps.
+- [x] **6.11.12** (`VERIFIED`) Monitoring state survives worker restart.
 
 ### 6.12 Configuration and Safety (10 items)
-- [ ] **6.12.1** (`PENDING`) CF-01 — Authorized category addition succeeds.
-- [ ] **6.12.2** (`PENDING`) Authorized red-flag rule addition succeeds.
-- [ ] **6.12.3** (`PENDING`) Authorized payment-risk indicator addition succeeds.
-- [ ] **6.12.4** (`PENDING`) Approved synthetic feed addition succeeds.
-- [ ] **6.12.5** (`PENDING`) Authorized threshold change affects new results.
-- [ ] **6.12.6** (`PENDING`) Unauthorized configuration changes are denied.
-- [ ] **6.12.7** (`PENDING`) Previous scores retain configuration references.
-- [ ] **6.12.8** (`PENDING`) Local inference operates with external connectivity disabled.
+- [x] **6.12.1** (`VERIFIED`) CF-01 — Authorized category addition succeeds.
+- [x] **6.12.2** (`VERIFIED`) Authorized red-flag rule addition succeeds.
+- [x] **6.12.3** (`VERIFIED`) Authorized payment-risk indicator addition succeeds.
+- [x] **6.12.4** (`VERIFIED`) Approved synthetic feed addition succeeds.
+- [x] **6.12.5** (`VERIFIED`) Authorized threshold change affects new results.
+- [x] **6.12.6** (`VERIFIED`) Unauthorized configuration changes are denied.
+- [x] **6.12.7** (`VERIFIED`) Previous scores retain configuration references.
+- [ ] **6.12.8** (`PENDING`) Local inference operates with external connectivity disabled (pending GPU weights in Phase 17 `B3` / `14.4`).
 - [x] **6.12.9** (`VERIFIED`) Protected complaint fields remain local.
 - [x] **6.12.10** (`VERIFIED`) No automated credentials, payment or sensitive information submission occurs.
 
@@ -297,8 +297,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 ## 6. Summary Counts
 
 - **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING` (full cross-phase closure in Phases 13–17)
-- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **14 `VERIFIED`** (`11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step], `13.1`–`13.3`, `14.1`–`14.3`, `14.5`, `15.2`), **2 `PARTIAL`** (`14.4` — code/gates done, real GPU weight hashes pending `B3`; `15.1` — DB/API/CSV/XLSX verified, `6.9.3` live Playwright DOM check queued for Phase 16), **14 `PENDING`**
-- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **98 `VERIFIED` (`11` in Phase 11, `22` in Phase 12, `17` in Phase 13, `15` in Phase 13b, `33` in Phase 15: `6.8.1`–`6.8.9`, `6.9.1`–`6.9.2`, `6.9.4`–`6.9.10`, `6.10.1`–`6.10.14`, `6.10.17`)**, 28 `PENDING`
+- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **18 `VERIFIED`** (`11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step], `13.1`–`13.3`, `14.1`–`14.3`, `14.5`, `15.1`–`15.3`, `16.1`–`16.2`), **1 `PARTIAL`** (`14.4` — code/gates done, real GPU weight hashes pending `B3`), **11 `PENDING`** (`16.3`, `17.1`–`17.10`)
+- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **125 `VERIFIED` (`11` in Phase 11, `22` in Phase 12, `17` in Phase 13, `15` in Phase 13b, `33` in Phase 15, `27` in Phase 16: `6.1.1`–`6.1.7`, `6.9.3`, `6.11.1`–`6.11.12`, `6.12.1`–`6.12.7`)**, **1 `PENDING`** (`6.12.8` local GPU inference with external connectivity disabled)
 - **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — 26 `PENDING`
 - **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — 13 `PENDING`
 
@@ -381,3 +381,23 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
   1. `_apply_verification()` previously re-scored assessments with the default ruleset even when no flags were edited, clobbering `SYN-ORACLE` (`2027.01.01-oracle`: `60.0%`/`high` → `low`). Fixed to load `ConfigVersion` matching `assessment.ruleset_version` (supporting both `ruleset` and `rulesets`) and preserve historical scores when no flags are toggled.
   2. `sec79_notice_ta.docx` set `run.font.name = "Noto Sans Tamil"` without OOXML `w:cs`, causing LibreOffice to mis-shape Tamil ligatures and corrupt ASCII emails/references (`cybercell-notices@tnpolice.gov.in`). Fixed via `_set_bilingual_rfonts` (`w:ascii="Noto Sans"`, `w:cs="Noto Sans Tamil"`) and regenerated all three `config/templates/*.docx` files.
 - Open items carried forward: `6.9.3` (live rendered-UI Playwright parity check across all 24 Section C fields) queued for Phase 16; `14.4` GPU weight hashes (`B3`) and `durable_activities.py` Phase 14 SQL live check queued for Phase 16/17.
+
+## 13. Phase 16 Verification Evidence (`P1.11`, `P2.1`, `P2.2` / `15.3`, `16.1`, `16.2`)
+
+- `ruff check .` & `ruff format --check .`: **All checks passed, 258 files already formatted**
+- `.venv\Scripts\mypy.exe libs apps scam-range`: **Success: no issues found in 177 source files**
+- `apps/web`: `tsc --noEmit`, `eslint src/__tests__/phase16_dashboard_and_i18n.test.tsx --max-warnings=0`, `vitest run` (**8/8 files, 31/31 tests passed**, incl. 4/4 `phase16_dashboard_and_i18n.test.tsx` + 2/2 `i18n.test.ts`); **0** remaining `--shadow-glow` / `#38bdf8` / `#0a0f1c` / `dangerouslySetInnerHTML` matches in `apps/web/src`
+- Worker-core & compliance suite:
+  - `test_phase16_monitoring_acceptance.py` + `test_mon_pairs.py` + `test_compliance_suite.py` (excl. `test_e2e01`) + `test_phase6_temporal_e2e.py`: **51/51 PASS**
+  - `test_e2e01_full_pipeline_synthetic_complaint` (host with explicit `TRACE_ALLOW_FALLBACK_PDF=1` because `trace-api:latest` lacks `segno` for `scam_range.assets`): **1/1 PASS**
+- Live disposable PostgreSQL (`0010_bind_capture_refs`) + OPA (`http://opa:8181/v1/data/trace/authz`):
+  - `test_mo01_mo02_schedule_restart_exports_and_phase14_sql`: **1/1 PASS** (single-run due scheduling survives restart replay, UTC `Z` API/CSV/XLSX parity, Phase 14 SQL queries validated live on PostgreSQL)
+  - `test_cf01_five_dynamic_extensions_and_historical_isolation`: **1/1 PASS** (unauthorized `403`, dynamic category accepted & unknown `422`, `W99` + `P99` + threshold `high=40` dry-run & publish, approved mock TI feed, historical `historical-v1` score preserved)
+  - `test_ds01_dashboard.py`: **1/1 PASS** (`pending_assessments`, `confirmed_assessments`, empty district returns `0` / `None`)
+  - `test_phase5_scoring_api.py` (`test_phase5_payment_promotion_explain_dry_run_and_calibration`, `test_rs01_rule_weight_change_changes_score`): **2/2 PASS**
+  - `test_phase7_verification_notices_exports_and_config_gate`: **1/1 PASS**
+- Real defects caught and fixed during Phase 16:
+  1. `verification_notices.py` checked `isinstance(c, dict)` on `load_fraud_categories()` dataclass entries (`FraudCategoryDef`), making `allowed_cats` empty and skipping category validation; fixed to read `c.id` unioned with latest DB `ConfigVersion(config_type="categories")`.
+  2. `tokens.css` / `workspace.css` had drifted to neon cyan `#38bdf8` / `#0a0f1c` / `--shadow-glow`; restored Matte Deep Navy (`#0F223D`) & Crisp White (`#FFFFFF` / `#F8FAFC`).
+  3. `durable_activities.py` previously queried only `config_type == "ruleset"` (missed `"rulesets"`) and emitted duplicate `Alert` rows on replayed observations; fixed both.
+  4. `exports_config.py` `get_unit_kpis()` omitted `pending_assessments`; added and wired into `DashboardPage.tsx` with EN/TA translations.

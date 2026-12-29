@@ -233,6 +233,9 @@ export function DashboardPage() {
     .slice(0, 5);
   const catMax = Math.max(1, ...topCategories.map(([, c]) => c));
 
+  const pendingTotal =
+    k?.pending_assessments ??
+    allIndicators.filter((i) => i.verification_status === 'pending').length;
   const verifiedTotal =
     k?.confirmed_assessments ??
     allIndicators.filter((i) => i.verification_status === 'confirmed').length;
@@ -511,6 +514,30 @@ export function DashboardPage() {
                         background: 'var(--status-verified-ink)',
                       }}
                     />
+                  </div>
+                  <div className="flex items-center justify-between border-t border-[var(--line)] pt-2 text-xs text-[var(--slate)]">
+                    <span className="flex items-center gap-1.5">
+                      <ClipboardList size={13} className="text-[var(--high)]" />
+                      {t('dashboard.pendingCount')}
+                    </span>
+                    <span
+                      data-testid="dashboard-pending-count"
+                      className="font-forensic font-semibold text-[var(--ink)]"
+                    >
+                      {pendingTotal}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between border-t border-[var(--line)] pt-2 text-xs text-[var(--slate)]">
+                    <span className="flex items-center gap-1.5">
+                      <CheckCircle2 size={13} className="text-[var(--low)]" />
+                      {t('dashboard.confirmedCount')}
+                    </span>
+                    <span
+                      data-testid="dashboard-confirmed-count"
+                      className="font-forensic font-semibold text-[var(--ink)]"
+                    >
+                      {verifiedTotal}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between border-t border-[var(--line)] pt-2 text-xs text-[var(--slate)]">
                     <span className="flex items-center gap-1.5">

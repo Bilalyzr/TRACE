@@ -59,6 +59,9 @@ class MonitorSnapshot(BaseModel):
     available: bool = True
     favicon_mmh3: int | None = None
     dom_simhash: str | None = None
+    unavailable_dimensions: list[str] = Field(default_factory=list)
+    content_change_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    source_map: dict[str, str] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -75,10 +78,32 @@ class MonitorDiffOutcome:
     diff: dict[str, Any]
     mandated_alerts: tuple[MandatedAlert, ...]
     time_to_takedown_hours: float | None = None
+    unavailable_dimensions: tuple[str, ...] = ()
+    suppressed_dimensions: tuple[str, ...] = ()
 
 
 def _sorted_set(vals: list[str]) -> list[str]:
     return sorted({v.strip().lower() for v in vals if v.strip()})
+
+
+def _utc_z(dt: datetime) -> str:
+    utc_dt = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_DEFAULT_DIM_SOURCES: dict[str, str] = {
+    "ip": "domain_intel",
+    "dns": "domain_intel",
+    "hosting": "domain_intel",
+    "registrar": "domain_intel",
+    "certificate": "domain_intel",
+    "content": "enclave_capture",
+    "payment_gateway": "payment_intel",
+    "payment_identifiers": "payment_intel",
+    "new_related_domains": "graph_correlation",
+    "blacklist_status": "threat_intel",
+    "availability": "enclave_capture",
+}
 
 
 def compute_monitor_diff(
@@ -88,47 +113,120 @@ def compute_monitor_diff(
     actioned: bool = False,
     notice_issued_at: datetime | None = None,
     known_actioned_fingerprints: list[dict[str, Any]] | None = None,
+    content_change_threshold: float = 0.15,
 ) -> MonitorDiffOutcome:
     """Compare two MonitorSnapshots across all 11 dimensions and generate deterministic alerts."""
     diff: dict[str, Any] = {}
     changed: list[str] = []
+    unavailable: list[str] = []
+    suppressed: list[str] = []
     alerts: list[MandatedAlert] = []
+    unavail_set = {d.strip().lower() for d in curr.unavailable_dimensions if d.strip()}
+    ts_z = _utc_z(curr.captured_at)
+
+    def _source(dim: str) -> str:
+        return curr.source_map.get(dim) or _DEFAULT_DIM_SOURCES.get(dim, "monitoring")
 
     def _diff_list(dim: str, a: list[str], b: list[str]) -> None:
+        if dim in unavail_set:
+            unavailable.append(dim)
+            return
         sa, sb = _sorted_set(a), _sorted_set(b)
         if sa != sb:
             changed.append(dim)
             diff[dim] = {
                 "before": sa,
                 "after": sb,
+                "old_value": sa,
+                "new_value": sb,
+                "source": _source(dim),
+                "timestamp": ts_z,
                 "added": sorted(set(sb) - set(sa)),
                 "removed": sorted(set(sa) - set(sb)),
             }
 
     def _diff_scalar(dim: str, a: Any, b: Any) -> None:
+        if dim in unavail_set:
+            unavailable.append(dim)
+            return
         if a != b:
             changed.append(dim)
-            diff[dim] = {"before": a, "after": b}
+            diff[dim] = {
+                "before": a,
+                "after": b,
+                "old_value": a,
+                "new_value": b,
+                "source": _source(dim),
+                "timestamp": ts_z,
+            }
 
     _diff_list("ip", prev.ips, curr.ips)
-    if prev.dns_records != curr.dns_records:
+    if "dns" in unavail_set:
+        unavailable.append("dns")
+    elif prev.dns_records != curr.dns_records:
         changed.append("dns")
-        diff["dns"] = {"before": prev.dns_records, "after": curr.dns_records}
+        diff["dns"] = {
+            "before": prev.dns_records,
+            "after": curr.dns_records,
+            "old_value": prev.dns_records,
+            "new_value": curr.dns_records,
+            "source": _source("dns"),
+            "timestamp": ts_z,
+        }
     _diff_scalar("hosting", prev.hosting_provider, curr.hosting_provider)
     _diff_scalar("registrar", prev.registrar, curr.registrar)
     _diff_scalar("certificate", prev.tls_fingerprint, curr.tls_fingerprint)
-    _diff_scalar("content", prev.content_sha256, curr.content_sha256)
+    if "content" in unavail_set:
+        unavailable.append("content")
+    elif prev.content_sha256 != curr.content_sha256:
+        if (
+            curr.content_change_ratio is not None
+            and curr.content_change_ratio < content_change_threshold
+        ):
+            suppressed.append("content")
+        else:
+            changed.append("content")
+            diff["content"] = {
+                "before": prev.content_sha256,
+                "after": curr.content_sha256,
+                "old_value": prev.content_sha256,
+                "new_value": curr.content_sha256,
+                "source": _source("content"),
+                "timestamp": ts_z,
+            }
     _diff_list("payment_gateway", prev.payment_gateways, curr.payment_gateways)
     _diff_list("payment_identifiers", prev.payment_ids, curr.payment_ids)
     _diff_list("new_related_domains", prev.related_domains, curr.related_domains)
-    _diff_scalar("blacklist_status", prev.blacklist_status, curr.blacklist_status)
-    if prev.available != curr.available or prev.http_status != curr.http_status:
+    if "blacklist_status" in unavail_set or (
+        curr.blacklist_status.strip().lower() == "unknown"
+        and prev.blacklist_status.strip().lower() != "unknown"
+    ):
+        unavailable.append("blacklist_status")
+    else:
+        _diff_scalar("blacklist_status", prev.blacklist_status, curr.blacklist_status)
+    if "availability" in unavail_set:
+        unavailable.append("availability")
+    elif prev.available != curr.available or prev.http_status != curr.http_status:
+        old_avail = {"available": prev.available, "http_status": prev.http_status}
+        new_avail = {"available": curr.available, "http_status": curr.http_status}
+        transition = (
+            "outage"
+            if (prev.available and not curr.available)
+            else "recovery"
+            if (not prev.available and curr.available)
+            else "status_change"
+        )
         changed.append("availability")
         diff["availability"] = {
             "before_available": prev.available,
             "after_available": curr.available,
             "before_status": prev.http_status,
             "after_status": curr.http_status,
+            "transition": transition,
+            "old_value": old_avail,
+            "new_value": new_avail,
+            "source": _source("availability"),
+            "timestamp": ts_z,
         }
 
     # Deterministic rule-mandated alerts (PRD Sec 5: NEVER suppressed by LLM triage)
@@ -246,11 +344,18 @@ def compute_monitor_diff(
             )
         )
     elif not actioned and "availability" in diff:
+        transition = diff["availability"].get("transition")
+        if transition == "outage":
+            avail_title = f"Website became unavailable on {curr.domain}"
+        elif transition == "recovery":
+            avail_title = f"Website recovered online on {curr.domain}"
+        else:
+            avail_title = f"Availability changed on {curr.domain}"
         alerts.append(
             MandatedAlert(
                 severity="medium",
                 rule_code="MON_AVAILABILITY_CHANGED",
-                title=f"Availability changed on {curr.domain}",
+                title=avail_title,
                 details=diff["availability"],
             )
         )
@@ -293,6 +398,8 @@ def compute_monitor_diff(
         diff=diff,
         mandated_alerts=tuple(alerts),
         time_to_takedown_hours=takedown_hours,
+        unavailable_dimensions=tuple(unavailable),
+        suppressed_dimensions=tuple(suppressed),
     )
 
 

@@ -468,7 +468,7 @@ class DurableActivities:
             cfg_row = (
                 await session.execute(
                     select(ConfigVersion)
-                    .where(ConfigVersion.config_type == "ruleset")
+                    .where(ConfigVersion.config_type.in_(("ruleset", "rulesets")))
                     .order_by(ConfigVersion.published_at.desc())
                     .limit(1)
                 )
@@ -858,27 +858,65 @@ class DurableActivities:
                             or "payment_identifiers" in diff_outcome.changed_dimensions
                         ):
                             top_sev = "high"
-                        session.add(
-                            Alert(
-                                id=oid,
-                                monitor_job_id=monitor.id,
-                                indicator_id=ind.id,
-                                title=(
-                                    diff_outcome.mandated_alerts[0].title
-                                    if diff_outcome.mandated_alerts
-                                    else "Monitored evidence changed"
-                                ),
-                                severity=top_sev,
-                                details=dict(
-                                    changed_dimensions=list(diff_outcome.changed_dimensions),
-                                    diff=diff_outcome.diff,
-                                    previous_capture=str(previous.capture_id),
-                                    capture=str(capture_uuid),
-                                    pending_reassessment=True,
-                                    reassessment_required_since=datetime.now(UTC).isoformat(),
-                                ),
+                        # Deduplicate replayed observations (identical diffs -> 0 duplicates).
+                        latest_alert = (
+                            (
+                                await session.execute(
+                                    select(Alert)
+                                    .where(
+                                        Alert.monitor_job_id == monitor.id,
+                                        Alert.indicator_id == ind.id,
+                                    )
+                                    .order_by(Alert.created_at.desc())
+                                    .limit(1)
+                                )
                             )
+                            .scalars()
+                            .first()
                         )
+                        is_dup_alert = False
+                        if latest_alert is not None and isinstance(latest_alert.details, dict):
+                            prev_cap_ref = latest_alert.details.get("previous_capture")
+                            prev_diff_ref = latest_alert.details.get("diff")
+                            if prev_cap_ref == str(previous.capture_id) and (
+                                latest_alert.details.get("capture") == str(capture_uuid)
+                                or prev_diff_ref == diff_outcome.diff
+                            ):
+                                is_dup_alert = True
+                        if not is_dup_alert:
+                            primary_dim = diff_outcome.changed_dimensions[0]
+                            primary_diff = diff_outcome.diff.get(primary_dim, {})
+                            session.add(
+                                Alert(
+                                    id=oid,
+                                    monitor_job_id=monitor.id,
+                                    indicator_id=ind.id,
+                                    title=(
+                                        diff_outcome.mandated_alerts[0].title
+                                        if diff_outcome.mandated_alerts
+                                        else "Monitored evidence changed"
+                                    ),
+                                    severity=top_sev,
+                                    details=dict(
+                                        changed_dimensions=list(diff_outcome.changed_dimensions),
+                                        unavailable_dimensions=list(
+                                            diff_outcome.unavailable_dimensions
+                                        ),
+                                        suppressed_dimensions=list(
+                                            diff_outcome.suppressed_dimensions
+                                        ),
+                                        old_value=primary_diff.get("old_value"),
+                                        new_value=primary_diff.get("new_value"),
+                                        source=primary_diff.get("source"),
+                                        timestamp=primary_diff.get("timestamp"),
+                                        diff=diff_outcome.diff,
+                                        previous_capture=str(previous.capture_id),
+                                        capture=str(capture_uuid),
+                                        pending_reassessment=True,
+                                        reassessment_required_since=datetime.now(UTC).isoformat(),
+                                    ),
+                                )
+                            )
                         existing_reassess = await session.scalar(
                             text(
                                 """SELECT 1 FROM workflow_operation

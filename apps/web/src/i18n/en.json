@@ -64,6 +64,8 @@
     "inspect": "Inspect",
     "colCategory": "Category",
     "verificationProgress": "Case Verification & Notices",
+    "pendingCount": "Pending Verification",
+    "confirmedCount": "Confirmed Assessments",
     "noticesIssued": "Notices Issued",
     "clusterBreakdown": "Cluster Links",
     "activeClusters": "active clusters",

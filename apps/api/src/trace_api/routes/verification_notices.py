@@ -440,10 +440,25 @@ async def _apply_verification(
     new_category = payload.final_category or assessment.fraud_category
     if payload.final_category:
         from trace_agents import load_fraud_categories
+        from trace_api.db import ConfigVersion
 
-        allowed_cats = {
-            c["id"] for c in load_fraud_categories() if isinstance(c, dict) and "id" in c
-        }
+        allowed_cats = {c.id for c in load_fraud_categories()}
+        cat_cfg = (
+            (
+                await session.execute(
+                    select(ConfigVersion)
+                    .where(ConfigVersion.config_type == "categories")
+                    .order_by(ConfigVersion.published_at.desc())
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if cat_cfg is not None and isinstance(cat_cfg.payload, dict):
+            for item in cat_cfg.payload.get("categories", []):
+                if isinstance(item, dict) and item.get("id"):
+                    allowed_cats.add(str(item["id"]).strip())
         if allowed_cats and payload.final_category not in allowed_cats:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

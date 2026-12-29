@@ -258,6 +258,7 @@ export interface KPIMetrics {
   g5_whitelist_conflicts_guarded: number;
   g6_avg_indicators_per_cluster: number | null;
   total_indicators: number;
+  pending_assessments?: number;
   confirmed_assessments: number;
   total_actions: number;
   final_notices_issued: number;

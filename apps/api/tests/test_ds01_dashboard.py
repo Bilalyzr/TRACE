@@ -158,9 +158,24 @@ async def test_ds01_dashboard_kpi_counts() -> None:
             assert resp.status_code == 200
             kpi = resp.json()
             assert kpi["total_indicators"] >= 3
+            assert kpi["pending_assessments"] >= 2
             assert kpi["confirmed_assessments"] >= 1
             assert kpi["total_actions"] >= 1
             assert kpi["final_notices_issued"] >= 1
+
+            # Empty out-of-scope district shows zero records and None for unavailable metrics
+            empty_tok = _token(key, user_id="usr-sup-empty", role="supervisor", unit="cyber-empty")
+            r_empty = await client.get(
+                "/v1/metrics/kpi",
+                headers={"Authorization": f"Bearer {empty_tok}"},
+            )
+            assert r_empty.status_code == 200
+            ek = r_empty.json()
+            assert ek["total_indicators"] == 0
+            assert ek["pending_assessments"] == 0
+            assert ek["confirmed_assessments"] == 0
+            assert ek["g1_estimated_minutes_saved"] is None
+            assert ek["g3_sla_ratio"] is None
 
             # Verify risk-level counts via /v1/indicators scoping filter
             for lvl in ("critical", "high", "low"):

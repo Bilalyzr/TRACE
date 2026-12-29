@@ -17,6 +17,7 @@ from trace_worker_core.monitoring import export_alerts_csv, export_alerts_xlsx
 
 from trace_api.audit import AuditService
 from trace_api.auth import OPAClient, get_current_user, get_opa_client, require_policy
+from trace_api.compliance import format_utc_z
 from trace_api.db.models import Alert, Cluster, Edge, Indicator, Observation
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_api.services.ingest_service import _load_effective_whitelist, is_domain_whitelisted
@@ -422,7 +423,7 @@ async def list_alerts(
             "title": a.title,
             "details": a.details,
             "acknowledged_by": a.acknowledged_by,
-            "created_at": a.created_at.isoformat(),
+            "created_at": format_utc_z(a.created_at),
         }
         for a, _u, _d, val in rows
     ]
@@ -500,7 +501,7 @@ async def export_monitoring_alerts(
             "severity": a.severity,
             "title": a.title,
             "acknowledged_by": a.acknowledged_by or "",
-            "created_at": a.created_at.isoformat(),
+            "created_at": format_utc_z(a.created_at) or "",
             "details": json.dumps(a.details or {}, sort_keys=True),
         }
         for a, _u, _d, cv in (await session.execute(stmt)).all()

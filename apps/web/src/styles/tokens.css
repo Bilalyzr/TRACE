@@ -2,44 +2,44 @@
   color-scheme: light;
 
   /* ============================================================
-     TRACE · "Command Deck" — cyber-operations design system
-     Dark command chrome (nav / shell / public / login) + crisp
-     light data wells for dense forensic tables & evidence.
+     TRACE · Institutional Matte Deep Navy & Crisp White
+     Authoritative forensic workbench design system — zero neon,
+     zero glow effects, high-contrast WCAG AA typography.
      ============================================================ */
 
-  /* ---- Command Chrome (dark navy, cyan-lit) ---- */
-  --nav-bg: #0a0f1c; /* deepest canvas */
-  --nav-surface: #111a2e; /* raised panel */
-  --nav-surface-hover: #16233c;
-  --nav-surface-active: #0e2c47; /* cyan-tinted active */
-  --nav-border: #1f3050;
-  --nav-border-lit: #294066;
-  --nav-text: #e6edf7;
-  --nav-text-muted: #8ea2c0;
-  --nav-accent-bar: #38bdf8; /* luminous cyan active rail */
+  /* ---- Institutional Chrome (Matte Deep Navy) ---- */
+  --nav-bg: #0f223d;
+  --nav-surface: #162c4b;
+  --nav-surface-hover: #162c4b;
+  --nav-surface-active: #1c3456;
+  --nav-border: #1e3a5f;
+  --nav-border-lit: #2b4c7e;
+  --nav-text: #e2e8f0;
+  --nav-text-muted: #94a3b8;
+  --nav-accent-bar: #ffffff;
 
-  /* ---- Workspace Surfaces (crisp light data wells) ---- */
-  --bg-canvas: #eef2f8; /* cool porcelain workspace */
+  /* ---- Workspace Surfaces (Crisp White & Cool Slate) ---- */
+  --bg-canvas: #f8fafc;
   --bg-surface: #ffffff;
-  --bg-subtle: #f1f5fb;
-  --border-hairline: #e3e9f2;
-  --border-strong: #cbd6e6;
+  --bg-subtle: #f1f5f9;
+  --border-hairline: #e2e8f0;
+  --border-strong: #cbd5e1;
 
-  /* ---- Typography inks & brand ---- */
-  --ink-primary: #0c1526;
-  --ink-secondary: #47566d;
-  --ink-muted: #697892;
-  --brand-primary: #0e2c47; /* deep command navy — primary action on light */
-  --brand-hover: #16436b;
-  --brand-tint: #e7f3fb; /* cyan-tinted wash */
+  /* ---- Typography Inks & Brand ---- */
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+  --brand-primary: #0f223d;
+  --brand-hover: #18355e;
+  --brand-tint: #eef2f7;
 
-  /* ---- Electric accent (cyan) + signal (amber) ---- */
-  --accent: #38bdf8; /* bright cyan — dark surfaces, glows, active bars */
-  --accent-ink: #0b7a9e; /* deep cyan — AA-legible on white (links/highlights) */
-  --accent-soft: #e2f4fc;
-  --accent-2: #f5a524; /* signal amber */
-  --accent-2-ink: #b45309;
-  --accent-2-soft: #fef3da;
+  /* ---- Institutional Accents (no neon/glow) ---- */
+  --accent: #1e40af;
+  --accent-ink: #1e3a8a;
+  --accent-soft: #eff6ff;
+  --accent-2: #b45309;
+  --accent-2-ink: #92400e;
+  --accent-2-soft: #fffbeb;
 
   /* ---- Semantic Risk & Legal Guardrails ---- */
   --risk-critical-ink: #be123c;
@@ -54,32 +54,31 @@
   --risk-medium-bg: #fefce8;
   --risk-medium-border: #fef08a;
 
-  --status-verified-ink: #047857;
-  --status-verified-bg: #ecfdf5;
-  --status-verified-border: #a7f3d0;
+  --status-verified-ink: #166534;
+  --status-verified-bg: #f0fdf4;
+  --status-verified-border: #bbf7d0;
 
-  --guardrail-whitelist-ink: #7c3aed;
-  --guardrail-whitelist-bg: #f5f3ff;
-  --guardrail-whitelist-border: #ddd6fe;
+  --guardrail-whitelist-ink: #6b21a8;
+  --guardrail-whitelist-bg: #faf5ff;
+  --guardrail-whitelist-border: #e9d5ff;
 
-  --status-info-ink: #0b7a9e;
-  --status-info-bg: #e7f3fb;
-  --status-info-border: #bae6fd;
+  --status-info-ink: #1e40af;
+  --status-info-bg: #eff6ff;
+  --status-info-border: #bfdbfe;
 
   /* ---- Categorical Data-Visualization Palette ---- */
-  --viz-1: #0891b2; /* cyan */
-  --viz-2: #2563eb; /* blue */
-  --viz-3: #7c3aed; /* violet */
-  --viz-4: #0d9488; /* teal */
-  --viz-5: #f59e0b; /* amber */
-  --viz-6: #db2777; /* magenta */
-  --viz-track: #e3e9f2;
+  --viz-1: #0f223d;
+  --viz-2: #1e40af;
+  --viz-3: #334155;
+  --viz-4: #0f766e;
+  --viz-5: #b45309;
+  --viz-6: #9f1239;
+  --viz-track: #e2e8f0;
 
-  /* ---- Elevation ---- */
-  --shadow-card: 0 1px 2px rgba(12, 21, 38, 0.05), 0 1px 1px rgba(12, 21, 38, 0.03);
-  --shadow-raised: 0 4px 14px -4px rgba(12, 21, 38, 0.12), 0 2px 6px -2px rgba(12, 21, 38, 0.08);
-  --shadow-popover: 0 12px 32px -8px rgba(8, 14, 30, 0.22), 0 4px 12px -4px rgba(8, 14, 30, 0.14);
-  --shadow-glow: 0 0 0 1px rgba(56, 189, 248, 0.22), 0 6px 24px -8px rgba(56, 189, 248, 0.38);
+  /* ---- Elevation (subtle matte hairline shadows only) ---- */
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-raised: 0 2px 6px rgba(15, 23, 42, 0.07);
+  --shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.12);
 
   /* ---- Semantic Aliases (Tailwind & utility parity) ---- */
   --canvas: var(--bg-canvas);
