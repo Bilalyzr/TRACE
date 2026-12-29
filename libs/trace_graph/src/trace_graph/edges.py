@@ -27,6 +27,41 @@ _CDN_IPV4_PREFIXES: tuple[ipaddress.IPv4Network, ...] = (
 )
 
 _KNOWN_CDN_NAMES = frozenset({"cloudflare", "cloudfront", "akamai", "fastly", "azure_frontdoor"})
+_REDACTED_REGISTRANT_MARKERS = (
+    "redacted for privacy",
+    "data redacted",
+    "privacy protect",
+    "whoisguard",
+    "domains by proxy",
+    "withheld for privacy",
+    "not disclosed",
+    "statutory masking",
+    "contact privacy",
+    "perfect privacy",
+)
+
+_EDGE_SOURCE_BY_TYPE: dict[EdgeType, str] = {
+    EdgeType.SHARED_IP: "enrichment:dns",
+    EdgeType.HISTORICAL_IP: "enrichment:historical_dns",
+    EdgeType.SHARED_NS: "enrichment:dns",
+    EdgeType.SHARED_CERT_SAN: "enrichment:tls",
+    EdgeType.SHARED_REGISTRANT_PATTERN: "enrichment:rdap",
+    EdgeType.SHARED_GATEWAY_MERCHANT_ID: "payment_intel:gateway",
+    EdgeType.SHARED_VPA: "payment_intel:vpa",
+    EdgeType.REDIRECT_CHAIN: "capture:redirect_chain",
+    EdgeType.PAGE_REFERENCE: "capture:dom_references",
+    EdgeType.FAVICON_MMH3: "kit:favicon_mmh3",
+    EdgeType.DOM_SIMHASH: "kit:dom_simhash",
+    EdgeType.SCREENSHOT_PHASH: "kit:screenshot_phash",
+    EdgeType.PGVECTOR_CONTENT_SIMILARITY: "kit:pgvector_embedding",
+}
+
+
+def _is_redacted_registrant(value: str | None) -> bool:
+    if not value or not value.strip():
+        return True
+    low = value.strip().lower()
+    return any(marker in low for marker in _REDACTED_REGISTRANT_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -104,6 +139,7 @@ def _make_edge(
         weight=round(weight, 4),
         corroborated=False,
         evidence={
+            "source": _EDGE_SOURCE_BY_TYPE[etype],
             **ev_detail,
             "src_evidence_ids": a.evidence_ids[:3],
             "dst_evidence_ids": b.evidence_ids[:3],
@@ -184,8 +220,10 @@ def extract_infrastructure_edges(
                 )
 
             if (
-                a.registrant_pattern
-                and b.registrant_pattern
+                not _is_redacted_registrant(a.registrant_pattern)
+                and not _is_redacted_registrant(b.registrant_pattern)
+                and a.registrant_pattern is not None
+                and b.registrant_pattern is not None
                 and a.registrant_pattern.strip().lower() == b.registrant_pattern.strip().lower()
             ):
                 pair_non_ip_edges.append(
@@ -370,6 +408,7 @@ def extract_infrastructure_edges(
                             weight=0.90 if non_noisy_ips else 0.70,
                             corroborated=has_corroboration,
                             evidence={
+                                "source": _EDGE_SOURCE_BY_TYPE[EdgeType.SHARED_IP],
                                 "ips": non_noisy_ips or noisy_ips,
                                 "cdn_corroborated": bool(not non_noisy_ips and has_corroboration),
                                 "src_evidence_ids": a.evidence_ids[:3],

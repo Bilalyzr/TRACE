@@ -398,7 +398,7 @@ class CoreWorkflowActivities:
             dom_simhash=cnt.dom_simhash,
             screenshot_phash=cnt.screenshot_phash,
             text_embedding=cnt.text_embedding,
-            evidence_ids=cap.evidence_ids or [f"evd-{inp.indicator_id}"],
+            evidence_ids=list(cap.evidence_ids),
         )
         self.state.bundles[inp.indicator_id] = bundle
 
@@ -421,55 +421,155 @@ class CoreWorkflowActivities:
             cluster_members=list(summary.member_ids) if summary else [inp.indicator_id],
         )
 
-    @activity.defn
-    async def classify_agent_activity(
+    async def run_classification(
         self,
         inp: IndicatorWorkflowInput,
         cap: CaptureOutcome,
         pay: PaymentOutcome,
         cnt: ContentKitOutcome,
         ti: ThreatIntelOutcome,
+        *,
+        enr: EnrichmentOutcome | None = None,
+        reg: RegistryResolution | None = None,
+        complaint_narrative_summary: str = "",
+        graph_context: dict[str, Any] | None = None,
+        mode_override: str | None = None,
     ) -> ClassificationSummary:
-        ev_ids = cap.evidence_ids or [f"evd-{inp.indicator_id}"]
+        """Run classification with full grounded context and explicit mode provenance (CLS-1..5)."""
+        ev_ids = [eid for eid in cap.evidence_ids if eid and not eid.startswith("evd-fake")]
+        has_capture_evidence = bool(cap.success and ev_ids)
+
+        if not has_capture_evidence and self.classification_llm is None:
+            return ClassificationSummary(
+                primary_category="suspicious_undetermined",
+                secondary_categories=[],
+                confidence=0.0,
+                rationale=(
+                    "Classification unavailable: no verified capture evidence available "
+                    "and no local LLM configured; routed to human review."
+                ),
+                evidence_ids=[],
+                recommendation_only=True,
+                website_type="unknown",
+                fraud_type="suspicious_undetermined",
+                mode="unavailable",
+                model_version=None,
+            )
+
         if self.classification_llm is None:
-            _primary = "investment_trading_scam" if "C03" in cnt.red_flags else "other_cyber_fraud"
+            if "C03" in cnt.red_flags:
+                _primary = "investment_trading_scam"
+            elif "guaranteed_job_or_loan" in str(cnt.scoring_context):
+                _primary = "job_recruitment_scam"
+            elif cnt.scoring_context.get("fake_govt_or_institutional_identity"):
+                _primary = "govt_scheme_impersonation"
+            elif cnt.scoring_context.get("credential_harvesting"):
+                _primary = "kyc_banking_phishing"
+            else:
+                _primary = "other_cyber_fraud"
             return ClassificationSummary(
                 primary_category=_primary,
                 secondary_categories=[],
                 confidence=0.75,
-                rationale="Deterministic rule fallback classification pending human verification.",
-                evidence_ids=ev_ids,
+                rationale=(
+                    "Deterministic rule fallback (local LLM unavailable) — "
+                    "not produced by LLM reasoning; pending human verification."
+                ),
+                evidence_ids=list(ev_ids),
                 recommendation_only=True,
                 website_type=_FRAUD_CATEGORY_TO_WEBSITE_TYPE.get(_primary, "suspicious_website"),
                 fraud_type=_primary,
+                mode="deterministic_fallback",
+                model_version="deterministic-fallback-v1",
             )
+
+        if not ev_ids:
+            return ClassificationSummary(
+                primary_category="suspicious_undetermined",
+                secondary_categories=[],
+                confidence=0.0,
+                rationale=(
+                    "Classification unavailable: zero verified evidence IDs available for "
+                    "grounded LLM citation; routed to human review."
+                ),
+                evidence_ids=[],
+                recommendation_only=True,
+                website_type="unknown",
+                fraud_type="suspicious_undetermined",
+                mode="unavailable",
+                model_version=None,
+            )
+
+        domain_infra: dict[str, Any] = {}
+        if enr is not None:
+            domain_infra = {
+                "domain": enr.domain,
+                "created_at": enr.created_at,
+                "registrar": enr.registrar,
+                "hosting_provider": enr.hosting_provider,
+                "hosting_asn": enr.hosting_asn,
+                "ips": list(enr.ips),
+                "historical_ips": list(enr.historical_ips),
+                "nameservers": list(enr.nameservers),
+                "cdn_providers": list(enr.cdn_providers),
+                "tls_issuer": enr.tls_issuer,
+                "is_lookalike": enr.is_lookalike,
+                "matched_brand": enr.matched_brand,
+            }
+        indicator_history: dict[str, Any] = {}
+        if reg is not None:
+            indicator_history["registry_status"] = reg.registry_status
+            indicator_history["is_whitelisted"] = reg.is_whitelisted
+            indicator_history["prior_observations"] = reg.prior_observations
+        if graph_context:
+            indicator_history["graph"] = dict(graph_context)
 
         agent = ClassificationAgent(llm_client=self.classification_llm)
         c_in = ClassificationInput(
             indicator_id=inp.indicator_id,
             url=cap.final_url or inp.url_or_value,
-            url_lookalike_features={"source_url": inp.url_or_value, "final_url": cap.final_url},
+            complaint_narrative_summary=complaint_narrative_summary,
+            url_lookalike_features={
+                "source_url": inp.url_or_value,
+                "final_url": cap.final_url,
+                "is_lookalike": enr.is_lookalike if enr else False,
+                "matched_brand": enr.matched_brand if enr else None,
+            },
             content_claims=cnt.scoring_context,
             page_forms=cap.page_flags,
             payment_summary={
                 "modes": pay.modes,
                 "vpas": pay.vpas,
+                "bank_accounts": pay.bank_accounts,
+                "crypto_addresses": pay.crypto_addresses,
                 "merchant_ids": pay.merchant_ids,
+                "red_flags": pay.red_flags,
             },
-            blacklist_hits=[{"matched": ti.matched, "sources": ti.sources}],
+            domain_infra=domain_infra,
+            blacklist_hits=[
+                {
+                    "matched": ti.matched,
+                    "status": ti.blacklist_status,
+                    "sources": ti.sources,
+                }
+            ],
             similar_verified_sites=cnt.similar_sites,
-            available_evidence_ids=ev_ids,
+            indicator_history=indicator_history,
+            available_evidence_ids=list(ev_ids),
         )
         res = await agent.classify(c_in)
         if res.output is None:
+            err_msg = "; ".join(res.validation_errors) if res.validation_errors else "no_output"
             return ClassificationSummary(
                 primary_category="suspicious_undetermined",
                 confidence=0.0,
-                rationale="Classification routed to human review.",
-                evidence_ids=ev_ids,
+                rationale=f"Classification routed to human review ({err_msg}).",
+                evidence_ids=list(ev_ids),
                 recommendation_only=True,
-                website_type="suspicious_website",
+                website_type="unknown",
                 fraud_type="suspicious_undetermined",
+                mode="fallback_validation_failed",
+                model_version=res.agent_result.trace.model_version or None,
             )
         return ClassificationSummary(
             primary_category=res.output.primary_category,
@@ -483,17 +583,33 @@ class CoreWorkflowActivities:
                 res.output.primary_category, "suspicious_website"
             ),
             fraud_type=getattr(res.output, "fraud_type", None) or res.output.primary_category,
+            mode=mode_override or "llm",
+            model_version=res.agent_result.trace.model_version or None,
         )
 
     @activity.defn
-    async def score_rules_activity(
+    async def classify_agent_activity(
+        self,
+        inp: IndicatorWorkflowInput,
+        cap: CaptureOutcome,
+        pay: PaymentOutcome,
+        cnt: ContentKitOutcome,
+        ti: ThreatIntelOutcome,
+    ) -> ClassificationSummary:
+        return await self.run_classification(inp, cap, pay, cnt, ti)
+
+    async def run_scoring(
         self,
         reg: RegistryResolution,
         enr: EnrichmentOutcome,
         ti: ThreatIntelOutcome,
         pay: PaymentOutcome,
         cnt: ContentKitOutcome,
+        *,
+        capture_failed: bool = False,
+        graph_context: dict[str, Any] | None = None,
     ) -> ScoreSummary:
+        """Compute reproducible website & overall score using grounded evidence (no proxies)."""
         domain_age_days: int | None = None
         if enr.created_at:
             try:
@@ -516,19 +632,48 @@ class CoreWorkflowActivities:
             except ValueError:
                 domain_age_days = None
 
-        has_signal_evidence = bool(
-            cnt.scoring_context.get("analyzed")
-            or pay.scoring_context.get("info_found")
-            or enr.dns_checked
-            or enr.rdap_checked
-            or enr.tls_checked
-            or enr.ips
-            or reg.prior_observations > 0
-            or ti.matched
+        gctx = dict(graph_context or {})
+        linked_bl_domains = int(gctx.get("linked_blacklisted_domains", 0) or 0)
+        linked_mal_infra = bool(gctx.get("linked_malicious_infra", False))
+        cohosted_susp_cnt = int(gctx.get("cohosted_suspicious_count", 0) or 0)
+        prior_ncrp = int(gctx.get("prior_ncrp_complaints", 0) or 0)
+        prior_internal = int(gctx.get("prior_internal_reports", 0) or 0)
+        if not prior_internal and reg.registry_status in ("previously_reported", "blacklisted"):
+            prior_internal = 1
+        prior_takedown = bool(
+            gctx.get("prior_takedown", reg.registry_status == "previously_actioned")
         )
+
+        # Grounded payment-ID reuse check across distinct indicators (never prior_observations).
+        # Never read payment IDs from a failed capture.
+        reused_pay_count = int(gctx.get("reused_payment_id_count", 0) or 0)
+        if not capture_failed and "reused_payment_id_count" not in gctx:
+            current_pay_ids = set(pay.vpas + pay.merchant_ids)
+            if current_pay_ids and self.state.bundles:
+                reused_pay_count = sum(
+                    1
+                    for iid, b in self.state.bundles.items()
+                    if iid != reg.indicator_id
+                    and (set(b.vpas) | set(b.gateway_merchant_ids)) & current_pay_ids
+                )
+
+        # Failed captures must never contribute fabricated content/payment inputs.
+        pay_ctx = {} if capture_failed else pay.scoring_context
+        cnt_ctx = {"analyzed": False} if capture_failed else cnt.scoring_context
+        has_real_domain_intel = bool(enr.dns_checked or enr.rdap_checked or enr.tls_checked)
+        has_signal_evidence = bool(
+            (not capture_failed and (cnt_ctx.get("analyzed") or pay_ctx.get("info_found")))
+            or has_real_domain_intel
+            or bool(enr.ips)
+            or ti.matched
+            or linked_bl_domains > 0
+            or reused_pay_count > 0
+        )
+        distinct_ips = sorted(set(enr.ips) | set(enr.historical_ips))
+        dns_hist_cnt = len(set(enr.historical_ips))
         snapshot = {
             "indicator": {"is_whitelisted": reg.is_whitelisted},
-            "payment": pay.scoring_context,
+            "payment": pay_ctx,
             "domain": {
                 "created_at": enr.created_at,
                 "expiration_date": enr.expiration_date,
@@ -550,6 +695,8 @@ class CoreWorkflowActivities:
                 "whois_privacy_or_unavailable": enr.whois_privacy_or_unavailable,
                 "dns_checked": enr.dns_checked,
                 "ip_known": bool(enr.ips),
+                "infra_graph_checked": bool(gctx.get("infra_graph_checked", False)),
+                "cohosted_suspicious_count": cohosted_susp_cnt,
                 "lookalike_checked": enr.lookalike_checked,
                 "is_lookalike": enr.is_lookalike,
                 "matched_brand": enr.matched_brand,
@@ -558,21 +705,19 @@ class CoreWorkflowActivities:
                 "ti_matched": ti.matched,
                 "tls_checked": enr.tls_checked,
                 "tls_suspicious": enr.tls_suspicious,
-                "frequent_dns_changes": len(enr.historical_ips) >= 3,
-                "dns_history_count": len(enr.historical_ips),
+                "frequent_dns_changes": dns_hist_cnt >= 2 and len(distinct_ips) >= 3,
+                "dns_history_count": dns_hist_cnt,
             },
-            "content": cnt.scoring_context,
+            "content": cnt_ctx,
             "intelligence": {
                 "checked": has_signal_evidence,
-                "prior_ncrp_complaints": reg.prior_observations,
-                "prior_internal_reports": 1
-                if reg.registry_status in ("previously_reported", "blacklisted")
-                else 0,
-                "prior_takedown": reg.registry_status == "previously_actioned",
-                "linked_blacklisted_domains": 1 if ti.matched else 0,
-                "similar_fraud_sites": len(cnt.similar_sites),
-                "reused_payment_ids": bool(pay.vpas or pay.bank_accounts)
-                and reg.prior_observations > 0,
+                "prior_ncrp_complaints": prior_ncrp,
+                "prior_internal_reports": prior_internal,
+                "prior_takedown": prior_takedown,
+                "linked_blacklisted_domains": linked_bl_domains,
+                "linked_malicious_infra": linked_mal_infra,
+                "similar_fraud_sites": 0 if capture_failed else len(cnt.similar_sites),
+                "reused_payment_ids": reused_pay_count,
             },
         }
         res = self.scoring_engine.score(snapshot)
@@ -586,7 +731,22 @@ class CoreWorkflowActivities:
             notice_blocked=res.notice_blocked,
             triggered_flags=[f.id for f in res.overall.flags if f.triggered],
             input_snapshot=res.input_snapshot,
+            raw_percentage=res.overall.raw_percentage,
+            payment_raw_percentage=res.payment.raw_percentage,
+            overrides_applied=list(res.overrides_applied),
+            snapshot_sha256=res.snapshot_sha256,
         )
+
+    @activity.defn
+    async def score_rules_activity(
+        self,
+        reg: RegistryResolution,
+        enr: EnrichmentOutcome,
+        ti: ThreatIntelOutcome,
+        pay: PaymentOutcome,
+        cnt: ContentKitOutcome,
+    ) -> ScoreSummary:
+        return await self.run_scoring(reg, enr, ti, pay, cnt)
 
     @activity.defn
     async def enqueue_review_activity(

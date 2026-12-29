@@ -6,10 +6,11 @@ import asyncio
 import base64
 import json
 import os
+import re
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from uuid import UUID, uuid5
 
 from sqlalchemy import delete, select, text, update
@@ -53,6 +54,33 @@ from trace_worker_core.workflows.models import (
     ThreatIntelOutcome,
 )
 
+_PAGE_REF_ATTR_RE = re.compile(
+    r"""(?:href|src|action)\s*=\s*["']([^"'#]+)["']""",
+    re.IGNORECASE,
+)
+
+
+def extract_page_reference_hosts(dom_html: str, base_url: str) -> list[str]:
+    """Extract normalized external host references from DOM href/src/action attributes (B(m))."""
+    if not dom_html:
+        return []
+    base_host = (urlsplit(base_url).hostname or "").lower().rstrip(".")
+    refs: set[str] = set()
+    for raw in _PAGE_REF_ATTR_RE.findall(dom_html):
+        stripped = raw.strip()
+        if not stripped or stripped.lower().startswith(
+            ("data:", "javascript:", "mailto:", "tel:", "blob:", "about:")
+        ):
+            continue
+        abs_url = urljoin(base_url, stripped)
+        parsed = urlsplit(abs_url)
+        if parsed.scheme.lower() not in ("http", "https"):
+            continue
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if host and host != base_host:
+            refs.add(host)
+    return sorted(refs)
+
 
 def hydrate(store: WORMStore, manifest: CaptureManifest, result: CollectResult) -> CaptureOutcome:
     redirects = [
@@ -89,6 +117,11 @@ def hydrate(store: WORMStore, manifest: CaptureManifest, result: CollectResult) 
             cap.js_blobs_b64.append(base64.b64encode(data).decode())
         else:
             cap.images_b64.append(base64.b64encode(data).decode())
+    if cap.dom_html:
+        dom_hosts = extract_page_reference_hosts(
+            cap.dom_html, manifest.final_url or str(result.url)
+        )
+        cap.page_references = list(dict.fromkeys([*cap.page_references, *dom_hosts]))
     return cap
 
 
@@ -504,7 +537,112 @@ class DurableActivities:
                 confirmed_unauthorised_gateway=unauth_gw,
                 confirmed_unauthorised_gateway_source=unauth_gw_src,
             )
-        classification = await calc.classify_agent_activity(inp, cap, pay, cnt, ti)
+        # Gather authorized redacted complaint narrative & grounded DB graph/payment signals.
+        # Victim PII fields are NEVER read or forwarded to the classifier.
+        complaint_summary = ""
+        graph_ctx: dict[str, Any] = {
+            "infra_graph_checked": False,
+            "linked_blacklisted_domains": 0,
+            "linked_malicious_infra": False,
+            "cohosted_suspicious_count": 0,
+            "prior_ncrp_complaints": 0,
+            "prior_internal_reports": 1
+            if ind.registry_status in ("previously_reported", "blacklisted")
+            else 0,
+            "prior_takedown": ind.registry_status == "previously_actioned",
+            "reused_payment_id_count": 0,
+        }
+        async with self.sessions() as session:
+            nar_rows = (
+                await session.execute(
+                    text(
+                        """SELECT DISTINCT c.id, c.narrative_redacted
+                        FROM mention m
+                        JOIN complaint c ON c.id = m.complaint_id
+                        WHERE m.indicator_id = :iid
+                          AND m.is_victim_pii = false
+                          AND m.mention_role <> 'victim'
+                          AND c.unit = :unit
+                          AND c.district = :district
+                        ORDER BY c.id
+                        LIMIT 5"""
+                    ),
+                    {"iid": ind.id, "unit": ind.unit, "district": ind.district},
+                )
+            ).all()
+            if nar_rows:
+                complaint_summary = " | ".join(str(r[1])[:400] for r in nar_rows if r[1])[:1500]
+            prior_cnt = await session.scalar(
+                text(
+                    """SELECT COUNT(DISTINCT m.complaint_id)
+                    FROM mention m
+                    WHERE m.indicator_id = :iid
+                      AND m.is_victim_pii = false
+                      AND m.mention_role <> 'victim'"""
+                ),
+                {"iid": ind.id},
+            )
+            graph_ctx["prior_ncrp_complaints"] = int(prior_cnt or 0)
+
+            neighbor_rows = (
+                await session.execute(
+                    text(
+                        """SELECT e.edge_type, e.strength, i2.id, i2.registry_status,
+                                  i2.blacklist_status
+                        FROM edge e
+                        JOIN indicator i2
+                          ON i2.id = CASE
+                            WHEN e.src_indicator_id = :iid THEN e.dst_indicator_id
+                            ELSE e.src_indicator_id
+                          END
+                        WHERE (e.src_indicator_id = :iid OR e.dst_indicator_id = :iid)
+                          AND i2.unit = :unit
+                          AND i2.district = :district"""
+                    ),
+                    {"iid": ind.id, "unit": ind.unit, "district": ind.district},
+                )
+            ).all()
+            if neighbor_rows:
+                graph_ctx["infra_graph_checked"] = True
+                bl_neighbors = {
+                    r[2]
+                    for r in neighbor_rows
+                    if r[3] == "blacklisted" or r[4] == "confirmed_blacklisted"
+                }
+                graph_ctx["linked_blacklisted_domains"] = len(bl_neighbors)
+                graph_ctx["linked_malicious_infra"] = any(
+                    r[1] == "exact" and r[2] in bl_neighbors for r in neighbor_rows
+                )
+                graph_ctx["cohosted_suspicious_count"] = len(
+                    {r[2] for r in neighbor_rows if r[0] == "shared_ip"}
+                )
+
+            current_pay_ids = set(pay.vpas + pay.merchant_ids + pay.bank_accounts)
+            if current_pay_ids and calc.state.bundles:
+                reused_ids = sum(
+                    1
+                    for b in calc.state.bundles.values()
+                    if (set(b.vpas) | set(b.gateway_merchant_ids)) & current_pay_ids
+                )
+                graph_ctx["reused_payment_id_count"] = reused_ids
+
+        classification = await calc.run_classification(
+            inp,
+            cap,
+            pay,
+            cnt,
+            ti,
+            enr=enr,
+            reg=RegistryResolution(
+                inp.indicator_id,
+                ind.canonical_value,
+                ind.registry_status,
+                ind.is_whitelisted,
+                ind.complaint_count,
+            ),
+            complaint_narrative_summary=complaint_summary,
+            graph_context=graph_ctx,
+        )
         reg = RegistryResolution(
             inp.indicator_id,
             ind.canonical_value,
@@ -512,7 +650,15 @@ class DurableActivities:
             ind.is_whitelisted,
             ind.complaint_count,
         )
-        score = await calc.score_rules_activity(reg, enr, ti, pay, cnt)
+        score = await calc.run_scoring(
+            reg,
+            enr,
+            ti,
+            pay,
+            cnt,
+            capture_failed=capture_failed,
+            graph_context=graph_ctx,
+        )
         frozen_raw = os.environ.get("TRACE_FROZEN_CLOCK_UTC", "").strip()
         if frozen_raw:
             try:
@@ -526,6 +672,14 @@ class DurableActivities:
             manifest.capture_id if manifest is not None else uuid5(result.job_id, "failed-capture")
         )
 
+        cert_refs = list(
+            dict.fromkeys(
+                [
+                    *enr.cert_sans,
+                    *([f"tls_sha256:{enr.tls_fingerprint}"] if enr.tls_fingerprint else []),
+                ]
+            )
+        )
         signals = IndicatorSignalBundle(
             indicator_id=inp.indicator_id,
             canonical_value=ind.canonical_value,
@@ -535,7 +689,7 @@ class DurableActivities:
             historical_ips=enr.historical_ips,
             nameservers=enr.nameservers,
             cdn_providers=enr.cdn_providers,
-            cert_fingerprints_or_sans=enr.cert_sans,
+            cert_fingerprints_or_sans=cert_refs,
             registrant_pattern=enr.registrant_pattern,
             gateway_merchant_ids=pay.merchant_ids,
             vpas=pay.vpas,

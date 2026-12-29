@@ -141,6 +141,8 @@ class ClassificationSummary:
     recommendation_only: bool = True
     website_type: str = ""
     fraud_type: str = ""
+    mode: str = "unknown"  # llm | mock_fixture | deterministic_fallback | unavailable
+    model_version: str | None = None
 
 
 @dataclass
@@ -154,6 +156,10 @@ class ScoreSummary:
     notice_blocked: bool
     triggered_flags: list[str] = field(default_factory=list)
     input_snapshot: dict[str, Any] = field(default_factory=dict)
+    raw_percentage: float = 0.0
+    payment_raw_percentage: float = 0.0
+    overrides_applied: list[str] = field(default_factory=list)
+    snapshot_sha256: str = ""
 
 
 @dataclass

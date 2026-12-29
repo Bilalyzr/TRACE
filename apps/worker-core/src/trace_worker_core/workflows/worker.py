@@ -22,7 +22,7 @@ async def run_temporal_worker() -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from trace_api.db.session import get_app_sessionmaker
 
-    from trace_agents import ConstrainedLLMClient
+    from trace_agents import ConstrainedLLMClient, load_model_manifest
     from trace_evidence import WORMStore
     from trace_worker_core.dispatch import dispatch_loop
     from trace_worker_core.durable_activities import DurableActivities
@@ -56,14 +56,29 @@ async def run_temporal_worker() -> None:
     )
     nc = await nats.connect(os.environ["TRACE_NATS_URL"])
     llm_url = os.environ.get("TRACE_LLM_BASE_URL", "").strip()
-    llm_client = (
-        ConstrainedLLMClient(
-            base_url=llm_url,
-            model_name=os.environ.get("TRACE_LLM_MODEL", "qwen3-8b-instruct"),
+    llm_client: ConstrainedLLMClient | None = None
+    if llm_url:
+        from typing import Literal
+
+        model_name = os.environ.get("TRACE_LLM_MODEL", "Qwen3-14B").strip()
+        raw_backend = os.environ.get("TRACE_LLM_BACKEND", "vllm").strip().lower()
+        backend: Literal["llamacpp", "vllm"] = "llamacpp" if raw_backend == "llamacpp" else "vllm"
+        manifest_entry = next(
+            (m for m in load_model_manifest() if model_name in (m.id, m.name)),
+            None,
         )
-        if llm_url
-        else None
-    )
+        pinned_hash = manifest_entry.weights_sha256 if manifest_entry else ""
+        if not pinned_hash:
+            logger.warning(
+                "Local LLM %s has no pinned weights_sha256 in models/manifest.yaml",
+                model_name,
+            )
+        llm_client = ConstrainedLLMClient(
+            base_url=llm_url,
+            backend=backend,
+            model_name=model_name,
+            model_hash=pinned_hash or "unpinned-pending",
+        )
     watch_task: asyncio.Task[None] | None = None
     watch_stop = asyncio.Event()
     if is_watch_folder_enabled():

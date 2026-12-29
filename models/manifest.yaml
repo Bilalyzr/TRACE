@@ -1,31 +1,50 @@
 models:
-  # Pending entries deliberately block release until independently reviewed.
+  # Pending entries deliberately block release until real local weight archives are
+  # packaged via scripts/package_model.sh, hashed (SHA-256), and independently reviewed (B3).
   - id: Qwen3-14B
     name: Qwen/Qwen3-14B
     version: pending
+    quantization: pending-hardware-profile
+    weight_format: safetensors
+    tokenizer: Qwen/Qwen3-14B
     runtime: vllm
+    license: Apache-2.0
+    reviewer: pending
+    revision: null
     weights_sha256: null
     task_assignment: [extraction_attribution, fraud_triage, summary_synthesis]
-    purpose: District inference
+    purpose: "District Core Zone inference (structured JSON-grammar extraction/attribution, classification, triage)"
 
   - id: Qwen2.5-VL-7B-Instruct
     name: Qwen/Qwen2.5-VL-7B-Instruct
     version: pending
+    quantization: pending-hardware-profile
+    weight_format: safetensors
+    tokenizer: Qwen/Qwen2.5-VL-7B-Instruct
     runtime: vllm
+    license: Apache-2.0
+    reviewer: pending
+    revision: null
     weights_sha256: null
     task_assignment: [vision]
-    purpose: Visual evidence processing
+    purpose: "Visual evidence processing (logo/brand similarity & screenshot analysis)"
 
   - id: Qwen3-32B
     name: Qwen/Qwen3-32B
     version: pending
+    quantization: pending-hardware-profile
+    weight_format: safetensors
+    tokenizer: Qwen/Qwen3-32B
     runtime: vllm
+    license: Apache-2.0
+    reviewer: pending
+    revision: null
     weights_sha256: null
     task_assignment:
       - extraction_attribution
       - fraud_triage
       - summary_synthesis
-    purpose: "Core Zone structured JSON-grammar extraction/attribution and fraud triage"
+    purpose: "State Core Zone structured JSON-grammar extraction/attribution and fraud triage"
 
   - id: bge-m3
     name: BAAI/bge-m3

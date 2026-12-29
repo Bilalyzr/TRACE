@@ -509,7 +509,18 @@ export function IndicatorWorkbenchPage() {
                   {explain?.applicable_weight_sum ?? rec.applicable_weight_sum ?? 0}
                 </span>
               </div>
-              <div className="col-span-2 border-t border-[var(--line)] pt-1.5">
+              <div>
+                <span className="micro-label block">Raw %</span>
+                <span
+                  data-testid="workbench-raw-pct"
+                  className="font-forensic font-semibold text-[var(--ink)]"
+                >
+                  {(explain?.raw_red_flag_percentage ?? rec.raw_red_flag_percentage) != null
+                    ? `${explain?.raw_red_flag_percentage ?? rec.raw_red_flag_percentage}%`
+                    : t('desk.insufficientEvidence')}
+                </span>
+              </div>
+              <div>
                 <span className="micro-label block">{t('workbench.actionRecommended')}</span>
                 <span className="font-forensic font-medium text-[var(--navy)]">
                   {rec.action_recommended}

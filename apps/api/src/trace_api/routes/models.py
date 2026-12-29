@@ -115,6 +115,66 @@ async def promote_model_or_prompt(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Promotion blocked: offline evaluation gate must pass (eval_passed=true)",
         )
+    # Enforce server-side evaluation metric thresholds when provided.
+    metrics = payload.eval_metrics
+    macro_f1 = metrics.get("classification_macro_f1", metrics.get("macro_f1"))
+    if macro_f1 is not None and macro_f1 < 0.75:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Promotion blocked: classification macro-F1 {macro_f1} < 0.75",
+        )
+    hall_rej = metrics.get("hallucination_rejection_rate")
+    if hall_rej is not None and hall_rej < 1.0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Promotion blocked: hallucination_rejection_rate must equal 1.0",
+        )
+    vic_leaks = metrics.get("victim_to_indicator_leaks")
+    if vic_leaks is not None and vic_leaks > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Promotion blocked: victim_to_indicator_leaks must be 0",
+        )
+    vic_err = metrics.get("victim_to_suspect_error_rate")
+    if vic_err is not None and vic_err > 0.01:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Promotion blocked: victim_to_suspect_error_rate must be <= 0.01",
+        )
+    role_acc = metrics.get("role_attribution_accuracy")
+    if role_acc is not None and role_acc < 0.90:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Promotion blocked: role_attribution_accuracy must be >= 0.90",
+        )
+
+    manifest_verified = False
+    if payload.artifact_type == "model":
+        entries = load_model_manifest()
+        match = next(
+            (m for m in entries if payload.artifact_id in (m.id, m.name)),
+            None,
+        )
+        if match is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Promotion blocked: model {payload.artifact_id} not found in manifest",
+            )
+        if not match.weights_sha256 or len(match.weights_sha256) != 64:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Promotion blocked: model {payload.artifact_id} lacks a pinned "
+                    "weights_sha256 in models/manifest.yaml"
+                ),
+            )
+        if match.weights_sha256.lower() != payload.sha256.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Promotion blocked: sha256 does not match models/manifest.yaml pin",
+            )
+        manifest_verified = True
+
     cfg_type = f"{payload.artifact_type}_promotion"
     rec = ConfigVersion(
         id=uuid4(),
@@ -125,6 +185,7 @@ async def promote_model_or_prompt(
             "artifact_id": payload.artifact_id,
             "version": payload.version_tag,
             "eval_metrics": payload.eval_metrics,
+            "model_manifest_verified": manifest_verified,
         },
         published_by=user.user_id,
     )

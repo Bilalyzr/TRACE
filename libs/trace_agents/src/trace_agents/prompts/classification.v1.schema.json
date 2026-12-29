@@ -13,6 +13,8 @@
   ],
   "properties": {
     "primary_category": { "type": "string", "minLength": 1 },
+    "website_type": { "type": ["string", "null"], "minLength": 1 },
+    "fraud_type": { "type": ["string", "null"], "minLength": 1 },
     "secondary_categories": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 }

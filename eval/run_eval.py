@@ -27,7 +27,9 @@ from typing import Any
 from trace_agents import (
     AgentRuntime,
     AttributedMention,
+    ConstrainedLLMClient,
     ExtractionAttributionAgent,
+    LLMClientProtocol,
     LLMResponse,
     validate_span_grounding,
 )
@@ -179,10 +181,13 @@ def _write_reports(report: dict[str, Any], reports_dir: Path) -> None:
     hall_rej = report["hallucination_rejection_rate"]
     vic_leaks = report["victim_to_indicator_leaks"]
 
+    cls_mode = report.get("classification_eval_mode", "rule_baseline")
     md_lines = [
         "# TRACE Evaluation & Quality Gate Report",
         "",
         f"- **Generated**: `{ts}`",
+        f"- **Evaluation Mode**: `{report.get('eval_mode', 'offline_deterministic_eval')}`",
+        f"- **Classification Eval Mode**: `{cls_mode}`",
         f"- **Samples Evaluated**: `{report['samples']}`",
         f"- **Overall Gate Passed**: **`{report['gate_passed']}`**",
         "",
@@ -251,13 +256,15 @@ def _write_reports(report: dict[str, Any], reports_dir: Path) -> None:
 async def evaluate_dataset(
     dataset_path: Path = DEFAULT_DATASET,
     reports_dir: Path | None = DEFAULT_REPORTS_DIR,
+    llm_client: LLMClientProtocol | None = None,
 ) -> dict[str, Any]:
     samples = [
         json.loads(line)
         for line in dataset_path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    runtime = AgentRuntime(llm_client=DeterministicEvalLLM())
+    eval_mode = "live_local_llm" if llm_client is not None else "offline_deterministic_eval"
+    runtime = AgentRuntime(llm_client=llm_client or DeterministicEvalLLM())
     agent = ExtractionAttributionAgent(runtime=runtime)
 
     lang_stats: dict[str, dict[str, int]] = defaultdict(lambda: {"tp": 0, "fp": 0, "fn": 0})
@@ -384,6 +391,8 @@ async def evaluate_dataset(
     )
 
     report: dict[str, Any] = {
+        "eval_mode": eval_mode,
+        "classification_eval_mode": "rule_baseline",
         "samples": len(samples),
         "per_language": per_language,
         "per_type": per_type,
@@ -406,8 +415,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="TRACE Offline Model/Prompt Evaluation Gate")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--reports-dir", type=Path, default=DEFAULT_REPORTS_DIR)
+    parser.add_argument("--llm-base-url", type=str, default="")
+    parser.add_argument("--llm-model", type=str, default="Qwen3-14B")
+    parser.add_argument("--llm-backend", choices=("vllm", "llamacpp"), default="vllm")
     args = parser.parse_args(argv)
-    report = asyncio.run(evaluate_dataset(args.dataset, args.reports_dir))
+    llm_client: LLMClientProtocol | None = None
+    if args.llm_base_url.strip():
+        llm_client = ConstrainedLLMClient(
+            base_url=args.llm_base_url.strip(),
+            backend=args.llm_backend,
+            model_name=args.llm_model,
+        )
+    report = asyncio.run(evaluate_dataset(args.dataset, args.reports_dir, llm_client=llm_client))
     print(json.dumps(report, indent=2))
     return 0 if report["gate_passed"] else 1
 
