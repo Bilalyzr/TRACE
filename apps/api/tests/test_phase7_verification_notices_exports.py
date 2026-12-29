@@ -1256,7 +1256,7 @@ async def test_no02_blocked_notice_states_return_non_200(
                 ass_row = Assessment(
                     id=uuid4(),
                     indicator_id=iid,
-                    fraud_category="job_offer_fraud",
+                    fraud_category="job_recruitment_scam",
                     risk_score=75.0,
                     verification_status=vstatus,
                     verified_by="usr-sup-no02" if vstatus == "confirmed" else None,
@@ -1307,7 +1307,7 @@ async def test_no02_blocked_notice_states_return_non_200(
                 id=uuid4(),
                 indicator_id=ind_tpl,
                 capture_id=cap_tpl_id,
-                fraud_category="job_offer_fraud",
+                fraud_category="job_recruitment_scam",
                 risk_score=75.0,
                 verification_status="confirmed",
                 verified_by="usr-sup-no02",
@@ -1363,7 +1363,7 @@ async def test_no02_blocked_notice_states_return_non_200(
                 id=uuid4(),
                 indicator_id=ind_stale,
                 capture_id=cap_old_id,
-                fraud_category="job_offer_fraud",
+                fraud_category="job_recruitment_scam",
                 risk_score=75.0,
                 verification_status="confirmed",
                 verified_by="usr-sup-no02",
@@ -1578,7 +1578,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
                 json={
                     "assessment_id": str(ids["syn_oracle_assessment_id"]),
                     "decision": "confirmed",
-                    "final_category": "job_offer_fraud",
+                    "final_category": "job_recruitment_scam",
                     "remarks": formula_remark,
                 },
                 headers={"Authorization": f"Bearer {sup_tok}"},
@@ -1592,7 +1592,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
             assert r_oracle.status_code == 200
             rec_oracle = r_oracle.json()
             assert rec_oracle["human_verification_status"] == "confirmed"
-            assert rec_oracle["website_type_verified"] == "job_offer_fraud"
+            assert rec_oracle["website_type_verified"] == "job_recruitment_scam"
             assert rec_oracle["reviewer_remarks"] == formula_remark
             assert rec_oracle["risk_level"] == "high"
             assert rec_oracle["red_flag_percentage"] == 60.0
@@ -1971,7 +1971,7 @@ async def test_phase15_rv01_controls_and_bilingual_libreoffice_drafts(
                 json={
                     "assessment_id": str(ass_id),
                     "decision": "confirmed",
-                    "final_category": "job_offer_fraud",
+                    "final_category": "job_recruitment_scam",
                     "confirmed_flags": ["P01"],
                     "rejected_flags": ["P02"],
                     "supporting_evidence_ids": [shot_sha],
@@ -1988,7 +1988,7 @@ async def test_phase15_rv01_controls_and_bilingual_libreoffice_drafts(
                 )
             ).json()
             assert rec["human_verification_status"] == "confirmed"
-            assert rec["website_type_verified"] == "job_offer_fraud"
+            assert rec["website_type_verified"] == "job_recruitment_scam"
             assert rec["reviewer_remarks"] == "Synthetic evidence reviewed"
             assert rec["raw_red_flag_percentage"] is not None
             assert rec["captured_at"] == "2027-01-01T10:00:00Z"

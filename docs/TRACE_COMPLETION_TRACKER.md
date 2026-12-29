@@ -72,17 +72,17 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 | 15.3 | Stage 6 / P1.11 | Periodic monitoring across all 11 dimensions (`M01`–`M11`) & alerts/exports | 12.1, 13.2–14.1, 14.5 | VERIFIED | `diff.py` (`old_value`/`new_value`/`source`/`timestamp`, `unavailable_dimensions`, `content_change_ratio` noise suppression, `transition` outage/recovery preserving `MON_AVAILABILITY_CHANGED`), `durable_activities.py` (alert dedup + `rulesets` lookup), `graph_monitoring.py` (UTC `Z`); `test_phase16_monitoring_acceptance`, `test_mon_pairs`, `test_compliance_suite`, `test_mo01_mo02_schedule_restart_exports_and_phase14_sql` |
 | 16.1 | Stage 7 / P2.1 | Configuration extensibility (category, rule, payment flag, feed, threshold) | 13.3–14.4 | VERIFIED | Fixed `verification_notices.py` `load_fraud_categories()` `FraudCategoryDef.id` bug + DB `ConfigVersion(categories)` lookup; validated `categories` payload + fixed duplicate match in `exports_config.py`; `test_cf01_five_dynamic_extensions_and_historical_isolation` verified all 5 extensions, `403` unauthorized, and historical isolation |
 | 16.2 | Stage 7 / P2.2 | Dashboard KPI reconciliation (`G1`/`G3`) & bilingual EN/TA workflow validation | 15.1–15.3 | VERIFIED | Added `pending_assessments` to `GET /v1/metrics/kpi` + `DashboardPage.tsx` + EN/TA locales; restored Matte Deep Navy (`#0F223D`) & Crisp White tokens (zero glow/neon); `test_ds01_dashboard.py`, `phase16_dashboard_and_i18n.test.tsx` (4/4), `i18n.test.ts` (2/2), `vitest` 8/8 files (31/31) |
-| 16.3 | Stage 7 / P2.3 | Joined end-to-end acceptance suite (`E2E-01`, `E2E-02`) replacing stubs | 11.1–15.3 | PENDING | |
-| 17.1 | Stage 8 / B1 | Phase 10 B1 runtime isolation & environment configuration (district/state) | Approved target | PENDING | |
-| 17.2 | Stage 8 / B2 | Phase 10 B2 protected local storage & evidence policies (district/state) | 11.2 | PENDING | |
-| 17.3 | Stage 8 / B3 | Phase 10 B3 approved local AI deployment & manifest hashes (district/state) | 14.4 | PENDING | |
-| 17.4 | Stage 8 / B4 | Phase 10 B4 backup, restore (RPO<=900s, RTO<=14400s) & audit chain (district/state) | 12.3 | PENDING | |
-| 17.5 | Stage 8 / B5 | Phase 10 B5 state-level HA & failover across 6 stateful services | HA cluster | PENDING | |
-| 17.6 | Stage 8 / B6 | Phase 10 B6 production-equivalent synthetic workflow (district/state) | Phases 11–16 | PENDING | |
-| 17.7 | Stage 8 / B7.1 | Phase 10 B7.1 authentication & session acceptance | Keycloak/OPA | PENDING | |
-| 17.8 | Stage 8 / B7.2+B7.3 | Phase 10 B7.2 four-eyes acceptance & B7.3 complaint lookup/tracking | 12.2, 13.1–13.2 | PENDING | |
-| 17.9 | Stage 8 / B7.4+B7.5 | Phase 10 B7.4 graph/hypothesis & B7.5 evidence discovery/downloads | 11.2, 14.5 | PENDING | |
-| 17.10 | Stage 8 / B7.6 | Phase 10 B7.6 bilingual end-to-end acceptance & release decision | 16.2–16.3 | PENDING | |
+| 16.3 | Stage 7 / P2.3 | Joined end-to-end acceptance suite (`E2E-01`, `E2E-02`) replacing stubs | 11.1–15.3 | VERIFIED (API) | `test_phase17_joined_e2e_api.py` (`E2E-01 [en]`/`[ta]`, `E2E-02`) + `test_out01` + `test_phase15_rv01` 5/5 PASS on real PG+OPA+LibreOffice; live Keycloak+Temporal+NATS+Playwright UI without `scripts/b76_worker.py` shortcut remains open under `17.10`/`B7.6` |
+| 17.1 | Stage 8 / B1 | Phase 10 B1 runtime isolation & environment configuration (district/state) | Approved target | PARTIAL | OPA 17/17, `check-licenses.py` 154/154 (0 disallowed), zone/integrity 6/6, GitHub CI run `52329433919` (`e41ace3`). Windows lacks `runsc` (gVisor) and local `bandit`/`semgrep`/`gitleaks`/`trivy`/`syft`/`grype`/`cosign` CLIs |
+| 17.2 | Stage 8 / B2 | Phase 10 B2 protected local storage & evidence policies (district/state) | 11.2 | PARTIAL | Local WORM + Ed25519 manifests + 1-byte tamper detection + RBAC + B4 3/3 SHA-256 reconciliation PASS; production Ceph RGW S3 Object Lock pending target site |
+| 17.3 | Stage 8 / B3 | Phase 10 B3 approved local AI deployment & manifest hashes (district/state) | 14.4 | OPEN | `eval/run_eval.py` offline 2,000-sample gate PASS; `models/manifest.yaml` keeps 3 `Qwen*` `weights_sha256: null` fail-closed pending packaged GPU weights |
+| 17.4 | Stage 8 / B4 | Phase 10 B4 backup, restore (RPO<=900s, RTO<=14400s) & audit chain (district/state) | 12.3 | PARTIAL | Disposable drill PASS (`RPO=6.228s`, `RTO=23.96s`, 3/3 SHA-256, `pgcrypto` decrypt, `D-F05` 31-row copy `valid=true`); pilot DB `repair_audit_chain.py APPLY=1` & state DR remain operator steps |
+| 17.5 | Stage 8 / B5 | Phase 10 B5 state-level HA & failover across 6 stateful services | HA cluster | OPEN | Single-node Windows host cannot validate multi-node HA failover across PostgreSQL/Temporal/NATS/Valkey/Keycloak/OpenBao |
+| 17.6 | Stage 8 / B6 | Phase 10 B6 production-equivalent synthetic workflow (district/state) | Phases 11–16 | PARTIAL | 10k XLSX ingest `<120s` PASS (`177.39s` pytest), extract `0.971 ms`/complaint, `libs` cov `86.78%`, `E2E-01`/`E2E-02` PASS. API read steady-state `p95=1622.5ms` (EN) / `1008.7ms` (TA) on WSL2 bind-mount (`>500ms` NFR); bare-metal Locust pending |
+| 17.7 | Stage 8 / B7.1 | Phase 10 B7.1 authentication & session acceptance | Keycloak/OPA | PARTIAL | JWT validation + OPA 17/17 + `OPAClient` connection pooling + `require_recent_auth` PASS; live Keycloak realm browser login pending site stack |
+| 17.8 | Stage 8 / B7.2+B7.3 | Phase 10 B7.2 four-eyes acceptance & B7.3 complaint lookup/tracking | 12.2, 13.1–13.2 | PARTIAL | Four-eyes `403` self-approval & `200` independent `legal_reviewer` PASS in `E2E-01` & `test_phase15_rv01`; live multi-container UI tracking pending `B7.6` |
+| 17.9 | Stage 8 / B7.4+B7.5 | Phase 10 B7.4 graph/hypothesis & B7.5 evidence discovery/downloads | 11.2, 14.5 | PARTIAL | `test_b74_graph_review`, `test_phase13b_pending_items`, `test_phase4_evidence_api`, and `E2E-01` DOCX/PDF download verification PASS; live multi-container UI pending `B7.6` |
+| 17.10 | Stage 8 / B7.6 | Phase 10 B7.6 bilingual end-to-end acceptance & release decision | 16.2–16.3 | PARTIAL | `docs/TRACE_RELEASE_QUALIFICATION.md` published (`CONDITIONAL GO — SITE INFRA PENDING`). Live Keycloak+Temporal+NATS+Playwright UI (`b76.spec.ts` without `scripts/b76_worker.py` shortcut) remains open |
 
 ---
 
@@ -243,34 +243,34 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 ## 4. Mandatory Final End-to-End Runs (`E2E-01` & `E2E-02`)
 
 ### E2E-01 — Successful Investigation (16 sub-checks)
-- [ ] **E2E-01.1** (`PENDING`) Import `SYN-001` through the actual intake interface.
-- [ ] **E2E-01.2** (`PENDING`) Extract and attribute the reported indicators.
-- [ ] **E2E-01.3** (`PENDING`) Create the correct registry and graph associations.
-- [ ] **E2E-01.4** (`PENDING`) Execute controlled local capture with redirect.
-- [ ] **E2E-01.5** (`PENDING`) Collect deterministic domain and intelligence observations.
-- [ ] **E2E-01.6** (`PENDING`) Perform passive payment analysis.
-- [ ] **E2E-01.7** (`PENDING`) Calculate the expected score and classifications.
-- [ ] **E2E-01.8** (`PENDING`) Verify all 24 Section C values.
-- [ ] **E2E-01.9** (`PENDING`) Attempt notice generation while Pending and confirm denial.
-- [ ] **E2E-01.10** (`PENDING`) Perform eligible human verification.
-- [ ] **E2E-01.11** (`PENDING`) Persist `Synthetic evidence reviewed`.
-- [ ] **E2E-01.12** (`PENDING`) Generate and independently validate DOCX and PDF drafts.
-- [ ] **E2E-01.13** (`PENDING`) Advance the monitoring clock.
-- [ ] **E2E-01.14** (`PENDING`) Detect the significant synthetic change.
-- [ ] **E2E-01.15** (`PENDING`) Verify alert and filtered exports.
-- [ ] **E2E-01.16** (`PENDING`) Reconcile the complaint ID, evidence references and audit history throughout.
+- [x] **E2E-01.1** (`VERIFIED (API)`) Import `SYN-001` through `POST /v1/ingest/batches` (live browser `IngestPage.tsx` pending `B7.6`).
+- [x] **E2E-01.2** (`VERIFIED`) Extract and attribute reported indicators (`victim@demo` excluded from `indicator`).
+- [ ] **E2E-01.3** (`PARTIAL`) Registry row created in `E2E-01`; graph associations covered separately in `test_phase13b` / `test_phase14`.
+- [ ] **E2E-01.4** (`PARTIAL`) Signed WORM capture + `dom_html` + `enclave_job` verified in `E2E-01`; live Chromium `scam-range` `302`→`200` proved separately in Phase 13b (`CA01_LIVE_OK`).
+- [x] **E2E-01.5** (`VERIFIED (fixture)`) Deterministic domain (`Fixture Host` / `192.0.2.10` / `30 days`) and TI (`not_found` / `Fixture intelligence feed`) observations recorded.
+- [ ] **E2E-01.6** (`PARTIAL`) Passive payment scoring (`UPI`, `Not Identified`) verified in `E2E-01`; full QR/OCR/16-flag analyzer proved in Phase 13 `test_ws_c`.
+- [x] **E2E-01.7** (`VERIFIED`) Oracle score (`50.0%` raw, `60.0%` weighted, `high`, `0.80` mock confidence).
+- [x] **E2E-01.8** (`VERIFIED`) Section C values verified across API/CSV/XLSX in `E2E-01` + all 24 exact fields in `test_out01` + rendered UI parity in `phase16_dashboard_and_i18n.test.tsx`.
+- [x] **E2E-01.9** (`VERIFIED`) Pending notice attempt returns `409` with zero `Action`/`Document` artifacts.
+- [x] **E2E-01.10** (`VERIFIED`) Eligible human verification (`POST /v1/verifications`, `confirmed`, `job_recruitment_scam`).
+- [x] **E2E-01.11** (`VERIFIED`) Persist `Synthetic evidence reviewed` (EN) and Tamil equivalent across API, CSV, and XLSX.
+- [x] **E2E-01.12** (`VERIFIED`) EN & TA DOCX + real LibreOffice PDF independently parsed (`python-docx`/`pypdf`, `"DRAFT"`/`"வரைவு"`, Tamil glyphs) + four-eyes (`403` self / `200` independent).
+- [ ] **E2E-01.13** (`PARTIAL`) +6h snapshot clock advanced in `E2E-01`; Temporal schedule restart replay proved separately in Phase 16 `test_mo01_mo02_schedule_restart_exports_and_phase14_sql`.
+- [x] **E2E-01.14** (`VERIFIED`) Payment-ID rotation detected (`payment_identifiers`); unchanged snapshot yields `()`.
+- [ ] **E2E-01.15** (`PARTIAL`) Filtered CSV/XLSX export parity verified in `E2E-01`; alert dedup + monitoring export parity proved separately in Phase 16.
+- [x] **E2E-01.16** (`VERIFIED`) Complaint ref, `shot.sha256`, `/v1/audit`, `/v1/audit/verify-chain`, and `AuditService.verify_chain().valid == True` reconciled end-to-end.
 
 ### E2E-02 — Unavailable Evidence and Blocked Notice (10 sub-checks)
-- [ ] **E2E-02.1** (`PENDING`) Import a synthetic complaint with an unavailable fixture.
-- [ ] **E2E-02.2** (`PENDING`) Persist the correct capture failure.
-- [ ] **E2E-02.3** (`PENDING`) Preserve the investigation for human review.
-- [ ] **E2E-02.4** (`PENDING`) Display unavailable evidence.
-- [ ] **E2E-02.5** (`PENDING`) Avoid unsupported low-risk or benign conclusions.
-- [ ] **E2E-02.6** (`PENDING`) Preserve an appropriate pending verification state.
-- [ ] **E2E-02.7** (`PENDING`) Attempt notice generation.
-- [ ] **E2E-02.8** (`PENDING`) Confirm no DOCX, PDF or final artifact is created.
-- [ ] **E2E-02.9** (`PENDING`) Confirm the denial reason and audit event.
-- [ ] **E2E-02.10** (`PENDING`) Verify that no external action occurred.
+- [x] **E2E-02.1** (`VERIFIED (API)`) Import `SYN-E2E02` (`trace-unavailable.test`) via `POST /v1/ingest/batches`.
+- [ ] **E2E-02.2** (`PARTIAL`) `F01_UNAVAILABLE` persisted inside API-only `E2E-02`; live failure classifier proved across all 10 scenarios in Phase 13 `test_ws_a`.
+- [x] **E2E-02.3** (`VERIFIED`) Investigation preserved for human review (`pending`).
+- [x] **E2E-02.4** (`VERIFIED`) `evidence_available == False`, `failure_code == "F01_UNAVAILABLE"`.
+- [x] **E2E-02.5** (`VERIFIED`) `risk_level == "unknown"`, `red_flag_percentage is None`, `suspicious_payment_indicator == "Unknown"` (zero false-low/benign conclusions).
+- [x] **E2E-02.6** (`VERIFIED`) `human_verification_status == "pending"`.
+- [x] **E2E-02.7** (`VERIFIED`) Notice generation attempted via `POST /v1/actions/{id}/notice`.
+- [x] **E2E-02.8** (`VERIFIED`) Returns `409`; zero `Action`/`Document`/WORM artifacts created.
+- [x] **E2E-02.9** (`VERIFIED`) Denial status (`409`) and valid hash-chained audit chain verified.
+- [x] **E2E-02.10** (`VERIFIED`) Zero external transmission or autonomous action occurred.
 
 ---
 
@@ -278,29 +278,29 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 
 | Run | Gate | Profile | Status | Evidence URI |
 |---|---|---|---|---|
-| P10-01 | B1 | district | PENDING | |
-| P10-02 | B1 | state | PENDING | |
-| P10-03 | B2 | district | PENDING | |
-| P10-04 | B2 | state | PENDING | |
-| P10-05 | B3 | district | PENDING | |
-| P10-06 | B3 | state | PENDING | |
-| P10-07 | B6 | district | PENDING | |
-| P10-08 | B6 | state | PENDING | |
-| P10-09 | B5 | state | PENDING | |
-| P10-10 | B7 | district | PENDING | |
-| P10-11 | B7 | state | PENDING | |
-| P10-12 | B4 | district | PENDING | |
-| P10-13 | B4 | state | PENDING | |
+| P10-01 | B1 | district | PARTIAL | `docs/TRACE_RELEASE_QUALIFICATION.md#b1-runtime-isolation-and-supply-chain` |
+| P10-02 | B1 | state | OPEN | `docs/TRACE_RELEASE_QUALIFICATION.md#b1-runtime-isolation-and-supply-chain` |
+| P10-03 | B2 | district | PARTIAL | `docs/TRACE_RELEASE_QUALIFICATION.md#b2-evidence-storage-and-worm` |
+| P10-04 | B2 | state | OPEN | `docs/TRACE_RELEASE_QUALIFICATION.md#b2-evidence-storage-and-worm` |
+| P10-05 | B3 | district | OPEN | `models/manifest.yaml;eval/reports/eval_report.md` |
+| P10-06 | B3 | state | OPEN | `models/manifest.yaml` |
+| P10-07 | B6 | district | PARTIAL | `apps/api/tests/test_phase17_joined_e2e_api.py;docs/TRACE_RELEASE_QUALIFICATION.md#b6-performance-and-load` |
+| P10-08 | B6 | state | OPEN | `docs/TRACE_RELEASE_QUALIFICATION.md#b6-performance-and-load` |
+| P10-09 | B5 | state | OPEN | `docs/TRACE_RELEASE_QUALIFICATION.md#b5-state-ha-and-failover` |
+| P10-10 | B7 | district | PARTIAL | `apps/api/tests/test_phase17_joined_e2e_api.py;apps/api/tests/test_phase7_verification_notices_exports.py` |
+| P10-11 | B7 | state | OPEN | `apps/web/live/b76.spec.ts;scripts/b76_worker.py` |
+| P10-12 | B4 | district | PARTIAL | `results/audit_chain_verification_phase11.md` |
+| P10-13 | B4 | state | OPEN | `results/audit_chain_verification_phase11.md` |
 
 ---
 
 ## 6. Summary Counts
 
-- **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING` (full cross-phase closure in Phases 13–17)
-- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **18 `VERIFIED`** (`11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step], `13.1`–`13.3`, `14.1`–`14.3`, `14.5`, `15.1`–`15.3`, `16.1`–`16.2`), **1 `PARTIAL`** (`14.4` — code/gates done, real GPU weight hashes pending `B3`), **11 `PENDING`** (`16.3`, `17.1`–`17.10`)
-- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **125 `VERIFIED` (`11` in Phase 11, `22` in Phase 12, `17` in Phase 13, `15` in Phase 13b, `33` in Phase 15, `27` in Phase 16: `6.1.1`–`6.1.7`, `6.9.3`, `6.11.1`–`6.11.12`, `6.12.1`–`6.12.7`)**, **1 `PENDING`** (`6.12.8` local GPU inference with external connectivity disabled)
-- **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — 26 `PENDING`
-- **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — 13 `PENDING`
+- **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 31 implemented & verified against disposable/unit stacks; `SYS-12` (live GPU weights `B3`) and multi-node HA remain site-infra pending
+- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **19 `VERIFIED`** (`11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step], `13.1`–`13.3`, `14.1`–`14.3`, `14.5`, `15.1`–`15.3`, `16.1`–`16.3` [`16.3` API/DB/OPA/LibreOffice]), **9 `PARTIAL`** (`14.4`, `17.1`, `17.2`, `17.4`, `17.6`–`17.10`), **2 `OPEN`** (`17.3` `B3`, `17.5` `B5`)
+- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **125 `VERIFIED`**, **1 `PENDING`** (`6.12.8` local GPU inference with external connectivity disabled)
+- **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — **20 `VERIFIED`**, **6 `PARTIAL`** (`E2E-01.3`, `E2E-01.4`, `E2E-01.6`, `E2E-01.13`, `E2E-01.15`, `E2E-02.2`)
+- **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — **5 `PARTIAL`** (`B1`/`B2`/`B4`/`B6`/`B7` district), **8 `OPEN`** (`B3` district + all `state` profiles incl. `B5`)
 
 ## 7. Phase 11 Verification Evidence (`P0.1`–`P0.6`)
 
@@ -401,3 +401,26 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
   2. `tokens.css` / `workspace.css` had drifted to neon cyan `#38bdf8` / `#0a0f1c` / `--shadow-glow`; restored Matte Deep Navy (`#0F223D`) & Crisp White (`#FFFFFF` / `#F8FAFC`).
   3. `durable_activities.py` previously queried only `config_type == "ruleset"` (missed `"rulesets"`) and emitted duplicate `Alert` rows on replayed observations; fixed both.
   4. `exports_config.py` `get_unit_kpis()` omitted `pending_assessments`; added and wired into `DashboardPage.tsx` with EN/TA translations.
+
+## 14. Phase 17 Verification Evidence (`P2.3`, `B1`–`B7.6` / `16.3`, `17.1`–`17.10`)
+
+- **Verdict**: `CONDITIONAL GO (PROTOTYPE / DEMO READY; SITE INFRA PENDING FOR PRODUCTION)` — full report in [TRACE_RELEASE_QUALIFICATION.md](TRACE_RELEASE_QUALIFICATION.md) and `docs/phase10_runs.csv`.
+- `ruff check .` & `ruff format --check .`: **All checks passed, 259 files already formatted**
+- `mypy --strict libs`: **Success: no issues found in 55 source files**
+- `mypy libs apps scam-range`: **Success: no issues found in 178 source files**
+- `pytest libs/ --cov=libs --cov-fail-under=80`: **37/37 PASS, `86.78%` coverage**
+- `apps/web` (`npm run typecheck && npm run lint && npm run build`): **PASS** (offline-bundled fonts)
+- `opa test /policies -v`: **17/17 PASS**
+- `scripts/check-licenses.py`: **PASS (`154` packages, `0` disallowed)**
+- `tests/security/test_safety_integrity_and_zones.py`: **6/6 PASS**
+- `eval/run_eval.py`: **PASS (`2000` samples, `offline_deterministic_eval`, `rule_baseline`, `gate_passed: true`)**
+- Performance: extraction `0.971 ms`/complaint (`<50ms`); 10k XLSX ingest `<120s` PASS (`177.39s` full pytest); `OPAClient` weakref pooling cut OPA call `473.2ms` → `52.9–70.0ms` (~8×); steady-state `GET /v1/indicators/{id}` `p95` = `1622.5ms` (EN) / `1008.7ms` (TA) on WSL2 bind-mount (above `500ms` NFR; bare-metal Locust pending `B6`)
+- Joined API integration suite (`trace-api:latest`, disposable PG `0010_bind_capture_refs` + OPA + LibreOffice): **5/5 PASS**
+  - `test_e2e01_joined_api_en_ta_full_lifecycle[en]`: **PASS (`47.10s`)**
+  - `test_e2e01_joined_api_en_ta_full_lifecycle[ta]`: **PASS (`44.53s`)**
+  - `test_e2e02_joined_api_unavailable_blocked_notice`: **PASS (`26.10s`)**
+  - `test_out01_section_c_24_fields_and_insufficient_evidence_states`: **PASS (`35.47s`)**
+  - `test_phase15_rv01_controls_and_bilingual_libreoffice_drafts`: **PASS (`30.98s`)**
+- Real regression fixed: updated 7 legacy `"job_offer_fraud"` literals in `apps/api/tests/test_phase7_verification_notices_exports.py` to canonical `"job_recruitment_scam"`.
+- Missing host CLIs documented honestly: `bandit`, `semgrep`, `gitleaks`, `trivy`, `syft`, `grype`, `cosign`, `locust`, `opa` (ran via Docker).
+- Site-infra blockers kept `PARTIAL`/`OPEN`: `B1` (Linux `runsc`/Cosign), `B2` (Ceph RGW Object Lock), `B3` (GPU weights `weights_sha256: null`), `B4` (pilot `repair_audit_chain.py APPLY=1` & state DR), `B5` (multi-node HA), `B6` (bare-metal Locust `<500ms`), `B7.6` (live Keycloak+Temporal+NATS+Playwright UI without `scripts/b76_worker.py` shortcut).

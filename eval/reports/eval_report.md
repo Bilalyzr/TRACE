@@ -1,6 +1,8 @@
 # TRACE Evaluation & Quality Gate Report
 
-- **Generated**: `2026-12-24T04:31:09.526041+00:00`
+- **Generated**: `2026-12-29T16:29:42.257586+00:00`
+- **Evaluation Mode**: `offline_deterministic_eval`
+- **Classification Eval Mode**: `rule_baseline`
 - **Samples Evaluated**: `2000`
 - **Overall Gate Passed**: **`True`**
 
