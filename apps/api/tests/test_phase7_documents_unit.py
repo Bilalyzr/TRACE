@@ -13,6 +13,7 @@ from trace_api.documents import (
     REQUIRED_APPENDIX_B_FIELDS,
     REQUIRED_BSA_CERTIFICATE_FIELDS,
     NoticeValidationError,
+    PdfRendererUnavailableError,
     convert_docx_to_pdf,
     ensure_default_templates,
     extract_docx_text,
@@ -63,22 +64,35 @@ def test_render_docx_fails_on_empty_mandatory_field(tmp_path: Path) -> None:
         render_docx_from_template(tpls["sec79_en"], ctx)
 
 
-def test_render_english_tamil_and_bsa_certificate(tmp_path: Path) -> None:
+def test_render_english_tamil_and_bsa_certificate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tpls = ensure_default_templates(tmp_path / "templates")
     ctx = _sample_appendix_b_context()
 
-    en_bytes = render_docx_from_template(tpls["sec79_en"], ctx)
+    en_bytes = render_docx_from_template(tpls["sec79_en"], ctx, is_draft=True, draft_language="en")
     en_text = extract_docx_text(en_bytes)
+    assert "DRAFT" in en_text
     assert "TNCCW/2026/0001/v1" in en_text
     assert "investment_trading_scam" in en_text
 
-    ta_bytes = render_docx_from_template(tpls["sec79_ta"], ctx)
+    ta_bytes = render_docx_from_template(tpls["sec79_ta"], ctx, is_draft=True, draft_language="ta")
     ta_text = extract_docx_text(ta_bytes)
     assert "தமிழ்நாடு காவல்துறை" in ta_text
+    assert "வரைவு" in ta_text
+    assert "DRAFT" in ta_text
     assert "TNCCW/2026/0001/v1" in ta_text
 
-    pdf_bytes, _engine = convert_docx_to_pdf(en_bytes)
-    assert pdf_bytes.startswith(b"%PDF")
+    monkeypatch.delenv("TRACE_ALLOW_FALLBACK_PDF", raising=False)
+    try:
+        pdf_bytes, engine = convert_docx_to_pdf(en_bytes)
+        assert engine == "libreoffice"
+        assert pdf_bytes.startswith(b"%PDF")
+    except PdfRendererUnavailableError:
+        monkeypatch.setenv("TRACE_ALLOW_FALLBACK_PDF", "1")
+        pdf_bytes, engine = convert_docx_to_pdf(en_bytes)
+        assert engine == "fallback_pdf"
+        assert pdf_bytes.startswith(b"%PDF")
 
     bsa_ctx = {
         "certificate_no": "BSA63/2026/0001",

@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document as DocxDocument
-from docx.shared import Pt
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Pt, RGBColor
 
 # All 20 mandatory placeholders from PRD Appendix B
 REQUIRED_APPENDIX_B_FIELDS: tuple[str, ...] = (
@@ -86,11 +88,90 @@ def find_unfilled_placeholders(text: str) -> list[str]:
     return sorted(set(_UNFILLED_PLACEHOLDER_RE.findall(text)))
 
 
+DRAFT_BANNER_EN = "STATUS: DRAFT — NOT FOR EXTERNAL TRANSMISSION (HUMAN APPROVAL REQUIRED)"
+DRAFT_BANNER_TA = "நிலை: வரைவு (DRAFT) — வெளிப்புற அனுப்புகைக்கு அல்ல (மனித ஒப்புதல் தேவை)"
+
+
+def _set_bilingual_rfonts(
+    rpr_parent: Any, *, ascii_font: str = "Noto Sans", cs_font: str = "Noto Sans Tamil"
+) -> None:
+    """Bind Latin (ascii/hAnsi) and Tamil Complex Script (cs) fonts explicitly in OOXML."""
+    rpr = rpr_parent.get_or_add_rPr()
+    rfonts = rpr.find(qn("w:rFonts"))
+    if rfonts is None:
+        rfonts = OxmlElement("w:rFonts")
+        rpr.insert(0, rfonts)
+    rfonts.set(qn("w:ascii"), ascii_font)
+    rfonts.set(qn("w:hAnsi"), ascii_font)
+    rfonts.set(qn("w:eastAsia"), ascii_font)
+    rfonts.set(qn("w:cs"), cs_font)
+
+
+def _normalize_docx_bilingual_fonts(doc: Any) -> None:
+    """Ensure every style and run separates Noto Sans (Latin) from Noto Sans Tamil (CS)."""
+    for style_name in ("Normal", "Heading 1", "Heading 2"):
+        if style_name in doc.styles:
+            _set_bilingual_rfonts(doc.styles[style_name]._element)
+    for p in doc.paragraphs:
+        for run in p.runs:
+            _set_bilingual_rfonts(run._r)
+    for tbl in doc.tables:
+        for row in tbl.rows:
+            for cell in row.cells:
+                for p in cell.paragraphs:
+                    for run in p.runs:
+                        _set_bilingual_rfonts(run._r)
+    for section in doc.sections:
+        for p in section.header.paragraphs:
+            for run in p.runs:
+                _set_bilingual_rfonts(run._r)
+
+
+def inject_draft_watermark(docx_bytes: bytes, *, language: str = "en") -> bytes:
+    """Inject a visible DRAFT banner in the body top and page header of rendered DOCX bytes."""
+    doc = DocxDocument(io.BytesIO(docx_bytes))
+    is_ta = language.lower() == "ta"
+    banner_text = DRAFT_BANNER_TA if is_ta else DRAFT_BANNER_EN
+    banner_color = RGBColor(0x9F, 0x12, 0x39)
+
+    if doc.paragraphs:
+        banner_p = doc.paragraphs[0].insert_paragraph_before("")
+    else:
+        banner_p = doc.add_paragraph("")
+    banner_run = banner_p.add_run(banner_text)
+    banner_run.bold = True
+    banner_run.font.size = Pt(10)
+    banner_run.font.color.rgb = banner_color
+    _set_bilingual_rfonts(banner_run._r)
+
+    for section in doc.sections:
+        hdr = section.header
+        hp = hdr.paragraphs[0] if hdr.paragraphs else hdr.add_paragraph("")
+        hp.text = ""
+        hrun = hp.add_run(banner_text)
+        hrun.bold = True
+        hrun.font.size = Pt(9)
+        hrun.font.color.rgb = banner_color
+        _set_bilingual_rfonts(hrun._r)
+
+    # Also enforce proper Latin vs Tamil Complex Script font bindings across custom templates.
+    _normalize_docx_bilingual_fonts(doc)
+
+    out = io.BytesIO()
+    doc.save(out)
+    return out.getvalue()
+
+
 def _apply_font(doc: Any, font_name: str) -> None:
     for style_name in ("Normal", "Heading 1", "Heading 2"):
         if style_name in doc.styles:
             style = doc.styles[style_name]
             style.font.name = font_name
+            _set_bilingual_rfonts(
+                style._element,
+                ascii_font="Noto Sans",
+                cs_font="Noto Sans Tamil",
+            )
             if style_name == "Normal":
                 style.font.size = Pt(11)
 
@@ -174,7 +255,7 @@ def build_sec79_tamil_template(out_path: Path) -> Path:
     for line in lines:
         p = doc.add_paragraph(line)
         for run in p.runs:
-            run.font.name = "Noto Sans Tamil"
+            _set_bilingual_rfonts(run._r, ascii_font="Noto Sans", cs_font="Noto Sans Tamil")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_path))

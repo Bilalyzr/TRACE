@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import importlib.util
 import io
 import json
@@ -21,6 +22,7 @@ import pytest
 import stix2
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from docx import Document as DocxDocument
 from pypdf import PdfReader
 from sqlalchemy import select, text
 from trace_api.auth.jwt import JWKSCache, get_jwks_cache
@@ -1123,17 +1125,119 @@ async def test_ti01_five_blacklist_states_and_source_lookup() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no02_blocked_notice_states_return_non_200() -> None:
-    """NO-02: pending, rejected, benign, no-evidence, and unauthorized notice requests fail."""
+async def test_no02_blocked_notice_states_return_non_200(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NO-02: all 7 pre-generation blocks fail and leave zero Action/Document/WORM artifacts."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(key.public_key())
     analyst_tok = _token(key, user_id="usr-anl-no02", role="analyst", unit="cyber-chennai")
     unauth_tok = _token(key, user_id="usr-cfg-no02", role="config_admin", unit="cyber-chennai")
 
+    ed_key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv(
+        "TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX", ed_key.public_key().public_bytes_raw().hex()
+    )
+    worm_root = tmp_path / "worm-no02"
+    monkeypatch.setenv("TRACE_EVIDENCE_DIR", str(worm_root))
+    empty_tpl_dir = tmp_path / "empty-templates"
+    empty_tpl_dir.mkdir(parents=True, exist_ok=True)
+
     sessions = get_app_sessionmaker()
     created_ids: list[Any] = []
+    batch_id = uuid4()
+
+    async def _seed_signed_capture_with_art(
+        sess: Any, *, iid: Any, url: str, cap_ts: datetime
+    ) -> tuple[Any, str]:
+        store = WORMStore()
+        cap_id = uuid4()
+        job_id = uuid4()
+        shot = store.write_bytes(b"\x89PNG\r\n\x1a\nfake-shot", namespace="evidence", ext="png")
+        manifest = build_and_sign_manifest(
+            capture_id=cap_id,
+            job_id=job_id,
+            target_url=url,
+            final_url=url,
+            artefacts=[
+                EvidenceArtifactEntry(
+                    artifact_type="screenshot_desktop",
+                    filename="desktop.png",
+                    sha256=shot.sha256,
+                    size_bytes=shot.size_bytes,
+                    storage_key=shot.storage_key,
+                )
+            ],
+            private_key=ed_key,
+            captured_at=cap_ts,
+        )
+        m_stored = store.write_bytes(
+            manifest.model_dump_json().encode("utf-8"), namespace="evidence", ext="json"
+        )
+        sess.add(
+            Capture(
+                id=cap_id,
+                indicator_id=iid,
+                job_id=job_id,
+                target_url=url,
+                final_url=url,
+                http_status=200,
+                captured_at=cap_ts,
+            )
+        )
+        await sess.flush()
+        sess.add_all(
+            [
+                Artifact(
+                    id=uuid4(),
+                    capture_id=cap_id,
+                    artifact_type="screenshot_desktop",
+                    sha256=shot.sha256,
+                    size_bytes=shot.size_bytes,
+                    storage_uri=shot.storage_uri,
+                    quarantine_status="clean",
+                ),
+                Artifact(
+                    id=uuid4(),
+                    capture_id=cap_id,
+                    artifact_type="manifest",
+                    sha256=m_stored.sha256,
+                    size_bytes=m_stored.size_bytes,
+                    storage_uri=m_stored.storage_uri,
+                    quarantine_status="clean",
+                ),
+            ]
+        )
+        await sess.flush()
+        return cap_id, shot.sha256
+
+    def _worm_file_count() -> int:
+        return sum(1 for p in worm_root.rglob("*") if p.is_file()) if worm_root.exists() else 0
+
     try:
+        t0 = datetime(2027, 1, 1, 10, 0, tzinfo=UTC)
         async with sessions.begin() as sess:
+            sess.add(
+                IngestBatch(
+                    id=batch_id,
+                    source_name="no02.csv",
+                    unit="cyber-chennai",
+                    district="chennai",
+                    file_sha256="a" * 64,
+                    storage_uri="worm://evidence/aa/no02.csv",
+                    mapping_profile="ncrp_standard",
+                    schema_confirmed=True,
+                    record_count=2,
+                    accepted_count=2,
+                    rejected_count=0,
+                    duplicate_count=0,
+                    status="completed",
+                    created_by="usr-sup-no02",
+                )
+            )
+            await sess.flush()
+
+            # 0: pending, 1: rejected, 2: benign, 3: confirmed (no evidence)
             for idx, vstatus in enumerate(
                 ("pending", "rejected", "benign_false_positive", "confirmed")
             ):
@@ -1149,35 +1253,216 @@ async def test_no02_blocked_notice_states_return_non_200() -> None:
                     )
                 )
                 await sess.flush()
-                sess.add(
-                    Assessment(
-                        indicator_id=iid,
-                        fraud_category="job_offer_fraud",
-                        risk_score=75.0,
-                        verification_status=vstatus,
-                        verified_by="usr-sup-no02" if vstatus == "confirmed" else None,
-                        unit="cyber-chennai",
-                        district="chennai",
-                    )
+                ass_row = Assessment(
+                    id=uuid4(),
+                    indicator_id=iid,
+                    fraud_category="job_offer_fraud",
+                    risk_score=75.0,
+                    verification_status=vstatus,
+                    verified_by="usr-sup-no02" if vstatus == "confirmed" else None,
+                    unit="cyber-chennai",
+                    district="chennai",
                 )
+                sess.add(ass_row)
+                await sess.flush()
+                if vstatus == "confirmed":
+                    sess.add(
+                        Verification(
+                            assessment_id=ass_row.id,
+                            verifier_id="usr-sup-no02",
+                            decision="confirmed",
+                            notes="Confirmed without capture evidence",
+                        )
+                    )
 
+            # 4: confirmed + valid signed evidence (used for missing-template & unauthorized checks)
+            ind_tpl = uuid4()
+            created_ids.append(ind_tpl)
+            url_tpl = f"https://no02-tpl-{ind_tpl.hex[:6]}.in/"
+            sess.add(
+                Indicator(
+                    id=ind_tpl,
+                    indicator_type="url",
+                    canonical_value=url_tpl,
+                    unit="cyber-chennai",
+                    district="chennai",
+                )
+            )
+            await sess.flush()
+            c_tpl = Complaint(
+                id=uuid4(),
+                batch_id=batch_id,
+                external_ref=f"NCRP-NO02-TPL-{ind_tpl.hex[:6]}",
+                ncrp_id=f"NCRP-NO02-TPL-{ind_tpl.hex[:6]}",
+                unit="cyber-chennai",
+                district="chennai",
+            )
+            sess.add(c_tpl)
+            await sess.flush()
+            sess.add(Mention(complaint_id=c_tpl.id, indicator_id=ind_tpl, mention_role="suspect"))
+            cap_tpl_id, _ = await _seed_signed_capture_with_art(
+                sess, iid=ind_tpl, url=url_tpl, cap_ts=t0
+            )
+            ass_tpl = Assessment(
+                id=uuid4(),
+                indicator_id=ind_tpl,
+                capture_id=cap_tpl_id,
+                fraud_category="job_offer_fraud",
+                risk_score=75.0,
+                verification_status="confirmed",
+                verified_by="usr-sup-no02",
+                unit="cyber-chennai",
+                district="chennai",
+            )
+            sess.add(ass_tpl)
+            await sess.flush()
+            sess.add(
+                Verification(
+                    assessment_id=ass_tpl.id,
+                    capture_id=cap_tpl_id,
+                    verifier_id="usr-sup-no02",
+                    decision="confirmed",
+                    notes="Confirmed",
+                )
+            )
+
+            # 5: confirmed + newer capture after assessment.capture_id (stale verification)
+            ind_stale = uuid4()
+            created_ids.append(ind_stale)
+            url_stale = f"https://no02-stale-{ind_stale.hex[:6]}.in/"
+            sess.add(
+                Indicator(
+                    id=ind_stale,
+                    indicator_type="url",
+                    canonical_value=url_stale,
+                    unit="cyber-chennai",
+                    district="chennai",
+                )
+            )
+            await sess.flush()
+            c_stale = Complaint(
+                id=uuid4(),
+                batch_id=batch_id,
+                external_ref=f"NCRP-NO02-STL-{ind_stale.hex[:6]}",
+                ncrp_id=f"NCRP-NO02-STL-{ind_stale.hex[:6]}",
+                unit="cyber-chennai",
+                district="chennai",
+            )
+            sess.add(c_stale)
+            await sess.flush()
+            sess.add(
+                Mention(complaint_id=c_stale.id, indicator_id=ind_stale, mention_role="suspect")
+            )
+            cap_old_id, _ = await _seed_signed_capture_with_art(
+                sess, iid=ind_stale, url=url_stale, cap_ts=t0
+            )
+            await _seed_signed_capture_with_art(
+                sess, iid=ind_stale, url=url_stale, cap_ts=t0 + timedelta(hours=3)
+            )
+            ass_stale = Assessment(
+                id=uuid4(),
+                indicator_id=ind_stale,
+                capture_id=cap_old_id,
+                fraud_category="job_offer_fraud",
+                risk_score=75.0,
+                verification_status="confirmed",
+                verified_by="usr-sup-no02",
+                unit="cyber-chennai",
+                district="chennai",
+            )
+            sess.add(ass_stale)
+            await sess.flush()
+            sess.add(
+                Verification(
+                    assessment_id=ass_stale.id,
+                    capture_id=cap_old_id,
+                    verifier_id="usr-sup-no02",
+                    decision="confirmed",
+                    notes="Confirmed against older capture",
+                )
+            )
+
+        # Snapshot counts BEFORE attempting all 7 blocked draft requests.
+        async with sessions() as snap_s:
+            actions_before = int(await snap_s.scalar(text("SELECT count(*) FROM action")) or 0)
+            docs_before = int(await snap_s.scalar(text("SELECT count(*) FROM document")) or 0)
+        worm_before = _worm_file_count()
+
+        valid_facts = "Confirmed job fraud site soliciting registration fee via UPI."
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
-            for iid in created_ids:
+            # Blocks 1-4: pending, rejected, benign, missing evidence
+            for iid in created_ids[:4]:
                 resp = await client.post(
                     f"/v1/actions/{iid}/notice",
-                    json={"language": "en", "addressee_kind": "registrar"},
+                    json={
+                        "language": "en",
+                        "addressee_kind": "registrar",
+                        "justification_facts": valid_facts,
+                    },
                     headers={"Authorization": f"Bearer {analyst_tok}"},
                 )
-                assert resp.status_code not in (200, 201)
+                assert resp.status_code == 409
 
+            # Block 5: missing approved template
+            monkeypatch.setenv("TRACE_TEMPLATES_DIR", str(empty_tpl_dir))
+            pf_tpl = await client.post(
+                f"/v1/actions/{ind_tpl}/preflight",
+                json={
+                    "language": "en",
+                    "addressee_kind": "registrar",
+                    "justification_facts": valid_facts,
+                },
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert pf_tpl.status_code == 200
+            assert "template" in pf_tpl.json()["blockers"]
+            assert pf_tpl.json()["ready"] is False
+
+            tpl_resp = await client.post(
+                f"/v1/actions/{ind_tpl}/notice",
+                json={
+                    "language": "en",
+                    "addressee_kind": "registrar",
+                    "justification_facts": valid_facts,
+                },
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert tpl_resp.status_code == 422
+            monkeypatch.delenv("TRACE_TEMPLATES_DIR", raising=False)
+
+            # Block 6: unauthorized user
             unauth_resp = await client.post(
-                f"/v1/actions/{created_ids[-1]}/notice",
-                json={"language": "en", "addressee_kind": "registrar"},
+                f"/v1/actions/{ind_tpl}/notice",
+                json={
+                    "language": "en",
+                    "addressee_kind": "registrar",
+                    "justification_facts": valid_facts,
+                },
                 headers={"Authorization": f"Bearer {unauth_tok}"},
             )
             assert unauth_resp.status_code == 403
+
+            # Block 7: materially stale verification
+            stale_resp = await client.post(
+                f"/v1/actions/{ind_stale}/notice",
+                json={
+                    "language": "en",
+                    "addressee_kind": "registrar",
+                    "justification_facts": valid_facts,
+                },
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert stale_resp.status_code == 403
+            assert "stale" in stale_resp.text.lower()
+
+        async with sessions() as snap_after:
+            actions_after = int(await snap_after.scalar(text("SELECT count(*) FROM action")) or 0)
+            docs_after = int(await snap_after.scalar(text("SELECT count(*) FROM document")) or 0)
+        assert actions_after == actions_before
+        assert docs_after == docs_before
+        assert _worm_file_count() == worm_before
     finally:
         app.dependency_overrides.clear()
         async with sessions.begin() as cleanup:
@@ -1185,11 +1470,17 @@ async def test_no02_blocked_notice_states_return_non_200() -> None:
                 row = await cleanup.get(Indicator, iid)
                 if row is not None:
                     await cleanup.delete(row)
+            await cleanup.execute(
+                text("DELETE FROM complaint WHERE batch_id = :bid"), {"bid": batch_id}
+            )
+            b_row = await cleanup.get(IngestBatch, batch_id)
+            if b_row is not None:
+                await cleanup.delete(b_row)
 
 
 @pytest.mark.asyncio
 async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> None:
-    """OUT-01 / RV-01: Section C record exposes 24 fields, unknown when unassessed, & CSV cols."""
+    """OUT-01: all 24 Section C fields match identically across DB, API, CSV, and XLSX."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(key.public_key())
     sup_tok = _token(key, user_id="usr-sup-out01", role="supervisor", unit="cyber-chennai")
@@ -1197,6 +1488,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
     sessions = get_app_sessionmaker()
     ids: dict[str, Any] = {}
     empty_iid = uuid4()
+    formula_remark = "=SUM(1,1) Synthetic evidence reviewed"
     try:
         async with sessions.begin() as sess:
             ids = await seed_synthetic_fixtures(sess, unit="cyber-chennai", district="chennai")
@@ -1208,6 +1500,15 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
                     unit="cyber-chennai",
                     district="chennai",
                 )
+            )
+            # State (a): reset SYN-ORACLE to pre-review pending so we verify pre & post review.
+            oracle_ass = await sess.get(Assessment, ids["syn_oracle_assessment_id"])
+            assert oracle_ass is not None
+            oracle_ass.verification_status = "pending"
+            oracle_ass.verified_by = None
+            await sess.execute(
+                text("DELETE FROM verification WHERE assessment_id = :aid"),
+                {"aid": ids["syn_oracle_assessment_id"]},
             )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -1244,6 +1545,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
                 "payment_risk_percentage",
                 "red_flag_percentage",
                 "applicable_criteria_count",
+                "raw_red_flag_percentage",
                 "weighted_risk_score",
                 "risk_level",
                 "ai_confidence",
@@ -1254,24 +1556,54 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
                 "captured_at",
             ):
                 assert field in rec1
+            assert rec1["captured_at"] == "2027-01-01T10:00:00Z"
 
-            # SYN-ORACLE oracle value assertions
+            # State (a): SYN-ORACLE pre-review
+            r_pre = await client.get(
+                f"/v1/indicators/{ids['syn_oracle_indicator_id']}",
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert r_pre.status_code == 200
+            pre = r_pre.json()
+            assert pre["human_verification_status"] == "pending"
+            assert pre["website_type_verified"] is None
+            assert pre["risk_level"] == "high"
+            assert pre["red_flag_percentage"] == 60.0
+            assert pre["raw_red_flag_percentage"] == 50.0
+            assert pre["captured_at"] == "2027-01-01T10:00:00Z"
+
+            # Transition SYN-ORACLE to State (b): confirmed post-review with formula-prefixed note
+            ver_resp = await client.post(
+                "/v1/verifications",
+                json={
+                    "assessment_id": str(ids["syn_oracle_assessment_id"]),
+                    "decision": "confirmed",
+                    "final_category": "job_offer_fraud",
+                    "remarks": formula_remark,
+                },
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert ver_resp.status_code == 200, ver_resp.text
+
             r_oracle = await client.get(
                 f"/v1/indicators/{ids['syn_oracle_indicator_id']}",
                 headers={"Authorization": f"Bearer {sup_tok}"},
             )
             assert r_oracle.status_code == 200
             rec_oracle = r_oracle.json()
+            assert rec_oracle["human_verification_status"] == "confirmed"
+            assert rec_oracle["website_type_verified"] == "job_offer_fraud"
+            assert rec_oracle["reviewer_remarks"] == formula_remark
             assert rec_oracle["risk_level"] == "high"
             assert rec_oracle["red_flag_percentage"] == 60.0
             assert rec_oracle["website_type_ai"] == "job_portal"
             assert rec_oracle["fraud_type_ai"] == "job_fraud"
             assert rec_oracle["fraud_type_ai"] != rec_oracle["website_type_ai"]
             assert rec_oracle["blacklist_status"] == "not_found"
-            assert rec_oracle["captured_at"] is not None
+            assert rec_oracle["captured_at"] == "2027-01-01T10:00:00Z"
             assert isinstance(rec_oracle["domain_age_days"], int)
 
-            # SYN-002 has insufficient evidence / failure capture
+            # State (c): SYN-002 unavailable capture
             r2 = await client.get(
                 f"/v1/indicators/{ids['syn002_indicator_id']}",
                 headers={"Authorization": f"Bearer {sup_tok}"},
@@ -1280,7 +1612,9 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
             rec2 = r2.json()
             assert rec2["risk_level"] == "unknown"
             assert rec2["red_flag_percentage"] is None
+            assert rec2["raw_red_flag_percentage"] is None
             assert rec2["failure_code"] == "page_unavailable"
+            assert rec2["captured_at"] == "2027-01-01T10:00:00Z"
 
             # Unassessed indicator has null score and unknown risk_level
             r3 = await client.get(
@@ -1293,20 +1627,88 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
             assert rec3["red_flag_percentage"] is None
             assert rec3["payment_risk_percentage"] is None
 
-            # Export CSV includes Section C columns and strips victim PII
-            exp = await client.get(
+            # Verify CSV and XLSX parity across all canonical Section C fields
+            exp_csv = await client.get(
                 "/v1/exports?format=csv",
                 headers={"Authorization": f"Bearer {sup_tok}"},
             )
-            assert exp.status_code == 200
-            header_line = exp.text.splitlines()[0]
+            assert exp_csv.status_code == 200
+            csv_rows = {
+                row["indicator_id"]: row for row in csv.DictReader(io.StringIO(exp_csv.text))
+            }
+
+            exp_xlsx = await client.get(
+                "/v1/exports?format=xlsx",
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert exp_xlsx.status_code == 200
+            wb = openpyxl.load_workbook(io.BytesIO(exp_xlsx.content))
+            ws = wb.active
+            assert ws is not None
+            xlsx_data = list(ws.iter_rows(values_only=True))
+            headers_xlsx = [str(c) for c in xlsx_data[0]]
+            xlsx_rows = {
+                str(dict(zip(headers_xlsx, r, strict=True))["indicator_id"]): {
+                    k: ("" if v is None else str(v))
+                    for k, v in dict(zip(headers_xlsx, r, strict=True)).items()
+                }
+                for r in xlsx_data[1:]
+            }
+
             for col in (
+                "website_type_ai",
                 "fraud_type_ai",
+                "website_type_verified",
+                "registry_status",
+                "blacklist_status",
+                "blacklist_source",
+                "domain_age_days",
+                "registrar",
+                "hosting_provider",
+                "payment_modes",
                 "payment_gateway",
+                "beneficiary_information",
+                "anonymous_transfer",
+                "illegal_unauthorised_gateway",
+                "suspicious_payment_indicator",
+                "payment_risk_percentage",
+                "red_flag_percentage",
+                "raw_red_flag_percentage",
                 "applicable_criteria_count",
+                "weighted_risk_score",
+                "risk_level",
+                "ai_confidence",
+                "evidence_available",
+                "human_verification_status",
                 "reviewer_remarks",
+                "action_recommended",
+                "captured_at",
             ):
-                assert col in header_line
+                assert col in headers_xlsx
+
+            oid = str(ids["syn_oracle_indicator_id"])
+            sid2 = str(ids["syn002_indicator_id"])
+            for row_map in (csv_rows, xlsx_rows):
+                orow = row_map[oid]
+                assert orow["website_type_ai"] == rec_oracle["website_type_ai"]
+                assert orow["fraud_type_ai"] == rec_oracle["fraud_type_ai"]
+                assert orow["website_type_verified"] == rec_oracle["website_type_verified"]
+                assert float(orow["red_flag_percentage"]) == rec_oracle["red_flag_percentage"]
+                assert float(orow["risk_score"]) == rec_oracle["red_flag_percentage"]
+                assert orow["risk_level"] == rec_oracle["risk_level"]
+                assert orow["human_verification_status"] == "confirmed"
+                assert orow["blacklist_status"] == "not_found"
+                assert orow["domain_age_days"] == str(rec_oracle["domain_age_days"])
+                assert orow["captured_at"] == "2027-01-01T10:00:00Z"
+                # Spreadsheet formula injection MUST be neutralized with leading apostrophe
+                assert orow["reviewer_remarks"] == f"'{formula_remark}"
+
+                urow = row_map[sid2]
+                assert urow["risk_level"] == "unknown"
+                assert urow["red_flag_percentage"] == ""
+                assert urow["raw_red_flag_percentage"] == ""
+                assert urow["failure_code"] == "page_unavailable"
+                assert urow["captured_at"] == "2027-01-01T10:00:00Z"
     finally:
         app.dependency_overrides.clear()
         async with sessions.begin() as cleanup:
@@ -1329,3 +1731,378 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
                 batch = await cleanup.get(IngestBatch, ids["batch_id"])
                 if batch is not None:
                     await cleanup.delete(batch)
+
+
+@pytest.mark.asyncio
+async def test_phase15_rv01_controls_and_bilingual_libreoffice_drafts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 15 RV-01 (6.8.1-6.8.12) & NO-01 (EN+TA DOCX/PDF independent parsing)."""
+    rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(rsa_priv.public_key())
+
+    analyst_tok = _token(rsa_priv, user_id="usr-anl-p15", role="analyst")
+    sup_tok = _token(rsa_priv, user_id="usr-sup-p15", role="supervisor")
+    legal_stale_tok = _token(rsa_priv, user_id="usr-leg-p15", role="legal_reviewer", auth_age_s=900)
+    legal_fresh_tok = _token(rsa_priv, user_id="usr-leg-p15", role="legal_reviewer", auth_age_s=5)
+
+    ed_key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv(
+        "TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX", ed_key.public_key().public_bytes_raw().hex()
+    )
+    monkeypatch.setenv("TRACE_EVIDENCE_DIR", str(tmp_path / "worm-p15"))
+    monkeypatch.delenv("TRACE_ALLOW_FALLBACK_PDF", raising=False)
+
+    tag = uuid4().hex[:8]
+    ind_id = uuid4()
+    ass_id = uuid4()
+    cap_id = uuid4()
+    job_id = uuid4()
+    batch_id = uuid4()
+    comp_ref = f"SYN-P15-{tag}"
+    url = f"https://p15-bilingual-{tag}.example.in/pay"
+    cap_ts = datetime(2027, 1, 1, 10, 0, tzinfo=UTC)
+
+    sessions = get_app_sessionmaker()
+    shot_sha = ""
+    try:
+        store = WORMStore()
+        shot = store.write_bytes(b"\x89PNG\r\n\x1a\np15-shot", namespace="evidence", ext="png")
+        shot_sha = shot.sha256
+        manifest = build_and_sign_manifest(
+            capture_id=cap_id,
+            job_id=job_id,
+            target_url=url,
+            final_url=url,
+            artefacts=[
+                EvidenceArtifactEntry(
+                    artifact_type="screenshot_desktop",
+                    filename="desktop.png",
+                    sha256=shot.sha256,
+                    size_bytes=shot.size_bytes,
+                    storage_key=shot.storage_key,
+                )
+            ],
+            private_key=ed_key,
+            captured_at=cap_ts,
+        )
+        m_stored = store.write_bytes(
+            manifest.model_dump_json().encode("utf-8"), namespace="evidence", ext="json"
+        )
+
+        async with sessions.begin() as sess:
+            sess.add(
+                IngestBatch(
+                    id=batch_id,
+                    source_name="p15.csv",
+                    unit="cyber-chennai",
+                    district="chennai",
+                    file_sha256="b" * 64,
+                    storage_uri="worm://evidence/bb/p15.csv",
+                    mapping_profile="ncrp_standard",
+                    schema_confirmed=True,
+                    record_count=1,
+                    accepted_count=1,
+                    rejected_count=0,
+                    duplicate_count=0,
+                    status="completed",
+                    created_by="usr-sup-p15",
+                )
+            )
+            sess.add(
+                Indicator(
+                    id=ind_id,
+                    indicator_type="url",
+                    canonical_value=url,
+                    registry_status="previously_reported",
+                    blacklist_status="reported",
+                    unit="cyber-chennai",
+                    district="chennai",
+                )
+            )
+            await sess.flush()
+            comp = Complaint(
+                id=uuid4(),
+                batch_id=batch_id,
+                external_ref=comp_ref,
+                ncrp_id=comp_ref,
+                unit="cyber-chennai",
+                district="chennai",
+            )
+            sess.add(comp)
+            await sess.flush()
+            sess.add(Mention(complaint_id=comp.id, indicator_id=ind_id, mention_role="suspect"))
+            sess.add(
+                Observation(
+                    observed_at=cap_ts,
+                    indicator_id=ind_id,
+                    source="mock_domain",
+                    observation_type="domain_intel",
+                    payload={"registrar": "BigRock Solutions Pvt Ltd", "domain_age_days": 30},
+                )
+            )
+            sess.add(
+                Capture(
+                    id=cap_id,
+                    indicator_id=ind_id,
+                    job_id=job_id,
+                    target_url=url,
+                    final_url=url,
+                    http_status=200,
+                    captured_at=cap_ts,
+                )
+            )
+            await sess.flush()
+            sess.add_all(
+                [
+                    Artifact(
+                        id=uuid4(),
+                        capture_id=cap_id,
+                        artifact_type="screenshot_desktop",
+                        sha256=shot.sha256,
+                        size_bytes=shot.size_bytes,
+                        storage_uri=shot.storage_uri,
+                        quarantine_status="clean",
+                    ),
+                    Artifact(
+                        id=uuid4(),
+                        capture_id=cap_id,
+                        artifact_type="manifest",
+                        sha256=m_stored.sha256,
+                        size_bytes=m_stored.size_bytes,
+                        storage_uri=m_stored.storage_uri,
+                        quarantine_status="clean",
+                    ),
+                ]
+            )
+            sess.add(
+                Assessment(
+                    id=ass_id,
+                    indicator_id=ind_id,
+                    capture_id=cap_id,
+                    fraud_category="investment_trading_scam",
+                    risk_score=60.0,
+                    verification_status="pending",
+                    unit="cyber-chennai",
+                    district="chennai",
+                    ruleset_version="tn-ccw-default-v1",
+                    rationale={
+                        "final_level": "high",
+                        "recommended_action": "notice",
+                        "input_snapshot": {
+                            "payment": {
+                                "info_found": True,
+                                "modes": ["upi_qr"],
+                                "vpas": ["p15@ybl"],
+                                "anonymous_transfer": True,
+                                "personal_bank_account": True,
+                            },
+                            "domain": {"ips": ["198.51.100.88"], "domain_age_days": 30},
+                        },
+                        "payment": {"percentage": 60.0},
+                        "overall": {
+                            "percentage": 60.0,
+                            "applicable_count": 2,
+                            "flags": [
+                                {
+                                    "id": "P01",
+                                    "group": "payment",
+                                    "applicable": True,
+                                    "triggered": True,
+                                    "weight": 3,
+                                },
+                                {
+                                    "id": "P02",
+                                    "group": "payment",
+                                    "applicable": True,
+                                    "triggered": False,
+                                    "weight": 2,
+                                },
+                            ],
+                        },
+                    },
+                )
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # 6.8.11: unauthorized user cannot finalize verification
+            unauth_v = await client.post(
+                "/v1/verifications",
+                json={
+                    "assessment_id": str(ass_id),
+                    "decision": "confirmed",
+                    "remarks": "Should fail",
+                },
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert unauth_v.status_code == 403
+
+            # Reject arbitrary supporting_evidence_ids not bound to capture (P0.4)
+            bad_ev = await client.post(
+                "/v1/verifications",
+                json={
+                    "assessment_id": str(ass_id),
+                    "decision": "confirmed",
+                    "supporting_evidence_ids": ["fake-evidence-999"],
+                    "remarks": "Bad evidence ref",
+                },
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert bad_ev.status_code == 422
+
+            # Exercise RV-01 states: requires_further_examination, rejected, benign, confirmed
+            for dec in ("requires_further_examination", "rejected", "benign_false_positive"):
+                rv = await client.post(
+                    "/v1/verifications",
+                    json={
+                        "assessment_id": str(ass_id),
+                        "decision": dec,
+                        "remarks": f"Checked {dec}",
+                    },
+                    headers={"Authorization": f"Bearer {sup_tok}"},
+                )
+                assert rv.status_code == 200, rv.text
+
+            # 6.8.3/6.8.4/6.8.7/6.8.8/6.8.9: modify category, remarks, valid evidence & flags
+            v_ok = await client.post(
+                "/v1/verifications",
+                json={
+                    "assessment_id": str(ass_id),
+                    "decision": "confirmed",
+                    "final_category": "job_offer_fraud",
+                    "confirmed_flags": ["P01"],
+                    "rejected_flags": ["P02"],
+                    "supporting_evidence_ids": [shot_sha],
+                    "remarks": "Synthetic evidence reviewed",
+                },
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert v_ok.status_code == 200, v_ok.text
+
+            rec = (
+                await client.get(
+                    f"/v1/indicators/{ind_id}",
+                    headers={"Authorization": f"Bearer {sup_tok}"},
+                )
+            ).json()
+            assert rec["human_verification_status"] == "confirmed"
+            assert rec["website_type_verified"] == "job_offer_fraud"
+            assert rec["reviewer_remarks"] == "Synthetic evidence reviewed"
+            assert rec["raw_red_flag_percentage"] is not None
+            assert rec["captured_at"] == "2027-01-01T10:00:00Z"
+
+            # 6.8.10: verification history persists all 4 decisions with actor + timestamp
+            async with sessions() as hist_s:
+                hist_count = int(
+                    await hist_s.scalar(
+                        text("SELECT count(*) FROM verification WHERE assessment_id = :aid"),
+                        {"aid": ass_id},
+                    )
+                    or 0
+                )
+            assert hist_count == 4
+
+            # Bilingual notice draft (EN + TA + BSA 2023)
+            ta_facts = "தமிழ்நாடு சைபர் குற்றப் பிரிவு — உறுதிசெய்யப்பட்ட மோசடி."
+            draft_resp = await client.post(
+                f"/v1/actions/{ind_id}/notice",
+                json={
+                    "language": "both",
+                    "addressee_kind": "registrar",
+                    "justification_facts": ta_facts,
+                    "include_bsa_certificate": True,
+                },
+                headers={"Authorization": f"Bearer {analyst_tok}"},
+            )
+            assert draft_resp.status_code == 201, draft_resp.text
+            draft = draft_resp.json()
+            assert draft["status"] == "draft"
+            docs_by_fmt = {d["format"]: d for d in draft["documents"]}
+            assert set(docs_by_fmt.keys()) == {
+                "docx_en",
+                "pdf_en",
+                "docx_ta",
+                "pdf_ta",
+                "bsa2023_docx",
+                "annex_json",
+            }
+            if shutil.which("soffice") or shutil.which("libreoffice"):
+                assert docs_by_fmt["pdf_en"]["pdf_engine"] == "libreoffice"
+                assert docs_by_fmt["pdf_ta"]["pdf_engine"] == "libreoffice"
+
+            # Independently parse DOCX (python-docx) and PDF (pypdf)
+            for lang, expected_marker in (("en", "DRAFT"), ("ta", "வரைவு")):
+                docx_raw = (
+                    await client.get(
+                        f"/v1/documents/{docs_by_fmt[f'docx_{lang}']['document_id']}",
+                        headers={"Authorization": f"Bearer {analyst_tok}"},
+                    )
+                ).content
+                parsed_docx = DocxDocument(io.BytesIO(docx_raw))
+                docx_text = "\n".join(p.text for p in parsed_docx.paragraphs)
+                assert expected_marker in docx_text
+                assert "DRAFT" in docx_text
+                assert comp_ref in docx_text
+                assert url in docx_text
+                assert shot_sha in docx_text
+                assert ta_facts in docx_text
+
+                pdf_raw = (
+                    await client.get(
+                        f"/v1/documents/{docs_by_fmt[f'pdf_{lang}']['document_id']}",
+                        headers={"Authorization": f"Bearer {analyst_tok}"},
+                    )
+                ).content
+                assert pdf_raw.startswith(b"%PDF")
+                reader = PdfReader(io.BytesIO(pdf_raw))
+                assert len(reader.pages) >= 1
+                pdf_text = "\n".join(pg.extract_text() or "" for pg in reader.pages)
+                assert "DRAFT" in pdf_text
+                assert comp_ref in pdf_text
+                assert shot_sha[:16] in pdf_text
+                if lang == "ta":
+                    # Confirm non-ASCII Tamil glyphs were preserved in searchable LibreOffice PDF
+                    assert any("\u0b80" <= ch <= "\u0bff" for ch in pdf_text)
+
+            # Four-eyes approval: verifier denied (403), stale auth denied (403), fresh succeeds
+            action_id = draft["action_id"]
+            approve_body = {
+                "version": draft["version"],
+                "final_remarks": "Verified against signed capture and hashes.",
+            }
+            assert (
+                await client.post(
+                    f"/v1/actions/{action_id}/approve",
+                    json=approve_body,
+                    headers={"Authorization": f"Bearer {sup_tok}"},
+                )
+            ).status_code == 403
+            assert (
+                await client.post(
+                    f"/v1/actions/{action_id}/approve",
+                    json=approve_body,
+                    headers={"Authorization": f"Bearer {legal_stale_tok}"},
+                )
+            ).status_code == 403
+            ok_app = await client.post(
+                f"/v1/actions/{action_id}/approve",
+                json=approve_body,
+                headers={"Authorization": f"Bearer {legal_fresh_tok}"},
+            )
+            assert ok_app.status_code == 200, ok_app.text
+            assert ok_app.json()["status"] == "final"
+            assert ok_app.json()["approved_by"] == "usr-leg-p15"
+    finally:
+        app.dependency_overrides.clear()
+        async with sessions.begin() as cleanup:
+            row = await cleanup.get(Indicator, ind_id)
+            if row is not None:
+                await cleanup.delete(row)
+            await cleanup.execute(
+                text("DELETE FROM complaint WHERE batch_id = :bid"), {"bid": batch_id}
+            )
+            b_row = await cleanup.get(IngestBatch, batch_id)
+            if b_row is not None:
+                await cleanup.delete(b_row)

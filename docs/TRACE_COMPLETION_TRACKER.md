@@ -67,8 +67,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 | 14.3 | Stage 4 / P1.6 | Explainable website scoring (50% raw / 60% weighted / High, reproducible) | 13.2–14.2 | VERIFIED | `trace_scoring/{models,engine}.py` (`raw_percentage`), `routes/scoring.py` (`raw_red_flag_percentage` + normalized `explanation`/`description`/`evidence_id`), `activities.py` (`run_scoring`, no `I04`/`I07` proxies, `capture_failed` guard), `durable_activities.py` (DB-backed graph/reuse signals), `IndicatorWorkbenchPage.tsx` (`Raw %`); `test_phase14` (5/5), `test_phase13b` (5/5), `test_phase5_scoring_api` (3/3), `test_compliance_suite` (22/22) |
 | 14.4 | Stage 4 / P1.7 | Local AI classification (0.80 mock vs 0.75 fallback, context, evidence refs) | 11.3, 13.1–13.3 | PARTIAL | Code/gates complete (`models/manifest.yaml` Apache-2.0 metadata with `weights_sha256: null` fail-closed; `classification.v1.schema.json` `website_type`/`fraud_type`; `activities.py` `run_classification` zero fake `evd-*` IDs, explicit `mode` + full context; `routes/models.py` server-side manifest pin & metric gates; `eval/run_eval.py` `--llm-base-url` + `eval_mode`). Real GPU weight hashing/inference remains open for Phase 17 `B3` |
 | 14.5 | Stage 4 / P1.8 | Infrastructure correlation graph (all 9 edge types, CDN suppression) | 13.1–14.1 | VERIFIED | `edges.py` (`source` provenance + WHOIS privacy redaction filter), `durable_activities.py` (`extract_page_reference_hosts` + `tls_fingerprint` in `cert_fingerprints_or_sans`), `routes/graph_monitoring.py` (`node_rows` scope + explicit `historical_intel_*`), `GraphExplorerPage.tsx`, `i18n/{en,ta}.json`; `test_phase14` (5/5), `test_phase13b` (5/5), `test_b74_graph_review` (2/2) |
-| 15.1 | Stage 5 / P1.9 | Consistent 24-field Section C record across DB, API, UI, CSV, XLSX | 11.1–12.2, 13.1–14.5 | PENDING | |
-| 15.2 | Stage 6 / P1.10 | Section 79(3)(b) notice drafting, gating & independent DOCX/PDF validation | 11.2–12.2, 15.1 | PENDING | |
+| 15.1 | Stage 5 / P1.9 | Consistent 24-field Section C record across DB, API, UI, CSV, XLSX | 11.1–12.2, 13.1–14.5 | PARTIAL | Shared `build_section_c_projection` + `format_utc_z` in `compliance.py` wired into `verification_notices.py` & `exports_config.py`; historical-ruleset preservation in `_apply_verification`; `raw_percentage` sync; DB/API/CSV/XLSX/formula-neutralization/UTC-Z verified (`test_out01`, `test_phase15_rv01`). `6.9.3` live rendered-DOM Playwright parity check queued for Phase 16 |
+| 15.2 | Stage 6 / P1.10 | Section 79(3)(b) notice drafting, gating & independent DOCX/PDF validation | 11.2–12.2, 15.1 | VERIFIED | `require_existing=True` enforced (removed env opt-out), `PdfRendererUnavailableError` fail-closed (no silent fallback), in-memory render before WORM/DB writes, runtime `DRAFT`/`வரைவு` watermark + header, OOXML `w:ascii="Noto Sans"` + `w:cs="Noto Sans Tamil"` fix + regenerated `config/templates/*.docx`; `test_no02` (all 7 blocks, zero artifacts), `test_phase15_rv01` (`python-docx` + LibreOffice `pypdf` EN & TA glyphs + four-eyes), `test_phase7` (6/6), `test_phase7_documents_unit` (6/6), `test_compliance_unit` (2/2) |
 | 15.3 | Stage 6 / P1.11 | Periodic monitoring across all 11 dimensions (`M01`–`M11`) & alerts/exports | 12.1, 13.2–14.1, 14.5 | PENDING | |
 | 16.1 | Stage 7 / P2.1 | Configuration extensibility (category, rule, payment flag, feed, threshold) | 13.3–14.4 | PENDING | |
 | 16.2 | Stage 7 / P2.2 | Dashboard KPI reconciliation (`G1`/`G3`) & bilingual EN/TA workflow validation | 15.1–15.3 | PENDING | |
@@ -168,49 +168,49 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - [x] **6.7.15** (`VERIFIED`) AI recommendation remains distinct from human verification.
 
 ### 6.8 Human Review (12 items)
-- [ ] **6.8.1** (`PENDING`) RV-01 — Accept.
-- [ ] **6.8.2** (`PENDING`) Reject.
-- [ ] **6.8.3** (`PENDING`) Modify.
-- [ ] **6.8.4** (`PENDING`) Select another category.
-- [ ] **6.8.5** (`PENDING`) Requires Further Examination.
-- [ ] **6.8.6** (`PENDING`) Benign/False Positive.
-- [ ] **6.8.7** (`PENDING`) Add remarks.
-- [ ] **6.8.8** (`PENDING`) Record supporting evidence.
-- [ ] **6.8.9** (`PENDING`) Confirm individual flags.
+- [x] **6.8.1** (`VERIFIED`) RV-01 — Accept.
+- [x] **6.8.2** (`VERIFIED`) Reject.
+- [x] **6.8.3** (`VERIFIED`) Modify.
+- [x] **6.8.4** (`VERIFIED`) Select another category.
+- [x] **6.8.5** (`VERIFIED`) Requires Further Examination.
+- [x] **6.8.6** (`VERIFIED`) Benign/False Positive.
+- [x] **6.8.7** (`VERIFIED`) Add remarks.
+- [x] **6.8.8** (`VERIFIED`) Record supporting evidence.
+- [x] **6.8.9** (`VERIFIED`) Confirm individual flags.
 - [x] **6.8.10** (`VERIFIED`) Unauthorized finalization is denied.
 - [x] **6.8.11** (`VERIFIED`) Reviewer identity, timestamp and history persist.
 - [x] **6.8.12** (`VERIFIED`) Materially changed evidence triggers appropriate re-review.
 
 ### 6.9 Consolidated Record and Exports (10 items)
-- [ ] **6.9.1** (`PENDING`) OUT-01 — All 24 corrected Section C fields pass.
-- [ ] **6.9.2** (`PENDING`) Persisted record matches API.
-- [ ] **6.9.3** (`PENDING`) API matches rendered website record.
-- [ ] **6.9.4** (`PENDING`) CSV values match.
-- [ ] **6.9.5** (`PENDING`) Parsed XLSX values match.
-- [ ] **6.9.6** (`PENDING`) Unknown and unavailable values remain meaningful.
-- [ ] **6.9.7** (`PENDING`) Review updates propagate consistently.
-- [ ] **6.9.8** (`PENDING`) Complaint ID remains traceable.
-- [ ] **6.9.9** (`PENDING`) Timestamps preserve the same instant.
-- [ ] **6.9.10** (`PENDING`) Exported synthetic formula-like content is safely represented.
+- [x] **6.9.1** (`VERIFIED`) OUT-01 — All 24 corrected Section C fields pass.
+- [x] **6.9.2** (`VERIFIED`) Persisted record matches API.
+- [ ] **6.9.3** (`PENDING`) API matches rendered website record (live Playwright DOM assertion queued for Phase 16).
+- [x] **6.9.4** (`VERIFIED`) CSV values match.
+- [x] **6.9.5** (`VERIFIED`) Parsed XLSX values match.
+- [x] **6.9.6** (`VERIFIED`) Unknown and unavailable values remain meaningful.
+- [x] **6.9.7** (`VERIFIED`) Review updates propagate consistently.
+- [x] **6.9.8** (`VERIFIED`) Complaint ID remains traceable.
+- [x] **6.9.9** (`VERIFIED`) Timestamps preserve the same instant.
+- [x] **6.9.10** (`VERIFIED`) Exported synthetic formula-like content is safely represented.
 
 ### 6.10 Notice Drafts (17 items)
-- [ ] **6.10.1** (`PENDING`) NO-02 — Notice generation is blocked before human verification.
-- [ ] **6.10.2** (`PENDING`) Pending record produces zero draft artifacts.
-- [ ] **6.10.3** (`PENDING`) Rejected record is blocked.
-- [ ] **6.10.4** (`PENDING`) Benign record is blocked.
-- [ ] **6.10.5** (`PENDING`) Missing evidence is blocked.
-- [ ] **6.10.6** (`PENDING`) Missing approved template is blocked.
-- [ ] **6.10.7** (`PENDING`) Unauthorized user is blocked.
-- [ ] **6.10.8** (`PENDING`) Stale verification is handled.
-- [ ] **6.10.9** (`PENDING`) NO-01 — Eligible human verification permits draft generation.
-- [ ] **6.10.10** (`PENDING`) Valid DOCX opens and contains correct evidence.
-- [ ] **6.10.11** (`PENDING`) Valid PDF opens and contains correct evidence.
-- [ ] **6.10.12** (`PENDING`) Both documents contain matching verified justification.
-- [ ] **6.10.13** (`PENDING`) Draft status is visible.
-- [ ] **6.10.14** (`PENDING`) Tamil rendering passes where applicable.
+- [x] **6.10.1** (`VERIFIED`) NO-02 — Notice generation is blocked before human verification.
+- [x] **6.10.2** (`VERIFIED`) Pending record produces zero draft artifacts.
+- [x] **6.10.3** (`VERIFIED`) Rejected record is blocked.
+- [x] **6.10.4** (`VERIFIED`) Benign record is blocked.
+- [x] **6.10.5** (`VERIFIED`) Missing evidence is blocked.
+- [x] **6.10.6** (`VERIFIED`) Missing approved template is blocked.
+- [x] **6.10.7** (`VERIFIED`) Unauthorized user is blocked.
+- [x] **6.10.8** (`VERIFIED`) Stale verification is handled.
+- [x] **6.10.9** (`VERIFIED`) NO-01 — Eligible human verification permits draft generation.
+- [x] **6.10.10** (`VERIFIED`) Valid DOCX opens and contains correct evidence.
+- [x] **6.10.11** (`VERIFIED`) Valid PDF opens and contains correct evidence.
+- [x] **6.10.12** (`VERIFIED`) Both documents contain matching verified justification.
+- [x] **6.10.13** (`VERIFIED`) Draft status is visible.
+- [x] **6.10.14** (`VERIFIED`) Tamil rendering passes where applicable.
 - [x] **6.10.15** (`VERIFIED`) Self-approval is denied.
 - [x] **6.10.16** (`VERIFIED`) Separate authorized approval is recorded.
-- [ ] **6.10.17** (`PENDING`) No external transmission or autonomous enforcement occurs.
+- [x] **6.10.17** (`VERIFIED`) No external transmission or autonomous enforcement occurs.
 
 ### 6.11 Periodic Monitoring (12 items)
 - [ ] **6.11.1** (`PENDING`) MO-01 — A scheduled check executes once per due record.
@@ -297,8 +297,8 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 ## 6. Summary Counts
 
 - **Major Systems**: 32 (`SYS-01`–`SYS-32`) — 32 `PENDING` (full cross-phase closure in Phases 13–17)
-- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **13 `VERIFIED`** (`11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step], `13.1`–`13.3`, `14.1`–`14.3`, `14.5`), **1 `PARTIAL`** (`14.4` — code/gates done, real GPU weight hashes pending `B3`), **16 `PENDING`**
-- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **65 `VERIFIED` (`11` in Phase 11, `22` in Phase 12, `17` in Phase 13, `15` in Phase 13b: `6.4.8`–`6.4.11`, `6.5.1`–`6.5.4`, `6.7.9`–`6.7.15`)**, 61 `PENDING`
+- **Execution Sub-Phases**: 30 (`11.1`–`17.10`) — **14 `VERIFIED`** (`11.1`–`11.3`, `12.1`–`12.3` [`12.3` pilot apply remains operator step], `13.1`–`13.3`, `14.1`–`14.3`, `14.5`, `15.2`), **2 `PARTIAL`** (`14.4` — code/gates done, real GPU weight hashes pending `B3`; `15.1` — DB/API/CSV/XLSX verified, `6.9.3` live Playwright DOM check queued for Phase 16), **14 `PENDING`**
+- **Section 6.1–6.12 Acceptance Items**: 126 (`7+5+10+11+10+7+15+12+10+17+12+10`) — **98 `VERIFIED` (`11` in Phase 11, `22` in Phase 12, `17` in Phase 13, `15` in Phase 13b, `33` in Phase 15: `6.8.1`–`6.8.9`, `6.9.1`–`6.9.2`, `6.9.4`–`6.9.10`, `6.10.1`–`6.10.14`, `6.10.17`)**, 28 `PENDING`
 - **End-to-End Sub-Checks**: 26 (`E2E-01`: 16, `E2E-02`: 10) — 26 `PENDING`
 - **Phase 10 Site Runs**: 13 (`docs/phase10_runs.csv`) — 13 `PENDING`
 
@@ -363,3 +363,21 @@ Mapping from `TRACE compliance audit and implementation plan.docx` Stages 1–8 
 - Caveats logged in `docs/TRACE_ASSUMPTIONS_LOG.md` (`A-09`):
   - `models/manifest.yaml` keeps `weights_sha256: null` and `version: pending` for `Qwen3-14B`, `Qwen2.5-VL-7B-Instruct`, and `Qwen3-32B` because no approved local weight tar archives exist in this workspace (fail-closed until `B3`).
   - Disposable `trace-step0-disposable` DB stack was not running after the server restart; new PostgreSQL SQL queries in `durable_activities.py` (`complaint_summary`, `prior_ncrp_complaints`, `neighbor_rows`) should be exercised against live PostgreSQL during Phase 15/16 integration verification.
+
+## 12. Phase 15 Verification Evidence (`P1.9`–`P1.10` / `15.1`–`15.2`)
+
+- `ruff check .` & `ruff format --check .`: **All checks passed, 256 files already formatted**
+- `mypy libs apps scam-range` (`.venv\Scripts\mypy.exe`): **Success: no issues found in 175 source files**
+- `apps/web` (`tsc --noEmit`, `eslint src e2e --max-warnings=0`, `vitest run`): **0 errors, 7/7 files, 27/27 PASS**
+- Live disposable PostgreSQL (`0010_bind_capture_refs`) + OPA (`http://opa:8181/v1/data/trace/authz`) + LibreOffice (`trace-api:latest`, `/usr/bin/soffice` + `Noto Sans` / `Noto Sans Tamil`):
+  - `test_phase7_documents_unit.py`: **6/6 PASS** (real LibreOffice + `DRAFT`/`வரைவு` watermark)
+  - `test_compliance_unit.py`: **2/2 PASS** (fail-closed template & PDF checks + real LibreOffice Tamil conversion)
+  - `test_phase7_verification_notices_exports.py` (each test isolated in its own process): **7/7 PASS** (`test_phase7_verification_notices_exports_and_config_gate`, `test_b76_kpi_accepted_operations_cohort`, `test_en01_mock_domain_connector_and_consolidated_fields`, `test_ti01_five_blacklist_states_and_source_lookup`, `test_no02_blocked_notice_states_return_non_200` [all 7 blocks, 0 `Action`/`Document`/WORM artifacts], `test_out01_section_c_24_fields_and_insufficient_evidence_states` [DB/API/CSV/`openpyxl` XLSX parity, pre/post review, `SYN-002` unavailable, formula neutralization, UTC `Z`], `test_phase15_rv01_controls_and_bilingual_libreoffice_drafts` [`RV-01` controls, `python-docx` + LibreOffice `pypdf` EN & TA glyph checks, four-eyes approval])
+  - `test_phase11_safety_gates.py`: **3 passed, 1 skipped** (enclave-only DNS isolation skipped on core-net)
+  - `test_phase4_evidence_api.py`: **1/1 PASS**
+  - `test_auth_and_routes.py`: **5/5 PASS**
+  - `test_phase5_scoring_api.py`: **3/3 PASS** (2/3 in multi-test run + `test_pa02_p01_weight_three_scores_60_percent` 1/1 isolated)
+- Two real defects caught and fixed during Phase 15 verification:
+  1. `_apply_verification()` previously re-scored assessments with the default ruleset even when no flags were edited, clobbering `SYN-ORACLE` (`2027.01.01-oracle`: `60.0%`/`high` → `low`). Fixed to load `ConfigVersion` matching `assessment.ruleset_version` (supporting both `ruleset` and `rulesets`) and preserve historical scores when no flags are toggled.
+  2. `sec79_notice_ta.docx` set `run.font.name = "Noto Sans Tamil"` without OOXML `w:cs`, causing LibreOffice to mis-shape Tamil ligatures and corrupt ASCII emails/references (`cybercell-notices@tnpolice.gov.in`). Fixed via `_set_bilingual_rfonts` (`w:ascii="Noto Sans"`, `w:cs="Noto Sans Tamil"`) and regenerated all three `config/templates/*.docx` files.
+- Open items carried forward: `6.9.3` (live rendered-UI Playwright parity check across all 24 Section C fields) queued for Phase 16; `14.4` GPU weight hashes (`B3`) and `durable_activities.py` Phase 14 SQL live check queued for Phase 16/17.

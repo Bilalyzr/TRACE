@@ -21,11 +21,16 @@ from trace_api.documents.templates import (
     REQUIRED_BSA_CERTIFICATE_FIELDS,
     extract_docx_text,
     find_unfilled_placeholders,
+    inject_draft_watermark,
 )
 
 
 class NoticeValidationError(ValueError):
     """Raised when notice placeholders are empty or unfilled (NTC-8)."""
+
+
+class PdfRendererUnavailableError(RuntimeError):
+    """Raised when LibreOffice headless PDF rendering is unavailable or fails."""
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,8 @@ def render_docx_from_template(
     context: dict[str, Any],
     *,
     required_fields: tuple[str, ...] = REQUIRED_APPENDIX_B_FIELDS,
+    is_draft: bool = False,
+    draft_language: str = "en",
 ) -> bytes:
     """Render DOCX via docxtpl and fail if any mandatory field is empty or unfilled (NTC-8)."""
     missing_or_empty = [f for f in required_fields if not str(context.get(f, "") or "").strip()]
@@ -150,6 +157,9 @@ def render_docx_from_template(
     leftover = find_unfilled_placeholders(rendered_text)
     if leftover:
         raise NoticeValidationError(f"Unfilled placeholders remain in DOCX: {leftover}")
+
+    if is_draft:
+        rendered_bytes = inject_draft_watermark(rendered_bytes, language=draft_language)
 
     return rendered_bytes
 
@@ -199,10 +209,20 @@ def convert_docx_to_pdf(docx_bytes: bytes) -> tuple[bytes, str]:
             )
             if proc.returncode == 0 and pdf_file.exists():
                 return pdf_file.read_bytes(), "libreoffice"
+            detail = (proc.stderr or proc.stdout or "").strip()[:300]
+            if os.environ.get("TRACE_ALLOW_FALLBACK_PDF") != "1":
+                raise PdfRendererUnavailableError(
+                    f"LibreOffice PDF conversion failed (exit {proc.returncode}): {detail}"
+                )
 
-    # Minimal structural PDF fallback only when LibreOffice binary is absent on dev host
-    text = extract_docx_text(docx_bytes)
-    return _fallback_minimal_pdf(text), "fallback_pdf"
+    if os.environ.get("TRACE_ALLOW_FALLBACK_PDF") == "1":
+        # Opt-in dev/unit host fallback only; production & acceptance fail closed.
+        text = extract_docx_text(docx_bytes)
+        return _fallback_minimal_pdf(text), "fallback_pdf"
+
+    raise PdfRendererUnavailableError(
+        "LibreOffice headless PDF renderer (`soffice`/`libreoffice`) is unavailable."
+    )
 
 
 def _find_unicode_font() -> str | None:
@@ -292,9 +312,19 @@ def _fallback_minimal_pdf(text: str) -> bytes:
     return bytes(out)
 
 
-def render_bsa_certificate_docx(template_path: Path, context: dict[str, Any]) -> bytes:
+def render_bsa_certificate_docx(
+    template_path: Path,
+    context: dict[str, Any],
+    *,
+    is_draft: bool = False,
+    draft_language: str = "en",
+) -> bytes:
     return render_docx_from_template(
-        template_path, context, required_fields=REQUIRED_BSA_CERTIFICATE_FIELDS
+        template_path,
+        context,
+        required_fields=REQUIRED_BSA_CERTIFICATE_FIELDS,
+        is_draft=is_draft,
+        draft_language=draft_language,
     )
 
 

@@ -9,14 +9,31 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from trace_api.db.models import Alert, Artifact, Assessment, Capture, Indicator, Observation
+from trace_api.db.models import (
+    Alert,
+    Artifact,
+    Assessment,
+    Capture,
+    Indicator,
+    Observation,
+    Verification,
+)
 
 log = logging.getLogger(__name__)
+
+
+def format_utc_z(dt: datetime | None) -> str | None:
+    """Normalize timestamps to canonical UTC ISO-8601 Z format (YYYY-MM-DDTHH:MM:SSZ)."""
+    if dt is None:
+        return None
+    utc_dt = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _effective_reference_dt(as_of: datetime | None = None) -> datetime:
@@ -584,3 +601,257 @@ async def resolve_investigation_binding(
         pending_reassessment=False,
         stale_reason=None,
     )
+
+
+def build_section_c_projection(
+    *,
+    indicator: Indicator,
+    complaint_ids: Sequence[str],
+    assessment: Assessment | None,
+    verification: Verification | None,
+    binding: InvestigationBinding,
+    ev_trust: EvidenceTrustReport,
+    observations: Sequence[Observation],
+    blacklist_obs: Observation | None = None,
+    blacklist_source: str | None = None,
+) -> dict[str, Any]:
+    """Single authoritative 24-field Section C projection shared by API, UI, CSV, and XLSX."""
+    bound_cap = binding.bound_capture
+    latest_cap = binding.latest_capture
+    rat = dict(assessment.rationale or {}) if assessment else {}
+    snap = dict(rat.get("input_snapshot") or {})
+    pay_snap = dict(snap.get("payment") or {})
+    dom_snap = dict(snap.get("domain") or {})
+    cls_payload = dict(rat.get("classification") or {})
+    pay_bd = dict(rat.get("payment") or {})
+    overall_bd = dict(rat.get("overall") or {})
+
+    domain_val = urlsplit(indicator.canonical_value).hostname or indicator.canonical_value
+    all_flags = list(overall_bd.get("flags") or [])
+    payment_red_flags = [
+        str(f["id"]) for f in all_flags if f.get("group") == "payment" and f.get("triggered")
+    ]
+    website_red_flags = [
+        str(f["id"]) for f in all_flags if f.get("group") != "payment" and f.get("triggered")
+    ]
+
+    if blacklist_obs is None and blacklist_source is None:
+        bl_obs, bl_source = select_matching_blacklist_observation(
+            observations, indicator.blacklist_status
+        )
+    else:
+        bl_obs, bl_source = blacklist_obs, blacklist_source
+    if not indicator.blacklist_status or indicator.blacklist_status.strip().lower() == "unknown":
+        bl_source = None
+    bl_payload = dict(bl_obs.payload or {}) if bl_obs is not None else {}
+
+    dom_observations = sorted(
+        (
+            o
+            for o in observations
+            if o.observation_type in ("domain_intel", "dns", "rdap", "tls", "historical_dns")
+        ),
+        key=lambda o: (o.observed_at, str(o.id)),
+    )
+    dom_obs_merged: dict[str, Any] = {}
+    dom_records: dict[str, Any] = {}
+    dom_sources: list[str] = []
+    for do in dom_observations:  # oldest -> newest so latest wins
+        p = dict(do.payload or {})
+        raw_det = p.get("details")
+        det: dict[str, Any] = raw_det if isinstance(raw_det, dict) else {}
+        merged_p = {**det, **{k: v for k, v in p.items() if k != "details"}}
+        dom_obs_merged.update({k: v for k, v in merged_p.items() if v not in (None, "", [], {})})
+        if isinstance(p.get("records"), dict):
+            for rk, rv in p["records"].items():
+                if rv:
+                    dom_records[rk] = rv
+        if do.source and do.source not in dom_sources:
+            dom_sources.append(do.source)
+
+    created_at = (
+        dom_snap.get("created_at")
+        or dom_obs_merged.get("created_at")
+        or dom_obs_merged.get("registration_date")
+        or dom_obs_merged.get("created")
+    )
+    raw_explicit_age = dom_snap.get("domain_age_days")
+    if raw_explicit_age is None:
+        raw_explicit_age = dom_obs_merged.get("domain_age_days")
+    domain_age_days = compute_domain_age_days(
+        created_at,
+        explicit_age_days=raw_explicit_age,
+        as_of=assessment.created_at if assessment else None,
+    )
+
+    asn_list = (
+        dom_obs_merged.get("asn_geo") if isinstance(dom_obs_merged.get("asn_geo"), list) else []
+    )
+    asn_first = asn_list[0] if asn_list and isinstance(asn_list[0], dict) else {}
+    tls_raw = dom_obs_merged.get("tls")
+    tls_obj: dict[str, Any] = tls_raw if isinstance(tls_raw, dict) else {}
+    hosting_ips = [str(ip) for ip in (dom_snap.get("ips") or dom_obs_merged.get("ips") or [])]
+    gateways = [str(g) for g in (pay_snap.get("gateways") or [])]
+
+    def _dom_val(*keys: str, record_type: str | None = None) -> Any:
+        for src in (dom_snap, dom_obs_merged):
+            for key in keys:
+                val = src.get(key)
+                if val:
+                    return val
+        if record_type and dom_records.get(record_type):
+            return dom_records[record_type]
+        return None
+
+    nameservers = list(_dom_val("nameservers", record_type="NS") or [])
+    mx_records = list(_dom_val("mx_records", "mx", record_type="MX") or [])
+    pay_insufficient = (
+        assessment is None
+        or bool(pay_bd.get("insufficient_evidence"))
+        or (pay_bd.get("applicable_weight_sum") == 0)
+    )
+    overall_insufficient = (
+        assessment is None
+        or bool(overall_bd.get("insufficient_evidence"))
+        or (overall_bd.get("applicable_weight_sum") == 0)
+    )
+    pay_sem = evaluate_payment_semantics(
+        has_assessment=assessment is not None,
+        pay_snap=pay_snap,
+        pay_bd=pay_bd,
+        payment_red_flags=payment_red_flags,
+        all_flags=all_flags,
+    )
+    cls_conf_raw = cls_payload.get("confidence")
+    ai_conf = (
+        None
+        if (assessment is None or cls_conf_raw is None or overall_insufficient)
+        else float(cls_conf_raw)
+    )
+    applicable_count = int(overall_bd.get("applicable_count", 0) or 0)
+    triggered_count = len(payment_red_flags) + len(website_red_flags)
+    raw_pct = (
+        None
+        if (overall_insufficient or applicable_count <= 0)
+        else round((triggered_count / applicable_count) * 100.0, 2)
+    )
+    red_flag_pct = (
+        None
+        if overall_insufficient
+        else float(assessment.risk_score if assessment is not None else 0.0)
+    )
+    website_type_verified = (
+        rat.get("human_verified_category") or assessment.fraud_category
+        if assessment is not None and assessment.verification_status == "confirmed"
+        else None
+    )
+    human_ver_status = assessment.verification_status if assessment is not None else "pending"
+    domain_intel_ts = format_utc_z(dom_observations[-1].observed_at) if dom_observations else None
+
+    return {
+        "indicator_id": str(indicator.id),
+        "complaint_ids": list(dict.fromkeys(complaint_ids)),
+        "indicator_type": indicator.indicator_type,
+        "canonical_value": indicator.canonical_value,
+        "url": indicator.canonical_value,
+        "final_url": bound_cap.final_url if bound_cap else None,
+        "domain": domain_val,
+        "website_type_ai": cls_payload.get("website_type") or cls_payload.get("primary_category"),
+        "fraud_type_ai": cls_payload.get("fraud_type") or cls_payload.get("primary_category"),
+        "website_type_verified": website_type_verified,
+        "fraud_category": assessment.fraud_category if assessment is not None else None,
+        "registry_status": indicator.registry_status,
+        "blacklist_status": indicator.blacklist_status,
+        "blacklist_source": bl_source,
+        "blacklist_observed_at": format_utc_z(bl_obs.observed_at) if bl_obs is not None else None,
+        "blacklist_reason": bl_payload.get("reason") or bl_payload.get("threat"),
+        "blacklist_confidence": bl_payload.get("confidence") or bl_payload.get("admiralty_grade"),
+        "domain_age_days": domain_age_days,
+        "domain_created_at": created_at,
+        "domain_expiry_date": _dom_val(
+            "expiry_date", "domain_expiry_date", "expires_at", "expiration_date"
+        ),
+        "domain_status": _dom_val("domain_status", "status") or [],
+        "registrar": _dom_val("registrar"),
+        "registrar_abuse_email": _dom_val("registrar_abuse_email", "abuse_contact"),
+        "nameservers": nameservers,
+        "mx_records": mx_records,
+        "hosting_ips": hosting_ips,
+        "historical_dns_ip": list(_dom_val("historical_ips", "historical_dns_ip") or []),
+        "hosting_provider": _dom_val("hosting_provider") or asn_first.get("org"),
+        "hosting_asn": _dom_val("hosting_asn", "asn") or asn_first.get("asn"),
+        "cdn_provider": _dom_val("cdn_provider", "cdn", "cdn_waf"),
+        "tls_issuer": _dom_val("tls_issuer", "certificate_issuer") or tls_obj.get("issuer"),
+        "tls_valid_until": (
+            _dom_val("tls_valid_until", "certificate_valid_until") or tls_obj.get("not_after")
+        ),
+        "domain_intel_sources": dom_sources,
+        "domain_intel_timestamp": domain_intel_ts,
+        "payment_modes": [str(m) for m in (pay_snap.get("modes") or [])],
+        "payment_gateway": pay_sem.payment_gateway,
+        "payment_gateway_names": gateways,
+        "gateway_domain": pay_snap.get("gateway_domain"),
+        "beneficiary_information": pay_sem.beneficiary_information,
+        "anonymous_transfer": pay_sem.anonymous_transfer,
+        "illegal_unauthorised_gateway": pay_sem.illegal_unauthorised_gateway,
+        "gateway_unauthorised_source": pay_sem.gateway_unauthorised_source,
+        "suspicious_payment_indicator": pay_sem.suspicious_payment_indicator,
+        "suspicious_payment_indicators": list(pay_sem.observed_payment_identifiers),
+        "payment_red_flags": payment_red_flags,
+        "payment_red_flag_count": len(payment_red_flags),
+        "payment_red_flag_explanations": build_payment_flag_explanations(all_flags),
+        "website_red_flags": website_red_flags,
+        "website_red_flag_count": len(website_red_flags),
+        "payment_risk_percentage": (
+            None if pay_insufficient else float(pay_bd.get("percentage", 0.0) or 0.0)
+        ),
+        "red_flag_percentage": red_flag_pct,
+        "risk_score": red_flag_pct,
+        "triggered_criteria_count": triggered_count,
+        "applicable_criteria_count": applicable_count,
+        "raw_red_flag_percentage": raw_pct,
+        "weighted_risk_score": (
+            None if overall_insufficient else float(overall_bd.get("weighted_score", 0.0) or 0.0)
+        ),
+        "applicable_weight_sum": (
+            None
+            if overall_insufficient
+            else float(overall_bd.get("applicable_weight_sum", 0.0) or 0.0)
+        ),
+        "risk_level": (
+            "unknown" if overall_insufficient else str(rat.get("final_level", "low")).lower()
+        ),
+        "ai_confidence": ai_conf,
+        "http_status": bound_cap.http_status if bound_cap else None,
+        "failure_code": bound_cap.failure_code if bound_cap else None,
+        "failure_detail": bound_cap.failure_detail if bound_cap else None,
+        "title": bound_cap.title if bound_cap else None,
+        "redirect_chain": list(bound_cap.redirect_chain or []) if bound_cap else [],
+        "page_flags": dict(bound_cap.page_flags or {}) if bound_cap else {},
+        "evidence_available": ev_trust.available,
+        "evidence_status": ev_trust.status.value,
+        "evidence_status_label": ev_trust.label,
+        "evidence_artefact_count": ev_trust.artefact_count,
+        "evidence_verified_artefact_count": ev_trust.verified_artefact_count,
+        "evidence_integrity_error": ev_trust.integrity_error,
+        "qr_artifact_ids": list(ev_trust.qr_artifact_ids),
+        "ocr_artifact_ids": list(ev_trust.ocr_artifact_ids),
+        "earlier_capture_id": ev_trust.earlier_capture_id,
+        "bound_capture_id": str(bound_cap.id) if bound_cap else None,
+        "latest_capture_id": str(latest_cap.id) if latest_cap else None,
+        "review_freshness": binding.review_freshness,
+        "pending_reassessment": binding.pending_reassessment,
+        "stale_reason": binding.stale_reason,
+        "human_verification_status": human_ver_status,
+        "verification_status": human_ver_status,
+        "reviewer_remarks": verification.notes if verification is not None else "",
+        "action_recommended": rat.get(
+            "recommended_action", "verify" if overall_insufficient else "monitor"
+        ),
+        "captured_at": format_utc_z(bound_cap.captured_at) if bound_cap else None,
+        "ruleset_version": assessment.ruleset_version if assessment else None,
+        "complaint_count": indicator.complaint_count,
+        "cluster_id": str(indicator.cluster_id) if indicator.cluster_id else None,
+        "first_seen_at": format_utc_z(indicator.first_seen_at),
+        "last_seen_at": format_utc_z(indicator.last_seen_at),
+    }

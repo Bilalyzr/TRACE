@@ -10,7 +10,6 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import openpyxl
@@ -24,10 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from trace_api.audit import AuditService
 from trace_api.auth import OPAClient, get_opa_client, require_policy, require_recent_auth
 from trace_api.compliance import (
-    build_payment_flag_explanations,
-    compute_domain_age_days,
+    build_section_c_projection,
     evaluate_evidence_trust,
-    evaluate_payment_semantics,
     resolve_investigation_binding,
     select_matching_blacklist_observation,
 )
@@ -139,7 +136,9 @@ async def export_indicators_and_ti(
     latest_ass: dict[Any, Assessment] = {}
     latest_ver: dict[Any, Verification] = {}
     complaint_refs: dict[Any, list[str]] = {}
+    bl_obs_map: dict[Any, Observation | None] = {}
     blacklist_sources: dict[Any, str] = {}
+    all_obs_by_ind: dict[Any, list[Observation]] = {}
     if ind_ids:
         ass_rows = (
             (
@@ -220,10 +219,12 @@ async def export_indicators_and_ti(
         bl_obs_by_ind: dict[Any, list[Observation]] = {}
         for o in obs_rows:
             bl_obs_by_ind.setdefault(o.indicator_id, []).append(o)
+            all_obs_by_ind.setdefault(o.indicator_id, []).append(o)
         for ind_obj in inds:
-            _m_obs, m_src = select_matching_blacklist_observation(
+            m_obs, m_src = select_matching_blacklist_observation(
                 bl_obs_by_ind.get(ind_obj.id, []), ind_obj.blacklist_status
             )
+            bl_obs_map[ind_obj.id] = m_obs
             if m_src:
                 blacklist_sources[ind_obj.id] = m_src
 
@@ -243,25 +244,14 @@ async def export_indicators_and_ti(
             .scalars()
             .all()
         )
-        dom_obs_merged_map: dict[Any, dict[str, Any]] = {}
         for do in dom_obs_rows:
-            bucket = dom_obs_merged_map.setdefault(do.indicator_id, {})
-            p = dict(do.payload or {})
-            raw_det = p.get("details")
-            det: dict[str, Any] = raw_det if isinstance(raw_det, dict) else {}
-            merged_p = {**det, **{k: v for k, v in p.items() if k != "details"}}
-            for k, v in merged_p.items():
-                if v not in (None, "", [], {}):
-                    bucket[k] = v
-    else:
-        dom_obs_merged_map = {}
+            all_obs_by_ind.setdefault(do.indicator_id, []).append(do)
 
     records: list[dict[str, Any]] = []
     ev_auth_cache: dict[tuple[str, str], bool] = {}
     for ind in inds:
         ass = latest_ass.get(ind.id)
         binding = await resolve_investigation_binding(session, indicator=ind, assessment=ass)
-        cap: Capture | None = binding.bound_capture
         scope_key = (ind.unit, ind.district)
         if scope_key not in ev_auth_cache:
             ev_auth_cache[scope_key] = await opa.check_allow(
@@ -277,21 +267,19 @@ async def export_indicators_and_ti(
             authorized=ev_auth_cache[scope_key],
         )
         ver = latest_ver.get(ind.id)
-        rat = dict(ass.rationale or {}) if ass else {}
-        snap = dict(rat.get("input_snapshot") or {})
-        pay_snap = dict(snap.get("payment") or {})
-        dom_snap = dict(snap.get("domain") or {})
-        dom_obs = dom_obs_merged_map.get(ind.id, {})
-        cls_payload = dict(rat.get("classification") or {})
-        pay_bd = dict(rat.get("payment") or {})
-        overall_bd = dict(rat.get("overall") or {})
-        insufficient = (
-            ass is None
-            or bool(overall_bd.get("insufficient_evidence"))
-            or (overall_bd.get("applicable_weight_sum") == 0)
+        proj = build_section_c_projection(
+            indicator=ind,
+            complaint_ids=complaint_refs.get(ind.id, []),
+            assessment=ass,
+            verification=ver,
+            binding=binding,
+            ev_trust=ev_trust,
+            observations=all_obs_by_ind.get(ind.id, []),
+            blacklist_obs=bl_obs_map.get(ind.id),
+            blacklist_source=blacklist_sources.get(ind.id),
         )
-        vstat = ass.verification_status if ass else VerificationStatus.PENDING.value
-        lvl = "unknown" if insufficient else str(rat.get("final_level") or "low").lower()
+        vstat = str(proj["human_verification_status"])
+        lvl = str(proj["risk_level"])
         if verification_status and vstat != verification_status:
             continue
         if risk_level and lvl != risk_level.lower():
@@ -303,157 +291,63 @@ async def export_indicators_and_ti(
             or binding.review_freshness != "current"
         ):
             continue
-        all_flags = list(overall_bd.get("flags") or [])
-        pay_flags = [
-            f["id"] for f in all_flags if f.get("group") == "payment" and f.get("triggered")
-        ]
-        web_flags = [
-            f["id"] for f in all_flags if f.get("group") != "payment" and f.get("triggered")
-        ]
-        app_count = int(overall_bd.get("applicable_count", 0) or 0)
-        trig_count = len(pay_flags) + len(web_flags)
-        raw_pct: float | str = (
-            "" if (insufficient or app_count <= 0) else round((trig_count / app_count) * 100.0, 2)
-        )
-        gws = list(pay_snap.get("gateways") or [])
-        bl_src = (
-            blacklist_sources.get(ind.id) if ind.blacklist_status not in ("unknown", None) else None
-        )
-        pay_insufficient = (
-            ass is None
-            or bool(pay_bd.get("insufficient_evidence"))
-            or (pay_bd.get("applicable_weight_sum") == 0)
-        )
-        pay_sem = evaluate_payment_semantics(
-            has_assessment=ass is not None,
-            pay_snap=pay_snap,
-            pay_bd=pay_bd,
-            payment_red_flags=pay_flags,
-            all_flags=all_flags,
-        )
-        susp_ids = list(pay_sem.observed_payment_identifiers)
-        asn_list = dom_obs.get("asn_geo") if isinstance(dom_obs.get("asn_geo"), list) else []
-        asn_first = asn_list[0] if asn_list and isinstance(asn_list[0], dict) else {}
-        dom_ips = dom_snap.get("ips") or dom_obs.get("ips") or []
-        dom_provider = (
-            dom_snap.get("hosting_provider")
-            or dom_obs.get("hosting_provider")
-            or asn_first.get("org")
-            or ""
-        )
-        dom_asn = (
-            dom_snap.get("hosting_asn") or dom_obs.get("hosting_asn") or asn_first.get("asn") or ""
-        )
-        dom_cdn = (
-            dom_snap.get("cdn_provider")
-            or dom_obs.get("cdn_provider")
-            or dom_obs.get("cdn_waf")
-            or ""
-        )
-        created_at_val = (
-            dom_snap.get("created_at")
-            or dom_obs.get("created_at")
-            or dom_obs.get("registration_date")
-            or dom_obs.get("created")
-        )
-        raw_explicit_age = dom_snap.get("domain_age_days")
-        if raw_explicit_age is None:
-            raw_explicit_age = dom_obs.get("domain_age_days")
-        dom_age = compute_domain_age_days(
-            created_at_val,
-            explicit_age_days=raw_explicit_age,
-            as_of=ass.created_at if ass else None,
-        )
-        pay_flag_exps = build_payment_flag_explanations(all_flags)
         pay_flag_exp_str = "; ".join(
-            f"{item['id']}: {item['description']}" for item in pay_flag_exps if item["id"]
-        )
-        ai_conf_val: float | str = (
-            ""
-            if (insufficient or cls_payload.get("confidence") is None)
-            else float(cls_payload.get("confidence", 0.0))
+            f"{item['id']}: {item['description']}"
+            for item in proj["payment_red_flag_explanations"]
+            if item["id"]
         )
         records.append(
             {
-                "indicator_id": str(ind.id),
-                "complaint_ids": ",".join(complaint_refs.get(ind.id, [])),
-                "indicator_type": ind.indicator_type,
-                "canonical_value": ind.canonical_value,
-                "final_url": cap.final_url if cap and cap.final_url else "",
-                "domain": urlsplit(ind.canonical_value).hostname or ind.canonical_value,
-                "website_type_ai": cls_payload.get("website_type")
-                or cls_payload.get("primary_category"),
-                "fraud_type_ai": cls_payload.get("fraud_type")
-                or cls_payload.get("primary_category"),
-                "fraud_category": (
-                    ass.fraud_category
-                    if ass and ass.verification_status == VerificationStatus.CONFIRMED.value
-                    else (ass.fraud_category if ass else "other_cyber_fraud")
-                ),
-                "registry_status": ind.registry_status,
-                "blacklist_status": ind.blacklist_status,
-                "blacklist_source": bl_src or "",
-                "domain_age_days": dom_age,
-                "registrar": dom_snap.get("registrar") or dom_obs.get("registrar") or "",
-                "hosting_ips": ",".join(str(ip) for ip in dom_ips),
-                "hosting_provider": dom_provider,
-                "hosting_asn": str(dom_asn) if dom_asn else "",
-                "cdn_provider": str(dom_cdn) if dom_cdn else "",
-                "payment_modes": ",".join(str(m) for m in (pay_snap.get("modes") or [])),
-                "payment_gateway": pay_sem.payment_gateway,
-                "payment_gateway_names": ",".join(str(g) for g in gws),
-                "gateway_domain": pay_snap.get("gateway_domain") or "",
-                "beneficiary_information": pay_sem.beneficiary_information,
-                "illegal_unauthorised_gateway": pay_sem.illegal_unauthorised_gateway,
-                "gateway_unauthorised_source": pay_sem.gateway_unauthorised_source or "",
+                **proj,
+                "complaint_ids": ",".join(proj["complaint_ids"]),
+                "final_url": proj["final_url"] or "",
+                "fraud_category": proj["fraud_category"] or "other_cyber_fraud",
+                "blacklist_source": proj["blacklist_source"] or "",
+                "registrar": proj["registrar"] or "",
+                "hosting_ips": ",".join(str(ip) for ip in proj["hosting_ips"]),
+                "hosting_provider": proj["hosting_provider"] or "",
+                "hosting_asn": str(proj["hosting_asn"]) if proj["hosting_asn"] else "",
+                "cdn_provider": str(proj["cdn_provider"]) if proj["cdn_provider"] else "",
+                "payment_modes": ",".join(str(m) for m in proj["payment_modes"]),
+                "payment_gateway_names": ",".join(str(g) for g in proj["payment_gateway_names"]),
+                "gateway_domain": proj["gateway_domain"] or "",
+                "gateway_unauthorised_source": proj["gateway_unauthorised_source"] or "",
                 "anonymous_transfer": (
-                    "" if pay_sem.anonymous_transfer is None else pay_sem.anonymous_transfer
+                    "" if proj["anonymous_transfer"] is None else proj["anonymous_transfer"]
                 ),
-                "suspicious_payment_indicator": pay_sem.suspicious_payment_indicator,
-                "suspicious_payment_indicators": ",".join(str(x) for x in susp_ids),
-                "payment_red_flags": ",".join(pay_flags),
-                "payment_red_flag_count": len(pay_flags),
+                "suspicious_payment_indicators": ",".join(
+                    str(x) for x in proj["suspicious_payment_indicators"]
+                ),
+                "payment_red_flags": ",".join(proj["payment_red_flags"]),
                 "payment_red_flag_explanations": pay_flag_exp_str,
-                "website_red_flags": ",".join(web_flags),
-                "website_red_flag_count": len(web_flags),
+                "website_red_flags": ",".join(proj["website_red_flags"]),
                 "payment_risk_percentage": (
-                    "" if pay_insufficient else float(pay_bd.get("percentage", 0.0) or 0.0)
+                    ""
+                    if proj["payment_risk_percentage"] is None
+                    else proj["payment_risk_percentage"]
                 ),
-                "risk_score": "" if (insufficient or ass is None) else float(ass.risk_score),
-                "triggered_criteria_count": trig_count,
-                "applicable_criteria_count": app_count,
-                "raw_red_flag_percentage": raw_pct,
+                "red_flag_percentage": (
+                    "" if proj["red_flag_percentage"] is None else proj["red_flag_percentage"]
+                ),
+                "risk_score": "" if proj["risk_score"] is None else proj["risk_score"],
+                "raw_red_flag_percentage": (
+                    ""
+                    if proj["raw_red_flag_percentage"] is None
+                    else proj["raw_red_flag_percentage"]
+                ),
                 "weighted_risk_score": (
-                    "" if insufficient else float(overall_bd.get("weighted_score", 0.0) or 0.0)
+                    "" if proj["weighted_risk_score"] is None else proj["weighted_risk_score"]
                 ),
                 "applicable_weight_sum": (
-                    ""
-                    if insufficient
-                    else float(overall_bd.get("applicable_weight_sum", 0.0) or 0.0)
+                    "" if proj["applicable_weight_sum"] is None else proj["applicable_weight_sum"]
                 ),
-                "risk_level": lvl,
-                "ai_confidence": ai_conf_val,
-                "evidence_available": ev_trust.available,
-                "evidence_status": ev_trust.status.value,
-                "bound_capture_id": str(binding.bound_capture.id) if binding.bound_capture else "",
-                "latest_capture_id": (
-                    str(binding.latest_capture.id) if binding.latest_capture else ""
-                ),
-                "review_freshness": binding.review_freshness,
-                "pending_reassessment": binding.pending_reassessment,
-                "failure_code": cap.failure_code if cap and cap.failure_code else "",
-                "failure_detail": cap.failure_detail if cap and cap.failure_detail else "",
-                "verification_status": vstat,
-                "reviewer_remarks": ver.notes if ver else "",
-                "action_recommended": rat.get(
-                    "recommended_action", "verify" if insufficient else "monitor"
-                ),
-                "captured_at": cap.captured_at.isoformat() if cap else "",
-                "ruleset_version": ass.ruleset_version if ass else None,
-                "complaint_count": ind.complaint_count,
-                "cluster_id": str(ind.cluster_id) if ind.cluster_id else "",
-                "first_seen_at": ind.first_seen_at.isoformat(),
-                "last_seen_at": ind.last_seen_at.isoformat(),
+                "ai_confidence": "" if proj["ai_confidence"] is None else proj["ai_confidence"],
+                "bound_capture_id": proj["bound_capture_id"] or "",
+                "latest_capture_id": proj["latest_capture_id"] or "",
+                "failure_code": proj["failure_code"] or "",
+                "failure_detail": proj["failure_detail"] or "",
+                "captured_at": proj["captured_at"] or "",
+                "cluster_id": proj["cluster_id"] or "",
             }
         )
 
@@ -517,6 +411,7 @@ async def export_indicators_and_ti(
         "domain",
         "website_type_ai",
         "fraud_type_ai",
+        "website_type_verified",
         "fraud_category",
         "registry_status",
         "blacklist_status",
@@ -543,6 +438,7 @@ async def export_indicators_and_ti(
         "website_red_flags",
         "website_red_flag_count",
         "payment_risk_percentage",
+        "red_flag_percentage",
         "risk_score",
         "triggered_criteria_count",
         "applicable_criteria_count",
@@ -559,6 +455,7 @@ async def export_indicators_and_ti(
         "pending_reassessment",
         "failure_code",
         "failure_detail",
+        "human_verification_status",
         "verification_status",
         "reviewer_remarks",
         "action_recommended",

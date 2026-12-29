@@ -26,10 +26,8 @@ from trace_api.auth import (
     require_recent_auth,
 )
 from trace_api.compliance import (
-    build_payment_flag_explanations,
-    compute_domain_age_days,
+    build_section_c_projection,
     evaluate_evidence_trust,
-    evaluate_payment_semantics,
     resolve_investigation_binding,
     select_matching_blacklist_observation,
 )
@@ -51,6 +49,7 @@ from trace_api.db.models import (
 from trace_api.db.session import get_audit_sessionmaker, get_db_session
 from trace_api.documents import (
     NoticeValidationError,
+    PdfRendererUnavailableError,
     convert_docx_to_pdf,
     ensure_default_templates,
     render_bsa_certificate_docx,
@@ -234,235 +233,25 @@ async def get_consolidated_indicator_record(
         )
 
     state = await _state(session, ind, latest_ass, user)
-    rat = dict(latest_ass.rationale or {}) if latest_ass else {}
-    snap = dict(rat.get("input_snapshot") or {})
-    pay_snap = dict(snap.get("payment") or {})
-    dom_snap = dict(snap.get("domain") or {})
-    cls_payload = dict(rat.get("classification") or {})
-    pay_bd = dict(rat.get("payment") or {})
-    overall_bd = dict(rat.get("overall") or {})
-
     review_suggested = any(
         bool((o.payload or {}).get("review_suggested"))
         for o in observations
         if o.observation_type == "review_suggested"
     )
-
-    domain_val = urlsplit(ind.canonical_value).hostname or ind.canonical_value
-    all_flags = list(overall_bd.get("flags") or [])
-    payment_red_flags = [
-        f["id"] for f in all_flags if f.get("group") == "payment" and f.get("triggered")
-    ]
-    website_red_flags = [
-        f["id"] for f in all_flags if f.get("group") != "payment" and f.get("triggered")
-    ]
-
-    _bl_obs, _blacklist_source = select_matching_blacklist_observation(
-        observations, ind.blacklist_status
+    bl_obs, bl_source = select_matching_blacklist_observation(observations, ind.blacklist_status)
+    projection = build_section_c_projection(
+        indicator=ind,
+        complaint_ids=complaints,
+        assessment=latest_ass,
+        verification=latest_ver,
+        binding=binding,
+        ev_trust=ev_trust,
+        observations=observations,
+        blacklist_obs=bl_obs,
+        blacklist_source=bl_source,
     )
-    _bl_payload = dict(_bl_obs.payload or {}) if _bl_obs is not None else {}
-
-    _dom_observations = [
-        o
-        for o in observations
-        if o.observation_type in ("domain_intel", "dns", "rdap", "tls", "historical_dns")
-    ]
-    _dom_obs_merged: dict[str, Any] = {}
-    _dom_records: dict[str, Any] = {}
-    _dom_sources: list[str] = []
-    for _do in reversed(_dom_observations):  # oldest -> newest so latest wins
-        _p = dict(_do.payload or {})
-        _raw_det = _p.get("details")
-        _det: dict[str, Any] = _raw_det if isinstance(_raw_det, dict) else {}
-        _merged_p = {**_det, **{k: v for k, v in _p.items() if k != "details"}}
-        _dom_obs_merged.update({k: v for k, v in _merged_p.items() if v not in (None, "", [], {})})
-        if isinstance(_p.get("records"), dict):
-            for rk, rv in _p["records"].items():
-                if rv:
-                    _dom_records[rk] = rv
-        if _do.source and _do.source not in _dom_sources:
-            _dom_sources.append(_do.source)
-
-    _created_at = (
-        dom_snap.get("created_at")
-        or _dom_obs_merged.get("created_at")
-        or _dom_obs_merged.get("registration_date")
-        or _dom_obs_merged.get("created")
-    )
-    _raw_explicit_age = dom_snap.get("domain_age_days")
-    if _raw_explicit_age is None:
-        _raw_explicit_age = _dom_obs_merged.get("domain_age_days")
-    _domain_age_days = compute_domain_age_days(
-        _created_at,
-        explicit_age_days=_raw_explicit_age,
-        as_of=latest_ass.created_at if latest_ass else None,
-    )
-
-    _asn_list = (
-        _dom_obs_merged.get("asn_geo") if isinstance(_dom_obs_merged.get("asn_geo"), list) else []
-    )
-    _asn_first = _asn_list[0] if _asn_list and isinstance(_asn_list[0], dict) else {}
-    _tls_raw = _dom_obs_merged.get("tls")
-    _tls_obj: dict[str, Any] = _tls_raw if isinstance(_tls_raw, dict) else {}
-    _hosting_ips = list(dom_snap.get("ips") or _dom_obs_merged.get("ips") or [])
-    _gateways = list(pay_snap.get("gateways", []))
-    _gw_identified = bool(_gateways or pay_snap.get("gateway_identified"))
-
-    def _dom_val(*keys: str, record_type: str | None = None) -> Any:
-        for src in (dom_snap, _dom_obs_merged):
-            for key in keys:
-                val = src.get(key)
-                if val:
-                    return val
-        if record_type and _dom_records.get(record_type):
-            return _dom_records[record_type]
-        return None
-
-    _nameservers = list(_dom_val("nameservers", record_type="NS") or [])
-    _mx_records = list(_dom_val("mx_records", "mx", record_type="MX") or [])
-    _pay_insufficient = (
-        latest_ass is None
-        or bool(pay_bd.get("insufficient_evidence"))
-        or (pay_bd.get("applicable_weight_sum") == 0)
-    )
-    _overall_insufficient = (
-        latest_ass is None
-        or bool(overall_bd.get("insufficient_evidence"))
-        or (overall_bd.get("applicable_weight_sum") == 0)
-    )
-    pay_sem = evaluate_payment_semantics(
-        has_assessment=latest_ass is not None,
-        pay_snap=pay_snap,
-        pay_bd=pay_bd,
-        payment_red_flags=payment_red_flags,
-        all_flags=all_flags,
-    )
-    _suspicious_pay_ids = list(pay_sem.observed_payment_identifiers)
-    _suspicious_pay_str = pay_sem.suspicious_payment_indicator
-    _illegal_unauth = pay_sem.illegal_unauthorised_gateway
-
-    _cls_conf_raw = cls_payload.get("confidence")
-    _ai_conf = (
-        None
-        if (latest_ass is None or _cls_conf_raw is None or _overall_insufficient)
-        else float(_cls_conf_raw)
-    )
-    _domain_intel_ts = _dom_observations[0].observed_at.isoformat() if _dom_observations else None
-
     return {
-        "indicator_id": str(ind.id),
-        "complaint_ids": list(dict.fromkeys(complaints)),
-        "url": ind.canonical_value,
-        "final_url": bound_cap.final_url if bound_cap else None,
-        "domain": domain_val,
-        "website_type_ai": cls_payload.get("website_type") or cls_payload.get("primary_category"),
-        "fraud_type_ai": cls_payload.get("fraud_type") or cls_payload.get("primary_category"),
-        "website_type_verified": (
-            rat.get("human_verified_category") or latest_ass.fraud_category
-            if latest_ass and latest_ass.verification_status == "confirmed"
-            else None
-        ),
-        "registry_status": ind.registry_status,
-        "blacklist_status": ind.blacklist_status,
-        "blacklist_source": _blacklist_source,
-        "blacklist_observed_at": (_bl_obs.observed_at.isoformat() if _bl_obs is not None else None),
-        "blacklist_reason": _bl_payload.get("reason") or _bl_payload.get("threat"),
-        "blacklist_confidence": _bl_payload.get("confidence") or _bl_payload.get("admiralty_grade"),
-        "domain_age_days": _domain_age_days,
-        "domain_created_at": _created_at,
-        "domain_expiry_date": _dom_val(
-            "expiry_date", "domain_expiry_date", "expires_at", "expiration_date"
-        ),
-        "domain_status": _dom_val("domain_status", "status") or [],
-        "registrar": _dom_val("registrar"),
-        "registrar_abuse_email": _dom_val("registrar_abuse_email", "abuse_contact"),
-        "nameservers": _nameservers,
-        "mx_records": _mx_records,
-        "hosting_ips": _hosting_ips,
-        "historical_dns_ip": list(_dom_val("historical_ips", "historical_dns_ip") or []),
-        "hosting_provider": _dom_val("hosting_provider") or _asn_first.get("org"),
-        "hosting_asn": _dom_val("hosting_asn", "asn") or _asn_first.get("asn"),
-        "cdn_provider": _dom_val("cdn_provider", "cdn", "cdn_waf"),
-        "tls_issuer": _dom_val("tls_issuer", "certificate_issuer") or _tls_obj.get("issuer"),
-        "tls_valid_until": (
-            _dom_val("tls_valid_until", "certificate_valid_until") or _tls_obj.get("not_after")
-        ),
-        "domain_intel_sources": _dom_sources,
-        "domain_intel_timestamp": _domain_intel_ts,
-        "payment_modes": pay_snap.get("modes", []),
-        "payment_gateway": pay_sem.payment_gateway,
-        "payment_gateway_names": _gateways,
-        "gateway_domain": pay_snap.get("gateway_domain"),
-        "beneficiary_information": pay_sem.beneficiary_information,
-        "anonymous_transfer": pay_sem.anonymous_transfer,
-        "illegal_unauthorised_gateway": _illegal_unauth,
-        "gateway_unauthorised_source": pay_sem.gateway_unauthorised_source,
-        "suspicious_payment_indicator": _suspicious_pay_str,
-        "suspicious_payment_indicators": _suspicious_pay_ids,
-        "payment_red_flags": payment_red_flags,
-        "payment_red_flag_count": len(payment_red_flags),
-        "payment_red_flag_explanations": build_payment_flag_explanations(all_flags),
-        "website_red_flags": website_red_flags,
-        "website_red_flag_count": len(website_red_flags),
-        "payment_risk_percentage": (
-            None if _pay_insufficient else float(pay_bd.get("percentage", 0.0) or 0.0)
-        ),
-        "red_flag_percentage": (
-            None
-            if _overall_insufficient
-            else float(latest_ass.risk_score if latest_ass is not None else 0.0)
-        ),
-        "triggered_criteria_count": len(payment_red_flags) + len(website_red_flags),
-        "applicable_criteria_count": int(overall_bd.get("applicable_count", 0) or 0),
-        "raw_red_flag_percentage": (
-            None
-            if (_overall_insufficient or int(overall_bd.get("applicable_count", 0) or 0) <= 0)
-            else round(
-                (len(payment_red_flags) + len(website_red_flags))
-                / int(overall_bd.get("applicable_count", 0))
-                * 100.0,
-                2,
-            )
-        ),
-        "weighted_risk_score": (
-            None if _overall_insufficient else float(overall_bd.get("weighted_score", 0.0) or 0.0)
-        ),
-        "applicable_weight_sum": (
-            None
-            if _overall_insufficient
-            else float(overall_bd.get("applicable_weight_sum", 0.0) or 0.0)
-        ),
-        "risk_level": (
-            "unknown" if _overall_insufficient else str(rat.get("final_level", "low")).lower()
-        ),
-        "ai_confidence": _ai_conf,
-        "http_status": bound_cap.http_status if bound_cap else None,
-        "failure_code": bound_cap.failure_code if bound_cap else None,
-        "failure_detail": bound_cap.failure_detail if bound_cap else None,
-        "title": bound_cap.title if bound_cap else None,
-        "redirect_chain": list(bound_cap.redirect_chain or []) if bound_cap else [],
-        "page_flags": dict(bound_cap.page_flags or {}) if bound_cap else {},
-        "evidence_available": ev_trust.available,
-        "evidence_status": ev_trust.status.value,
-        "evidence_status_label": ev_trust.label,
-        "evidence_artefact_count": ev_trust.artefact_count,
-        "evidence_verified_artefact_count": ev_trust.verified_artefact_count,
-        "evidence_integrity_error": ev_trust.integrity_error,
-        "qr_artifact_ids": list(ev_trust.qr_artifact_ids),
-        "ocr_artifact_ids": list(ev_trust.ocr_artifact_ids),
-        "earlier_capture_id": ev_trust.earlier_capture_id,
-        "bound_capture_id": str(bound_cap.id) if bound_cap else None,
-        "latest_capture_id": str(latest_cap.id) if latest_cap else None,
-        "review_freshness": binding.review_freshness,
-        "pending_reassessment": binding.pending_reassessment,
-        "stale_reason": binding.stale_reason,
-        "human_verification_status": latest_ass.verification_status if latest_ass else "pending",
-        "reviewer_remarks": latest_ver.notes if latest_ver else "",
-        "action_recommended": rat.get(
-            "recommended_action", "verify" if _overall_insufficient else "monitor"
-        ),
-        "captured_at": bound_cap.captured_at.isoformat() if bound_cap else None,
-        "cluster_id": str(ind.cluster_id) if ind.cluster_id else None,
+        **projection,
         **state,
         "review_suggested": review_suggested,
         "assessment_id": str(latest_ass.id) if latest_ass else None,
@@ -665,18 +454,36 @@ async def _apply_verification(
     from trace_api.db import ConfigVersion
     from trace_scoring import RiskLevel, parse_ruleset_yaml
 
-    active_cv = (
-        (
-            await session.execute(
-                select(ConfigVersion)
-                .where(ConfigVersion.config_type == "ruleset")
-                .order_by(ConfigVersion.published_at.desc())
-                .limit(1)
+    active_cv: ConfigVersion | None = None
+    if assessment.ruleset_version:
+        active_cv = (
+            (
+                await session.execute(
+                    select(ConfigVersion)
+                    .where(
+                        ConfigVersion.config_type.in_(("ruleset", "rulesets")),
+                        ConfigVersion.version_tag == assessment.ruleset_version,
+                    )
+                    .order_by(ConfigVersion.published_at.desc())
+                    .limit(1)
+                )
             )
+            .scalars()
+            .first()
         )
-        .scalars()
-        .first()
-    )
+    if active_cv is None:
+        active_cv = (
+            (
+                await session.execute(
+                    select(ConfigVersion)
+                    .where(ConfigVersion.config_type.in_(("ruleset", "rulesets")))
+                    .order_by(ConfigVersion.published_at.desc())
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
     active_yaml = (active_cv.payload or {}).get("yaml_content") if active_cv is not None else None
     engine = (
         RiskScoringEngine(parse_ruleset_yaml(active_yaml))
@@ -733,9 +540,13 @@ async def _apply_verification(
 
     recomputed = engine.score(snap) if snap else None
     updated_score = assessment.risk_score
-    if recomputed is not None:
+    flags_edited = payload.confirmed_flags is not None or payload.rejected_flags is not None
+    same_ruleset = (
+        not assessment.ruleset_version or assessment.ruleset_version == engine.ruleset.version
+    )
+    if recomputed is not None and (flags_edited or same_ruleset):
         overall_dict = recomputed.overall.model_dump(mode="json")
-        if payload.confirmed_flags is not None or payload.rejected_flags is not None:
+        if flags_edited:
             conf_set = set(payload.confirmed_flags or [])
             rej_set = set(payload.rejected_flags or [])
             for fl in overall_dict["flags"]:
@@ -753,6 +564,9 @@ async def _apply_verification(
             overall_dict["triggered_count"] = len(trig_flags)
             overall_dict["insufficient_evidence"] = app_w == 0
             overall_dict["percentage"] = updated_score
+            overall_dict["raw_percentage"] = (
+                round((len(trig_flags) / len(app_flags)) * 100.0, 2) if app_flags else 0.0
+            )
             overall_dict["weighted_score"] = trig_w
             overall_dict["applicable_weight_sum"] = app_w
             rat["overall"] = overall_dict
@@ -771,6 +585,9 @@ async def _apply_verification(
                 "applicable_weight_sum": pay_app_w,
                 "insufficient_evidence": pay_app_w == 0,
                 "percentage": pay_pct,
+                "raw_percentage": (
+                    round((len(pay_trig) / len(pay_app)) * 100.0, 2) if pay_app else 0.0
+                ),
             }
         else:
             updated_score = recomputed.overall.percentage
@@ -1218,11 +1035,10 @@ async def _render_and_store_notice_docs(
     version: UUID,
 ) -> list[dict[str, object]]:
     templates_dir_env = os.environ.get("TRACE_TEMPLATES_DIR")
-    require_tpl = os.environ.get("TRACE_REQUIRE_TEMPLATE") == "1"
     try:
         templates = ensure_default_templates(
             Path(templates_dir_env) if templates_dir_env else None,
-            require_existing=require_tpl,
+            require_existing=True,
         )
     except FileNotFoundError as exc:
         raise NoticeValidationError(str(exc)) from exc
@@ -1248,35 +1064,22 @@ async def _render_and_store_notice_docs(
     cap_ts = context["capture_timestamps"]
     evidence_hashes = context["evidence_hashes"]
     langs = ["en", "ta"] if language == "both" else [language]
-    created_docs: list[dict[str, object]] = []
+    is_draft = version_label.endswith("draft")
+
+    # Render and validate ALL documents in memory before writing any WORM file or DB row.
+    pending_blobs: list[tuple[str, bytes, str, str | None]] = []
     for lang in langs:
         tpl_path = templates["sec79_en"] if lang == "en" else templates["sec79_ta"]
-        docx_bytes = render_docx_from_template(tpl_path, context)
+        docx_bytes = render_docx_from_template(
+            tpl_path, context, is_draft=is_draft, draft_language=lang
+        )
         pdf_bytes, pdf_engine = convert_docx_to_pdf(docx_bytes)
-
-        for fmt_label, raw_bytes, ext in (
-            (f"docx_{lang}", docx_bytes, "docx"),
-            (f"pdf_{lang}", pdf_bytes, "pdf"),
-        ):
-            stored = store.write_bytes(raw_bytes, namespace="evidence", ext=ext)
-            doc_row = Document(
-                id=uuid4(),
-                action_id=action.id,
-                format=fmt_label,
-                sha256=stored.sha256,
-                storage_uri=stored.storage_uri,
-                generated_by=actor,
+        if not pdf_bytes.startswith(b"%PDF") or len(pdf_bytes) < 100:
+            raise PdfRendererUnavailableError(
+                f"Rendered PDF for language '{lang}' failed structural validation"
             )
-            session.add(doc_row)
-            created_docs.append(
-                {
-                    "document_id": str(doc_row.id),
-                    "format": fmt_label,
-                    "sha256": stored.sha256,
-                    "pdf_engine": pdf_engine if ext == "pdf" else None,
-                    "version": version_label,
-                }
-            )
+        pending_blobs.append((f"docx_{lang}", docx_bytes, "docx", None))
+        pending_blobs.append((f"pdf_{lang}", pdf_bytes, "pdf", pdf_engine))
 
     if include_bsa:
         bsa_ctx = {
@@ -1292,25 +1095,32 @@ async def _render_and_store_notice_docs(
             "storage_reference": f"WORM://{str(ind.id)[:8]}",
             "verifier_id": assessment.verified_by or actor,
         }
-        bsa_docx = render_bsa_certificate_docx(templates["bsa2023_en"], bsa_ctx)
-        stored_bsa = store.write_bytes(bsa_docx, namespace="evidence", ext="docx")
-        bsa_row = Document(
+        bsa_docx = render_bsa_certificate_docx(
+            templates["bsa2023_en"], bsa_ctx, is_draft=is_draft, draft_language="en"
+        )
+        pending_blobs.append(("bsa2023_docx", bsa_docx, "docx", None))
+
+    created_docs: list[dict[str, object]] = []
+    for fmt_label, raw_bytes, ext, engine_label in pending_blobs:
+        stored = store.write_bytes(raw_bytes, namespace="evidence", ext=ext)
+        doc_row = Document(
             id=uuid4(),
             action_id=action.id,
-            format="bsa2023_docx",
-            sha256=stored_bsa.sha256,
-            storage_uri=stored_bsa.storage_uri,
+            format=fmt_label,
+            sha256=stored.sha256,
+            storage_uri=stored.storage_uri,
             generated_by=actor,
         )
-        session.add(bsa_row)
-        created_docs.append(
-            {
-                "document_id": str(bsa_row.id),
-                "format": "bsa2023_docx",
-                "sha256": stored_bsa.sha256,
-                "version": version_label,
-            }
-        )
+        session.add(doc_row)
+        item: dict[str, object] = {
+            "document_id": str(doc_row.id),
+            "format": fmt_label,
+            "sha256": stored.sha256,
+            "version": version_label,
+        }
+        if ext == "pdf":
+            item["pdf_engine"] = engine_label
+        created_docs.append(item)
 
     annex = {
         "schema": "trace-evidence-annex-v1",
@@ -1426,6 +1236,14 @@ async def create_notice_draft(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
+    except PdfRendererUnavailableError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except HTTPException:
+        await session.rollback()
+        raise
 
     await session.execute(
         text("""INSERT INTO notice_snapshot
@@ -1962,6 +1780,14 @@ async def preflight(
         .limit(1)
     )
     state = await _state(session, ind, assessment, user)
+    templates_dir_env = os.environ.get("TRACE_TEMPLATES_DIR")
+    try:
+        ensure_default_templates(
+            Path(templates_dir_env) if templates_dir_env else None,
+            require_existing=True,
+        )
+    except FileNotFoundError:
+        state["blockers"].append("template")
     context = {}
     if assessment and not state["blockers"]:
         try:
