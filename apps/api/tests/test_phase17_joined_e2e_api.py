@@ -49,14 +49,14 @@ rules:
     title: Anonymous fund transfer mechanism
     applicable: "payment.info_found == true"
     condition: "payment.anonymous_transfer == true"
-    weight: 3
+    weight: 2
     explain: "Anonymous transfer enabled"
   - id: P02
     group: payment
     title: Payment directed to personal bank account
     applicable: "payment.info_found == true"
     condition: "payment.personal_bank_account == true"
-    weight: 2
+    weight: 3
     explain: "Personal bank account"
 """
 
@@ -241,8 +241,8 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
                         "modes": ["upi"],
                         "vpas": ["oracle@okaxis"],
                         "gateways": [],
-                        "anonymous_transfer": True,
-                        "personal_bank_account": False,
+                        "anonymous_transfer": False,
+                        "personal_bank_account": True,
                     }
                 },
                 reference_time=FROZEN_TS,
@@ -405,6 +405,22 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
             print(f"E2E01_READ_P95_MS[{locale}]={p95_ms:.1f}")
             rec = r_rec.json()
             assert rec["final_url"] == final_url
+            assert rec["complaint_ids"] == [comp_ref]
+            assert rec["url"] == target_url
+            assert rec["domain"] == "trace-fixture.test"
+            assert rec["website_type_ai"] == "job_portal"
+            assert rec["fraud_type_ai"] == "job_recruitment_scam"
+            assert rec["hosting_ips"] == ["192.0.2.10"]
+            assert rec["payment_modes"] == ["upi"]
+            assert rec["anonymous_transfer"] is False
+            assert rec["suspicious_payment_indicator"] == "Yes"
+            assert rec["payment_red_flags"] == ["P02"]
+            assert rec["payment_red_flag_count"] == 1
+            assert rec["website_red_flags"] == []
+            assert rec["website_red_flag_count"] == 0
+            assert rec["human_verification_status"] == "pending"
+            assert rec["reviewer_remarks"] == ""
+            assert rec["action_recommended"] == "verify"
             assert rec["domain_age_days"] == 30
             assert rec["hosting_provider"] == "Fixture Host"
             assert rec["blacklist_status"] == "not_found"
@@ -495,6 +511,9 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
                 if str(dict(zip(xl_hdr, r, strict=True))["indicator_id"]) == str(ind_id)
             )
             assert csv_row["reviewer_remarks"] == xl_row["reviewer_remarks"] == remarks
+            assert csv_row == xl_row
+            assert csv_row["human_verification_status"] == "confirmed"
+            assert csv_row["action_recommended"] == "notice"
             assert csv_row["captured_at"] == xl_row["captured_at"] == "2027-01-01T10:00:00Z"
 
             # Step 12: Draft EN/TA DOCX + real LibreOffice PDF & independent parse + four-eyes

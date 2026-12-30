@@ -15,12 +15,12 @@ test('independent officers review the same saved version with MFA', async ({ bro
   let id = '';
   for (const role of ['supervisor', 'legal_reviewer']) {
     const page = await browser.newPage();
-    await page.goto('/');
+    await page.goto('/login');
     await expect(page.getByTestId('oidc-login')).toBeVisible();
     await expect(page.locator('[data-testid^="login-persona-"]')).toHaveCount(0);
     await page.getByTestId('oidc-login').click();
     await login(page, role);
-    await page.waitForURL('http://127.0.0.1:4187/');
+    await page.waitForURL('http://127.0.0.1:4187/dashboard');
     await expect(page.locator('a[href="/notices"]').first()).toBeVisible();
     if (role === 'supervisor') {
       await page.goto('/lookup');

@@ -17,7 +17,7 @@ import stix2
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from pymisp import MISPEvent
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trace_api.audit import AuditService
@@ -50,6 +50,7 @@ from trace_api.documents import (
     validate_template_has_fields,
 )
 from trace_api.documents.templates import build_sec79_english_template
+from trace_api.routes.verification_notices import _state as notice_state
 from trace_domain import UserPrincipal, VerificationStatus
 from trace_scoring import dry_run_ruleset, parse_ruleset_yaml
 
@@ -182,7 +183,10 @@ async def export_indicators_and_ti(
                     latest_ver[iid] = ver_by_ass[a.id]
 
         comp_q = (
-            select(Mention.indicator_id, Complaint.external_ref)
+            select(
+                Mention.indicator_id,
+                func.coalesce(func.nullif(Complaint.ncrp_id, ""), Complaint.external_ref),
+            )
             .join(Complaint, Mention.complaint_id == Complaint.id)
             .where(
                 Mention.indicator_id.in_(ind_ids),
@@ -278,6 +282,10 @@ async def export_indicators_and_ti(
             blacklist_obs=bl_obs_map.get(ind.id),
             blacklist_source=blacklist_sources.get(ind.id),
         )
+        if proj["action_recommended"] == "notice":
+            eligibility = await notice_state(session, ind, ass, user)
+            if eligibility["blockers"]:
+                proj["action_recommended"] = "verify"
         vstat = str(proj["human_verification_status"])
         lvl = str(proj["risk_level"])
         if verification_status and vstat != verification_status:
@@ -301,7 +309,7 @@ async def export_indicators_and_ti(
                 **proj,
                 "complaint_ids": ",".join(proj["complaint_ids"]),
                 "final_url": proj["final_url"] or "",
-                "fraud_category": proj["fraud_category"] or "other_cyber_fraud",
+                "fraud_category": proj["fraud_category"] or "",
                 "blacklist_source": proj["blacklist_source"] or "",
                 "registrar": proj["registrar"] or "",
                 "hosting_ips": ",".join(str(ip) for ip in proj["hosting_ips"]),
@@ -368,7 +376,7 @@ async def export_indicators_and_ti(
                 pattern=_stix_pattern_for_indicator(r["indicator_type"], r["canonical_value"]),
                 pattern_type="stix",
                 valid_from=datetime.now(UTC),
-                labels=["malicious-activity", r["fraud_category"]],
+                labels=[label for label in ("malicious-activity", r["fraud_category"]) if label],
                 confidence=(
                     max(1, min(100, round(float(r["ai_confidence"]) * 100)))
                     if r["ai_confidence"] != ""

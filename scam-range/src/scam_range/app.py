@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -169,11 +171,15 @@ def site_13_eicar() -> Response:
 
 @app.get("/sites/14-cluster-a", response_class=HTMLResponse)
 def site_14_a() -> str:
-    return render_site_14_cluster(
+    page = render_site_14_cluster(
         "cluster-a",
         "Apex Wealth Club",
         "High-yield algorithmic wealth club — double capital in 14 days.",
     )
+    rotation = os.getenv("TRACE_RANGE_ROTATION")
+    if rotation and Path(rotation).is_file():
+        return page.replace(CLUSTER_VPA, "changed@okaxis")
+    return page
 
 
 @app.get("/sites/14-cluster-b", response_class=HTMLResponse)

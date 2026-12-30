@@ -600,7 +600,7 @@ export const traceApi = {
         AlertItem & {
           acknowledged_by?: string;
           details?: Partial<AlertItem> & {
-            diff?: Record<string, { old: unknown; new: unknown }>;
+            diff?: Record<string, { before?: unknown; after?: unknown; old?: unknown; new?: unknown }>;
           };
         }
       >;
@@ -613,7 +613,10 @@ export const traceApi = {
           Object.fromEntries(
             Object.entries(a.details?.diff ?? {}).map(([key, diff]) => [
               key,
-              { before: JSON.stringify(diff.old), after: JSON.stringify(diff.new) },
+              {
+                before: JSON.stringify('before' in diff ? diff.before : diff.old),
+                after: JSON.stringify('after' in diff ? diff.after : diff.new),
+              },
             ]),
           ),
         triage_summary: a.details?.triage_summary ?? a.triage_summary,

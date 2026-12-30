@@ -60,111 +60,117 @@ def certificate(folder: Path) -> Path:
 def run():
     with ExitStack() as stack:
         lab = Lab(stack)
-        folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        ca = certificate(folder)
-        for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
-            os.environ.pop(name, None)
-        os.environ.update(
-            B4_CEPH_FSID=str(uuid4()),
-            B4_OSD_FSID=str(uuid4()),
-            AWS_ACCESS_KEY_ID="B4" + secrets.token_hex(9),
-            AWS_SECRET_ACCESS_KEY=secrets.token_hex(20),
-            AWS_CA_BUNDLE="/tls/ca.pem",
-            AWS_EC2_METADATA_DISABLED="true",
-            AWS_REGION="us-east-1",
-            TRACE_EVIDENCE_BACKEND="rgw",
-            TRACE_RGW_BUCKET=lab.name + "-acceptance",
-            TRACE_RETENTION_DAYS="1",
-            TRACE_RGW_ENDPOINT="https://rgw:8443",
-        )
-        rgw = lab.start(
-            "rgw",
-            IMAGE,
-            "/lab/init.sh",
-            options=(
-                "--init",
-                "--entrypoint",
-                "bash",
-                "-e",
-                "B4_CEPH_FSID",
-                "-e",
-                "B4_OSD_FSID",
-                "-e",
-                "AWS_ACCESS_KEY_ID",
-                "-e",
-                "AWS_SECRET_ACCESS_KEY",
-                "-v",
-                str(folder) + ":/tls:ro",
-                "-v",
-                str(ROOT / "scripts/b4-rgw-init.sh") + ":/lab/init.sh:ro",
-            ),
-        )
-
-        def ready():
-            if docker("inspect", "-f", "{{.State.Running}}", rgw) != "true":
-                raise ValueError("The disposable RGW container stopped")
-            docker(
-                "exec",
-                rgw,
-                "curl",
-                "-sS",
-                "--max-time",
-                "3",
-                "--cacert",
-                "/tls/ca.pem",
-                "https://127.0.0.1:8443",
-            )
-            return True
-
-        try:
-            wait(ready, timeout=180)
-        except (RuntimeError, ValueError) as error:
-            raise RuntimeError(docker("logs", "--tail", "30", rgw)) from error
-        docker(
-            "exec",
-            rgw,
-            "bash",
-            "-ec",
-            "radosgw-admin user create --rgw-realm=b4 --rgw-zone=b4 "
-            '--uid=b4-probe --display-name="Synthetic B4 probe" '
-            '--access-key="$AWS_ACCESS_KEY_ID" --secret="$AWS_SECRET_ACCESS_KEY" >/dev/null',
-        )
-        keys = (
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_CA_BUNDLE",
-            "AWS_EC2_METADATA_DISABLED",
-            "AWS_REGION",
-            "TRACE_RGW_ENDPOINT",
-            "TRACE_RGW_BUCKET",
-            "TRACE_RETENTION_DAYS",
-            "TRACE_EVIDENCE_BACKEND",
-        )
-        result = json.loads(
-            docker(
-                "run",
-                "--rm",
-                "--pull=never",
-                "--network",
-                lab.network,
-                *[part for key in keys for part in ("-e", key)],
-                "-v",
-                str(ca) + ":/tls/ca.pem:ro",
-                "-v",
-                str(ROOT / "scripts") + ":/workspace/scripts:ro",
-                "-v",
-                str(ROOT / "libs/trace_evidence/src") + ":/workspace/libs/trace_evidence/src:ro",
-                "--entrypoint",
-                "python",
-                "trace-b4-rgw-client:local",
-                "/workspace/scripts/b4_rgw_drill.py",
-                "--probe",
-            )
-        )
+        result, _, _, _ = provision(lab, stack)
         result["environment"] = (
             "Ceph Squid 19.2.3, single-host memstore OSD, authenticated HTTPS RGW"
         )
         return result
+
+
+def provision(lab, stack):
+    """Start a disposable locked bucket and keep it alive until stack exit."""
+    folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    ca = certificate(folder)
+    for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
+        os.environ.pop(name, None)
+    os.environ.update(
+        B4_CEPH_FSID=str(uuid4()),
+        B4_OSD_FSID=str(uuid4()),
+        AWS_ACCESS_KEY_ID="B4" + secrets.token_hex(9),
+        AWS_SECRET_ACCESS_KEY=secrets.token_hex(20),
+        AWS_CA_BUNDLE="/tls/ca.pem",
+        AWS_EC2_METADATA_DISABLED="true",
+        AWS_REGION="us-east-1",
+        TRACE_EVIDENCE_BACKEND="rgw",
+        TRACE_RGW_BUCKET=lab.name + "-acceptance",
+        TRACE_RETENTION_DAYS="1",
+        TRACE_RGW_ENDPOINT="https://rgw:8443",
+    )
+    rgw = lab.start(
+        "rgw",
+        IMAGE,
+        "/lab/init.sh",
+        options=(
+            "--init",
+            "--entrypoint",
+            "bash",
+            "-e",
+            "B4_CEPH_FSID",
+            "-e",
+            "B4_OSD_FSID",
+            "-e",
+            "AWS_ACCESS_KEY_ID",
+            "-e",
+            "AWS_SECRET_ACCESS_KEY",
+            "-v",
+            str(folder) + ":/tls:ro",
+            "-v",
+            str(ROOT / "scripts/b4-rgw-init.sh") + ":/lab/init.sh:ro",
+        ),
+    )
+
+    def ready():
+        if docker("inspect", "-f", "{{.State.Running}}", rgw) != "true":
+            raise ValueError("The disposable RGW container stopped")
+        docker(
+            "exec",
+            rgw,
+            "curl",
+            "-sS",
+            "--max-time",
+            "3",
+            "--cacert",
+            "/tls/ca.pem",
+            "https://127.0.0.1:8443",
+        )
+        return True
+
+    try:
+        wait(ready, timeout=180)
+    except (RuntimeError, ValueError) as error:
+        raise RuntimeError(docker("logs", "--tail", "30", rgw)) from error
+    docker(
+        "exec",
+        rgw,
+        "bash",
+        "-ec",
+        "radosgw-admin user create --rgw-realm=b4 --rgw-zone=b4 "
+        '--uid=b4-probe --display-name="Synthetic B4 probe" '
+        '--access-key="$AWS_ACCESS_KEY_ID" --secret="$AWS_SECRET_ACCESS_KEY" >/dev/null',
+    )
+    keys = (
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_CA_BUNDLE",
+        "AWS_EC2_METADATA_DISABLED",
+        "AWS_REGION",
+        "TRACE_RGW_ENDPOINT",
+        "TRACE_RGW_BUCKET",
+        "TRACE_RETENTION_DAYS",
+        "TRACE_EVIDENCE_BACKEND",
+    )
+    result = json.loads(
+        docker(
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            lab.network,
+            *[part for key in keys for part in ("-e", key)],
+            "-v",
+            str(ca) + ":/tls/ca.pem:ro",
+            "-v",
+            str(ROOT / "scripts") + ":/workspace/scripts:ro",
+            "-v",
+            str(ROOT / "libs/trace_evidence/src") + ":/workspace/libs/trace_evidence/src:ro",
+            "--entrypoint",
+            "python",
+            "trace-b4-rgw-client:local",
+            "/workspace/scripts/b4_rgw_drill.py",
+            "--probe",
+        )
+    )
+    return result, rgw, ca, keys
 
 
 def probe():

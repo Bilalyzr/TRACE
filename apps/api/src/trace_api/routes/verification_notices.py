@@ -148,7 +148,7 @@ async def get_consolidated_indicator_record(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
     comp_query = (
-        select(Complaint.external_ref)
+        select(func.coalesce(func.nullif(Complaint.ncrp_id, ""), Complaint.external_ref))
         .join(Mention, Mention.complaint_id == Complaint.id)
         .where(
             Mention.indicator_id == ind.id,
@@ -249,6 +249,7 @@ async def get_consolidated_indicator_record(
         observations=observations,
         blacklist_obs=bl_obs,
         blacklist_source=bl_source,
+        notice_blocked=bool(state["blockers"]),
     )
     return {
         **projection,
@@ -912,7 +913,8 @@ async def _resolve_notice(
     complaints = (
         (
             await session.execute(
-                select(Complaint.external_ref)
+                select(func.coalesce(func.nullif(Complaint.ncrp_id, ""), Complaint.external_ref))
+                .distinct()
                 .join(Mention, Mention.complaint_id == Complaint.id)
                 .where(
                     Mention.indicator_id == ind.id,
@@ -956,6 +958,8 @@ async def _resolve_notice(
 
     if not complaints or not cap or not arts:
         raise HTTPException(409, "Capture and evidence required")
+    if cap.failure_code:
+        raise HTTPException(409, "Successful website capture required for a notice")
     if latest:
         import asyncio
 

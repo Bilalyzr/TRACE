@@ -224,14 +224,16 @@ def evaluate_payment_semantics(
         or ""
     ).strip()
 
-    if pay_insufficient and not gw_activity_seen and not modes and not observed_ids:
-        illegal_unauth = "Unknown"
-    elif (
+    # Older assessments could trigger P08 for unidentified gateways alone.
+    flagged_unauthorised = (
         (p08_flag and p08_flag.get("triggered"))
-        or (pay_snap.get("gateway_unauthorised") is True and unauth_source is not None)
-        or (raw_status == "Yes" and unauth_source is not None)
-    ):
-        illegal_unauth = "Yes"
+        or pay_snap.get("gateway_unauthorised") is True
+        or raw_status == "Yes"
+    )
+    if flagged_unauthorised:
+        illegal_unauth = "Yes" if unauth_source else "Requires Verification"
+    elif pay_insufficient and not gw_activity_seen and not modes and not observed_ids:
+        illegal_unauth = "Unknown"
     elif gw_unidentified or raw_status == "Requires Verification":
         illegal_unauth = "Requires Verification"
     elif gw_identified:
@@ -255,11 +257,8 @@ def evaluate_payment_semantics(
             else ("Visible" if observed_ids else "Not Visible")
         )
     )
-    anon_val: bool | None = (
-        None
-        if (pay_insufficient and not modes and not observed_ids)
-        else bool(pay_snap.get("anonymous_transfer", False))
-    )
+    anonymous = pay_snap.get("anonymous_transfer")
+    anon_val = anonymous if has_assessment and isinstance(anonymous, bool) else None
 
     return PaymentSemantics(
         payment_gateway=gateway_display,
@@ -614,6 +613,7 @@ def build_section_c_projection(
     observations: Sequence[Observation],
     blacklist_obs: Observation | None = None,
     blacklist_source: str | None = None,
+    notice_blocked: bool = False,
 ) -> dict[str, Any]:
     """Single authoritative 24-field Section C projection shared by API, UI, CSV, and XLSX."""
     bound_cap = binding.bound_capture
@@ -712,6 +712,7 @@ def build_section_c_projection(
     )
     overall_insufficient = (
         assessment is None
+        or bool(bound_cap and bound_cap.failure_code)
         or bool(overall_bd.get("insufficient_evidence"))
         or (overall_bd.get("applicable_weight_sum") == 0)
     )
@@ -740,6 +741,23 @@ def build_section_c_projection(
         if overall_insufficient
         else float(assessment.risk_score if assessment is not None else 0.0)
     )
+    action = rat.get("recommended_action", "verify" if overall_insufficient else "monitor")
+    unsafe_notice = action == "notice" and (
+        notice_blocked
+        or assessment is None
+        or assessment.verification_status != "confirmed"
+        or verification is None
+        or verification.decision != "confirmed"
+        or binding.review_freshness != "current"
+        or binding.pending_reassessment
+        or not ev_trust.available
+        or overall_insufficient
+        or indicator.is_whitelisted
+        or assessment.whitelisted_conflict
+        or assessment.fraud_category in ("benign_legitimate", "suspicious_undetermined")
+    )
+    if unsafe_notice or (bound_cap and bound_cap.failure_code):
+        action = "verify"
     website_type_verified = (
         rat.get("human_verified_category") or assessment.fraud_category
         if assessment is not None and assessment.verification_status == "confirmed"
@@ -756,7 +774,7 @@ def build_section_c_projection(
         "url": indicator.canonical_value,
         "final_url": bound_cap.final_url if bound_cap else None,
         "domain": domain_val,
-        "website_type_ai": cls_payload.get("website_type") or cls_payload.get("primary_category"),
+        "website_type_ai": cls_payload.get("website_type") or None,
         "fraud_type_ai": cls_payload.get("fraud_type") or cls_payload.get("primary_category"),
         "website_type_verified": website_type_verified,
         "fraud_category": assessment.fraud_category if assessment is not None else None,
@@ -828,7 +846,8 @@ def build_section_c_projection(
         "title": bound_cap.title if bound_cap else None,
         "redirect_chain": list(bound_cap.redirect_chain or []) if bound_cap else [],
         "page_flags": dict(bound_cap.page_flags or {}) if bound_cap else {},
-        "evidence_available": ev_trust.available,
+        # A signed error page documents the failure, not the requested site content.
+        "evidence_available": ev_trust.available and not (bound_cap and bound_cap.failure_code),
         "evidence_status": ev_trust.status.value,
         "evidence_status_label": ev_trust.label,
         "evidence_artefact_count": ev_trust.artefact_count,
@@ -845,9 +864,7 @@ def build_section_c_projection(
         "human_verification_status": human_ver_status,
         "verification_status": human_ver_status,
         "reviewer_remarks": verification.notes if verification is not None else "",
-        "action_recommended": rat.get(
-            "recommended_action", "verify" if overall_insufficient else "monitor"
-        ),
+        "action_recommended": action,
         "captured_at": format_utc_z(bound_cap.captured_at) if bound_cap else None,
         "ruleset_version": assessment.ruleset_version if assessment else None,
         "complaint_count": indicator.complaint_count,

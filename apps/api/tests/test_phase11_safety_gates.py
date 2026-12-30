@@ -91,6 +91,16 @@ def test_p01_gateway_tristate_and_ordinary_payment_identifiers() -> None:
     )
     assert sem_ordinary.suspicious_payment_indicator == "No"
     assert sem_ordinary.illegal_unauthorised_gateway == "No"
+    assert sem_ordinary.anonymous_transfer is None
+
+    legacy = evaluate_payment_semantics(
+        has_assessment=True,
+        pay_snap={"gateway_unidentified": True},
+        pay_bd={"applicable_weight_sum": 3},
+        payment_red_flags=["P08"],
+        all_flags=[{"id": "P08", "group": "payment", "triggered": True}],
+    )
+    assert legacy.illegal_unauthorised_gateway == "Requires Verification"
 
     # 5. Planted payment flag -> Yes
     sem_flagged = evaluate_payment_semantics(
@@ -521,7 +531,11 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
                     verified_by="usr-p11-ver",
                     unit="cyber-chennai",
                     district="chennai",
-                    rationale={**base_rationale, "capture_id": str(cap_early_old.id)},
+                    rationale={
+                        **base_rationale,
+                        "capture_id": str(cap_early_old.id),
+                        "recommended_action": "notice",
+                    },
                 ),
                 Assessment(
                     id=ass_ord,
@@ -639,6 +653,7 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
             assert early_rec["evidence_available"] is False
             assert early_rec["review_freshness"] == "stale_material_change"
             assert early_rec["pending_reassessment"] is True
+            assert early_rec["action_recommended"] == "verify"
             # Unauthorized scope denied (403)
             assert (
                 await client.get(f"/v1/indicators/{ind_ok}", headers=other_h)
@@ -650,6 +665,8 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
             csv_resp = await client.get("/v1/exports?format=csv", headers=analyst_h)
             assert csv_resp.status_code == 200
             rows = list(csv.DictReader(io.StringIO(csv_resp.text)))
+            early_csv = next(r for r in rows if r["indicator_id"] == str(ind_early))
+            assert early_csv["action_recommended"] == "verify"
             ord_csv = next(r for r in rows if r["indicator_id"] == str(ind_ord))
             assert ord_csv["suspicious_payment_indicator"] == "No"
             tamp_csv = next(r for r in rows if r["indicator_id"] == str(ind_tamp))

@@ -121,6 +121,8 @@ export function IndicatorWorkbenchPage() {
   const triggeredFlags = flags.filter((f) => f.triggered);
   const baselineFlags = flags.filter((f) => f.applicable && !f.triggered);
 
+  const weightedScore = explain?.weighted_score ?? rec.weighted_risk_score;
+  const applicableWeight = explain?.applicable_weight_sum ?? rec.applicable_weight_sum;
   const gatewayDisplay = rec.payment_gateway_names?.length
     ? rec.payment_gateway_names
     : rec.payment_gateway;
@@ -505,8 +507,9 @@ export function IndicatorWorkbenchPage() {
               <div>
                 <span className="micro-label block">{t('workbench.weightedScore')}</span>
                 <span className="font-forensic font-semibold text-[var(--ink)]">
-                  {explain?.weighted_score ?? rec.weighted_risk_score ?? 0} /{' '}
-                  {explain?.applicable_weight_sum ?? rec.applicable_weight_sum ?? 0}
+                  {rec.red_flag_percentage == null || weightedScore == null || !applicableWeight
+                    ? t('desk.insufficientEvidence')
+                    : `${weightedScore} / ${applicableWeight}`}
                 </span>
               </div>
               <div>

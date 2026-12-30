@@ -316,6 +316,18 @@ class GuardedEnricher(DomainEnricher):
     async def enrich_domain(
         self, domain: str, *, enabled_connectors: dict[str, bool] | None = None
     ) -> EnrichmentBundle:
+        if os.getenv("TRACE_SYNTHETIC_RANGE") == "1" and domain == "scam-range.test":
+            # Reserved lab host: never send fixture lookups to public intelligence services.
+            return EnrichmentBundle(
+                domain=domain,
+                observations=(
+                    {
+                        "source": "synthetic_range",
+                        "observation_type": "dns",
+                        "payload": {"records": {"A": ["192.0.2.7"]}},
+                    },
+                ),
+            )
         dns_data = await self.query_dns(domain)
         observations: list[dict[str, Any]] = [
             {"source": "dns_asn_cdn", "observation_type": "dns", "payload": dns_data}

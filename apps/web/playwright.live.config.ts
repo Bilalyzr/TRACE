@@ -6,13 +6,25 @@ if (!issuer || !new URL(issuer).pathname.endsWith('/realms/trace-b7-test'))
   throw Error('A dedicated trace-b7-test realm is required');
 export default defineConfig({
   testDir: './live',
-  testMatch: process.env.B76_JOINED === '1' ? '**/b76.spec.ts' : '**/approval.spec.ts',
+  testMatch:
+    process.env.TRACE_REGISTERED_LAB === '1'
+      ? '**/registered.spec.ts'
+      : process.env.B76_JOINED === '1'
+        ? '**/b76.spec.ts'
+        : '**/approval.spec.ts',
   expect: { timeout: 20000 },
   workers: 1,
   retries: 0,
   timeout: 300000,
   forbidOnly: true,
-  use: { baseURL, trace: 'off', screenshot: 'off', video: 'off' },
+  use: {
+    baseURL,
+    actionTimeout: 30000,
+    navigationTimeout: 45000,
+    trace: 'off',
+    screenshot: 'off',
+    video: 'off',
+  },
   webServer: {
     command:
       'node node_modules/vite/bin/vite.js build --mode production --outDir dist-live && node node_modules/vite/bin/vite.js preview --outDir dist-live --strictPort --host 127.0.0.1 --port 4187',

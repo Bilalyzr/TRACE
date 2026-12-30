@@ -1,29 +1,9 @@
-import { test, expect, type Page } from '@playwright/test';
-import { login, required } from './helpers';
+import { test, expect } from '@playwright/test';
+import { api, login, required, signIn } from './helpers';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const en = require('../src/i18n/en.json');
 const ta = require('../src/i18n/ta.json');
-
-async function signIn(page: Page, role: string, locale: 'en' | 'ta') {
-  await page.goto('/');
-  await page.getByTestId('oidc-login').click();
-  await login(page, role);
-  await page.waitForURL('http://127.0.0.1:4187/');
-  await page.locator('button[lang="' + locale + '"]').click();
-  await expect(page.locator('html')).toHaveAttribute('lang', locale);
-}
-
-async function api(page: Page, path: string) {
-  return page.evaluate(async (url) => {
-    const key = Object.keys(sessionStorage).find((k) => k.startsWith('oidc.user:'));
-    const token = JSON.parse(sessionStorage.getItem(key!)!).access_token;
-    const response = await fetch(url, {
-      headers: { Authorization: 'Bearer ' + token },
-    });
-    return { status: response.status, body: await response.json() };
-  }, path);
-}
 
 for (const locale of ['en', 'ta'] as const) {
   test('joined synthetic collection and human verification ' + locale, async ({ browser }) => {
@@ -131,7 +111,7 @@ for (const locale of ['en', 'ta'] as const) {
         })
         .toBe('completed');
     }
-    await supervisor.goto('/');
+    await supervisor.goto('/dashboard');
     await expect(supervisor.getByTestId('sla-count')).toBeVisible();
     const kpis = await api(supervisor, '/v1/metrics/kpi');
     expect(kpis.body.g3_sla_met).toBe(locale === 'en' ? 4 : 8);
@@ -261,7 +241,7 @@ test('live scope, navigation, idle expiry and ruleset replay', async ({ browser,
     ['legal_reviewer', '/notices', '/ingest'],
     ['auditor', '/auditor', '/config'],
     ['config_admin', '/config', '/registry'],
-    ['system_admin', '/', '/registry'],
+    ['system_admin', '/dashboard', '/registry'],
   ] as const;
   for (const [role, allowed, denied] of roles) {
     const page = await browser.newPage();
@@ -319,7 +299,7 @@ test('live scope, navigation, idle expiry and ruleset replay', async ({ browser,
     await page.close();
   }
   const missing = await browser.newPage();
-  await missing.goto('/');
+  await missing.goto('/login');
   await missing.getByTestId('oidc-login').click();
   await login(missing, 'missing_scope');
   await expect(missing.getByTestId('oidc-login')).toBeVisible();

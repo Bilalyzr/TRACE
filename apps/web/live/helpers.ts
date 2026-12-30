@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { createHmac } from 'node:crypto';
 export function required(key: string) {
   const value = process.env[key];
@@ -31,4 +31,24 @@ export async function login(page: Page, role: string) {
   const code = (h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1000000;
   await page.locator('#otp').fill(String(code).padStart(6, '0'));
   await page.locator('#kc-login').click();
+}
+
+export async function signIn(page: Page, role: string, locale: 'en' | 'ta') {
+  await page.goto('/login');
+  await page.getByTestId('oidc-login').click();
+  await login(page, role);
+  await page.waitForURL('http://127.0.0.1:4187/dashboard');
+  await page.locator('button[lang="' + locale + '"]').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', locale);
+}
+
+export async function api(page: Page, path: string) {
+  return page.evaluate(async (url) => {
+    const key = Object.keys(sessionStorage).find((k) => k.startsWith('oidc.user:'));
+    const token = JSON.parse(sessionStorage.getItem(key!)!).access_token;
+    const response = await fetch(url, {
+      headers: { Authorization: 'Bearer ' + token },
+    });
+    return { status: response.status, body: await response.json() };
+  }, path);
 }
