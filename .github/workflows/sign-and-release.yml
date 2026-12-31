@@ -63,8 +63,15 @@ jobs:
           REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           IMAGE_REF="ghcr.io/${REPO_LOWER}/${IMAGE_NAME}@${IMAGE_DIGEST}"
           echo "Signing ${IMAGE_REF}"
-          cosign sign --yes "${IMAGE_REF}"
-          echo "Signed \`${IMAGE_REF}\`" >> "$GITHUB_STEP_SUMMARY"
+          for attempt in 1 2 3; do
+            if cosign sign --yes "${IMAGE_REF}"; then
+              echo "Signed \`${IMAGE_REF}\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Cosign attempt ${attempt} failed, retrying after GHCR propagation delay..."
+            sleep 5
+          done
+          exit 1
 
   publish-helm-and-release:
     needs: [build-and-sign]
