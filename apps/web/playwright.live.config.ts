@@ -7,11 +7,15 @@ if (!issuer || !new URL(issuer).pathname.endsWith('/realms/trace-b7-test'))
 export default defineConfig({
   testDir: './live',
   testMatch:
-    process.env.TRACE_REGISTERED_LAB === '1'
-      ? '**/registered.spec.ts'
-      : process.env.B76_JOINED === '1'
-        ? '**/b76.spec.ts'
-        : '**/approval.spec.ts',
+    process.env.TRACE_DASHBOARD_LAB === '1'
+      ? '**/dashboard.spec.ts'
+      : process.env.TRACE_GRAPH_LAB === '1'
+        ? '**/graph.spec.ts'
+        : process.env.TRACE_REGISTERED_LAB === '1'
+          ? '**/registered.spec.ts'
+          : process.env.B76_JOINED === '1'
+            ? '**/b76.spec.ts'
+            : '**/approval.spec.ts',
   expect: { timeout: 20000 },
   workers: 1,
   retries: 0,

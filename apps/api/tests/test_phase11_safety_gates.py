@@ -674,6 +674,9 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
             assert tamp_csv["evidence_available"] == "False"
 
             # 3. Stale confirmation hard-blocked from creating new notice draft
+            counts = text("SELECT (SELECT count(*) FROM action), (SELECT count(*) FROM document)")
+            async with sm() as check:
+                before = (await check.execute(counts)).one()
             stale_draft = await client.post(
                 f"/v1/actions/{ind_early}/notice",
                 json={
@@ -685,6 +688,8 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
             )
             assert stale_draft.status_code == 403
             assert "stale" in stale_draft.text.lower()
+            async with sm() as check:
+                assert (await check.execute(counts)).one() == before
 
             # 4. Human verification rejects arbitrary evidence ref & unknown/overlapping flags
             bad_ev = await client.post(
@@ -738,7 +743,7 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
             ok_after = (await client.get(f"/v1/indicators/{ind_ok}", headers=analyst_h)).json()
             assert ok_after["website_type_ai"] == "Job/recruitment site"
             assert ok_after["fraud_type_ai"] == "Suspected fake job/recruitment"
-            assert ok_after["website_type_verified"] == "upi_qr_payment_scam"
+            assert ok_after["fraud_type_verified"] == "upi_qr_payment_scam"
             assert ok_after["reviewer_remarks"] == "Synthetic evidence reviewed"
 
             # Verify FK capture_id persisted on verification row

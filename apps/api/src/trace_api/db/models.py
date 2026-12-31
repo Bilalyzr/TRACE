@@ -155,6 +155,7 @@ class Mention(Base):
     is_victim_pii: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Encrypted victim identifier via pgcrypto when is_victim_pii is True
     encrypted_value: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    input_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     context_snippet: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

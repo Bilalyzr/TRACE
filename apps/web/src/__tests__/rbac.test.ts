@@ -29,6 +29,10 @@ describe('RBAC & Four-Eyes UI gating', () => {
       reasonKey: 'notice.blocked.fourEyes',
     });
     expect(canApproveNotice(legal, sup.id, false)).toEqual({ allowed: true });
+    expect(canApproveNotice(legal, sup.id, false, false, true)).toEqual({
+      allowed: false,
+      reasonKey: 'notice.blocked.fourEyes',
+    });
     expect(canApproveNotice(legal, sup.id, true, false)).toEqual({
       allowed: false,
       reasonKey: 'notice.blocked.whitelist',

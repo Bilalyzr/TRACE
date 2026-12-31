@@ -1,14 +1,18 @@
-name: TRACE CI & Security Pipeline
+name: TRACE CI & CD Pipeline
 
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   python-quality-and-coverage:
@@ -53,12 +57,12 @@ jobs:
           echo "TRACE_PII_ENCRYPTION_KEY=${PII_KEY}" >> "$GITHUB_ENV"
           echo "TRACE_DATABASE_URL=postgresql+asyncpg://trace_app:CHANGE_ME_CI_POSTGRES@127.0.0.1:5432/trace_test" >> "$GITHUB_ENV"
           echo "TRACE_AUDIT_DATABASE_URL=postgresql+asyncpg://trace_audit_writer:${AUDIT_PW}@127.0.0.1:5432/trace_test" >> "$GITHUB_ENV"
-      - name: Install system OCR, LibreOffice & Postgres client tools
+      - name: Install system OCR, LibreOffice, Poppler & Postgres client tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             tesseract-ocr tesseract-ocr-eng tesseract-ocr-tam \
-            libzbar0 libreoffice-writer fonts-noto-core fonts-lohit-taml \
+            libzbar0 libreoffice-writer poppler-utils fonts-noto-core fonts-lohit-taml \
             postgresql-client
       - name: Start OPA server and run Rego policy tests
         run: |
@@ -80,6 +84,11 @@ jobs:
       - run: uv run python -m pytest tests/security -v
       - run: uv run python eval/run_eval.py
       - run: uv run python scripts/check-licenses.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: eval-reports
+          path: eval/reports
 
   web-quality:
     runs-on: ubuntu-latest
@@ -98,9 +107,27 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright E2E suite
+        run: npm run test:e2e
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: web-playwright-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
 
   sast-secrets-and-sbom:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -137,3 +164,105 @@ jobs:
           fail-build: true
           severity-cutoff: high
           only-fixed: true
+
+  deployment-manifests-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Validate Docker Compose configuration
+        run: docker compose -f deploy/compose/docker-compose.yml --env-file .env.example config --quiet
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+      - name: Lint and render Helm umbrella chart
+        run: |
+          helm lint deploy/helm/trace
+          helm template trace deploy/helm/trace >/dev/null
+          helm template trace deploy/helm/trace -f deploy/helm/trace/district.yaml >/dev/null
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: github.event_name == 'pull_request'
+      - name: Verify container builds (PR check)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-containers:
+    needs: [python-quality-and-coverage, web-quality, sast-secrets-and-sbom, deployment-manifests-check]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: trace-api
+            dockerfile: apps/api/Dockerfile
+          - name: trace-worker-enclave
+            dockerfile: apps/worker-enclave/Dockerfile
+          - name: trace-web
+            dockerfile: apps/web/Dockerfile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute lowercase image metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          tags: |
+            type=raw,value=main
+            type=sha,prefix=sha-
+      - name: Build and push ${{ matrix.name }} image
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Keyless Cosign sign ${{ matrix.name }}
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REF="ghcr.io/${REPO_LOWER}/${IMAGE_NAME}@${IMAGE_DIGEST}"
+          cosign sign --yes "${IMAGE_REF}"
+          echo "Published & signed \`${IMAGE_REF}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-helm-oci:
+    needs: [publish-containers]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+      - name: Package and publish Helm chart to GHCR OCI
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          CHART_VERSION="0.10.0-dev.${GITHUB_RUN_NUMBER}.${GITHUB_SHA::7}"
+          printf '%s' "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          mkdir -p "${RUNNER_TEMP}/trace-charts"
+          helm package deploy/helm/trace --version "${CHART_VERSION}" --destination "${RUNNER_TEMP}/trace-charts"
+          helm push "${RUNNER_TEMP}/trace-charts"/trace-*.tgz "oci://ghcr.io/${REPO_LOWER}/charts"
+          echo "Published Helm OCI chart \`oci://ghcr.io/${REPO_LOWER}/charts/trace:${CHART_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"

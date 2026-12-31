@@ -38,6 +38,7 @@ from trace_api.db.models import (
     Assessment,
     Capture,
     Complaint,
+    ConfigVersion,
     Document,
     Edge,
     Indicator,
@@ -120,6 +121,20 @@ async def _load_indicator_or_404(session: AsyncSession, indicator_id: UUID) -> I
     return ind
 
 
+async def _review_categories(session: AsyncSession) -> list[str]:
+    config = await session.scalar(
+        select(ConfigVersion)
+        .where(ConfigVersion.config_type == "categories")
+        .order_by(ConfigVersion.published_at.desc(), ConfigVersion.id.desc())
+        .limit(1)
+    )
+    return [
+        str(item["id"]).strip()
+        for item in (config.payload.get("categories", []) if config else [])
+        if isinstance(item, dict) and item.get("id")
+    ]
+
+
 @router.get("/indicators/{indicator_id}")
 async def get_consolidated_indicator_record(
     indicator_id: UUID,
@@ -148,21 +163,25 @@ async def get_consolidated_indicator_record(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
     comp_query = (
-        select(func.coalesce(func.nullif(Complaint.ncrp_id, ""), Complaint.external_ref))
+        select(
+            func.coalesce(func.nullif(Complaint.ncrp_id, ""), Complaint.external_ref),
+            Mention.input_url,
+        )
         .join(Mention, Mention.complaint_id == Complaint.id)
         .where(
             Mention.indicator_id == ind.id,
             Mention.is_victim_pii.is_(False),
             Mention.mention_role != "victim",
         )
-        .distinct()
+        .order_by(Mention.created_at, Mention.id)
     )
     if not is_hq:
         comp_query = comp_query.where(
             Complaint.unit == user.unit,
             Complaint.district == user.district,
         )
-    complaints = (await session.execute(comp_query)).scalars().all()
+    links = (await session.execute(comp_query)).all()
+    complaints = list(dict.fromkeys(ref for ref, _ in links))
     if is_shared_read_only:
         domain_val = urlsplit(ind.canonical_value).hostname or ind.canonical_value
         return {
@@ -186,6 +205,7 @@ async def get_consolidated_indicator_record(
                 select(Assessment)
                 .where(Assessment.indicator_id == ind.id)
                 .order_by(Assessment.created_at.desc(), Assessment.id.desc())
+                .limit(1)
             )
         )
         .scalars()
@@ -226,6 +246,7 @@ async def get_consolidated_indicator_record(
                     select(Verification)
                     .where(Verification.assessment_id == latest_ass.id)
                     .order_by(Verification.verified_at.desc(), Verification.id.desc())
+                    .limit(1)
                 )
             )
             .scalars()
@@ -242,6 +263,7 @@ async def get_consolidated_indicator_record(
     projection = build_section_c_projection(
         indicator=ind,
         complaint_ids=complaints,
+        input_url=next((url for _, url in links if url), None),
         assessment=latest_ass,
         verification=latest_ver,
         binding=binding,
@@ -253,6 +275,7 @@ async def get_consolidated_indicator_record(
     )
     return {
         **projection,
+        "review_categories": await _review_categories(session),
         **state,
         "review_suggested": review_suggested,
         "assessment_id": str(latest_ass.id) if latest_ass else None,
@@ -441,25 +464,9 @@ async def _apply_verification(
     new_category = payload.final_category or assessment.fraud_category
     if payload.final_category:
         from trace_agents import load_fraud_categories
-        from trace_api.db import ConfigVersion
 
         allowed_cats = {c.id for c in load_fraud_categories()}
-        cat_cfg = (
-            (
-                await session.execute(
-                    select(ConfigVersion)
-                    .where(ConfigVersion.config_type == "categories")
-                    .order_by(ConfigVersion.published_at.desc())
-                    .limit(1)
-                )
-            )
-            .scalars()
-            .first()
-        )
-        if cat_cfg is not None and isinstance(cat_cfg.payload, dict):
-            for item in cat_cfg.payload.get("categories", []):
-                if isinstance(item, dict) and item.get("id"):
-                    allowed_cats.add(str(item["id"]).strip())
+        allowed_cats.update(await _review_categories(session))
         if allowed_cats and payload.final_category not in allowed_cats:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -467,7 +474,6 @@ async def _apply_verification(
             )
 
     # Recompute score incorporating analyst-confirmed / rejected flags & active DB ruleset
-    from trace_api.db import ConfigVersion
     from trace_scoring import RiskLevel, parse_ruleset_yaml
 
     active_cv: ConfigVersion | None = None
@@ -487,7 +493,7 @@ async def _apply_verification(
             .scalars()
             .first()
         )
-    if active_cv is None:
+    if active_cv is None and not assessment.ruleset_version:
         active_cv = (
             (
                 await session.execute(
@@ -1354,6 +1360,8 @@ async def approve_notice_action(
             select(Document).where(Document.action_id == action.id).with_for_update()
         )
     ).all()
+    if any(not r.generated_by or r.generated_by == user.user_id for r in rows):
+        raise HTTPException(403, "Approval requires an officer independent of the drafter")
     if not rows or {(str(r.id), r.format, r.sha256) for r in rows} != {
         (d["document_id"], d["format"], d["sha256"]) for d in final_docs
     }:
@@ -1453,20 +1461,23 @@ async def download_document(
             status_code=status.HTTP_409_CONFLICT, detail="Document integrity failure"
         ) from exc
 
+    snapshot = await _snapshot(session, doc_row.action_id)
+    if not any(
+        d["document_id"] == str(doc_row.id)
+        and d["sha256"] == doc_row.sha256
+        and d["format"] == doc_row.format
+        for d in snapshot["documents"]
+    ):
+        raise HTTPException(409, "Document does not match the saved draft")
     if doc_row.format == "annex_json":
-        snapshot = await _snapshot(session, doc_row.action_id)
         try:
             annex = json.loads(raw)
             if (
                 annex["version"] != str(snapshot["version"])
                 or annex["action_id"] != str(doc_row.action_id)
                 or annex["assessment_id"] != str(snapshot["assessment_id"])
-                or not any(
-                    d["document_id"] == str(doc_row.id)
-                    and d["sha256"] == doc_row.sha256
-                    and d["format"] == doc_row.format
-                    for d in snapshot["documents"]
-                )
+                or annex["documents"]
+                != [d for d in snapshot["documents"] if d["format"] != "annex_json"]
             ):
                 raise ValueError("Annex version mismatch")
         except (ValueError, KeyError, TypeError) as exc:
@@ -1588,12 +1599,12 @@ async def _state(
     ):
         raise HTTPException(403, "Outside scope")
     domain = (urlsplit(ind.canonical_value).hostname or ind.canonical_value).lower()
-    suffixes, wl_domains = await _load_effective_whitelist(session)
-    static_or_sub_wl = (
-        is_domain_whitelisted(ind.canonical_value, suffixes=suffixes, domains=wl_domains)
-        if ind.indicator_type in ("url", "domain")
-        else False
-    )
+    static_or_sub_wl = False
+    if ind.indicator_type in ("url", "domain"):
+        suffixes, wl_domains = await _load_effective_whitelist(session)
+        static_or_sub_wl = is_domain_whitelisted(
+            ind.canonical_value, suffixes=suffixes, domains=wl_domains
+        )
     conflict = bool(
         ind.is_whitelisted
         or (assessment and assessment.whitelisted_conflict)
@@ -1773,6 +1784,13 @@ async def saved_notice(
         raise HTTPException(409, "Assessment unavailable")
     return {
         **snapshot,
+        "generated_by_me": bool(
+            await session.scalar(
+                select(Document.id)
+                .where(Document.action_id == action.id, Document.generated_by == user.user_id)
+                .limit(1)
+            )
+        ),
         "indicator_id": assessment.indicator_id,
         "status": action.status,
         "approved_by": action.approved_by,

@@ -72,6 +72,130 @@ def realm(folder, joined=False):
     return {u["username"]: u["id"] for u in data["users"]}
 
 
+async def seed_graph(db, center, capture, scope):
+    """Send fixture measurements through the same extractor and writes as the worker."""
+    from sqlalchemy import text
+    from trace_api.db.models import Capture, Indicator
+    from trace_worker_core.durable_activities import persist_graph
+
+    from trace_graph import IndicatorSignalBundle
+
+    shared = dict(
+        ips=["192.0.2.10"],
+        historical_ips=["198.51.100.7"],
+        nameservers=["ns.fixture.test"],
+        cert_fingerprints_or_sans=["fp:abc123"],
+        registrant_pattern="fixture-org-42",
+        gateway_merchant_ids=["DEMO42"],
+        vpas=["shared@demo"],
+        favicon_mmh3=424242,
+        dom_simhash="f" * 16,
+        screenshot_phash="a" * 16,
+        text_embedding=[0.9, 0.1, 0.0, 0.2],
+    )
+    for name in ("peer", "host-a", "host-b"):
+        url = f"https://{name}.test"
+        ind = Indicator(id=uuid4(), indicator_type="url", canonical_value=url, **scope)
+        db.add(ind)
+        await db.flush()
+        cap = Capture(
+            id=uuid4(),
+            indicator_id=ind.id,
+            job_id=uuid4(),
+            target_url=url,
+            final_url=url,
+            http_status=200,
+        )
+        db.add(cap)
+        await db.flush()
+        if name == "host-a":
+            os.environ["B7_HOST"] = str(ind.id)
+        props = (
+            shared if name == "peer" else dict(ips=["203.0.113.9"], cdn_providers=["cloudflare"])
+        )
+        signals = IndicatorSignalBundle(
+            indicator_id=str(ind.id), canonical_value=url, evidence_ids=[str(cap.id)], **props
+        )
+        await db.execute(
+            text("""INSERT INTO workflow_operation
+            (id,logical_key,indicator_id,provenance,state,capture_id,signals)
+            VALUES (:id,:key,:iid,'fixture','completed',:cap,CAST(:signals AS jsonb))"""),
+            dict(
+                id=uuid4(),
+                key=str(uuid4()),
+                iid=ind.id,
+                cap=cap.id,
+                signals=signals.model_dump_json(),
+            ),
+        )
+    signals = IndicatorSignalBundle(
+        indicator_id=str(center.id),
+        canonical_value=center.canonical_value,
+        redirect_targets=["peer.test"],
+        page_references=["peer.test"],
+        evidence_ids=[str(capture.id)],
+        **shared,
+    )
+    await persist_graph(db, center, signals)
+
+
+async def seed_dashboard(db, ind, assessment, scope, uid):
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import text
+    from trace_api.db.models import Alert, Assessment, Complaint, Indicator, Mention, Verification
+
+    now = datetime.now(UTC)
+    assessment.rationale = {**assessment.rationale, "final_level": "high"}
+    db.add(
+        Verification(
+            assessment_id=assessment.id,
+            verifier_id=uid,
+            decision="confirmed",
+            verified_at=now - timedelta(minutes=5),
+        )
+    )
+    pending = Indicator(
+        id=uuid4(), indicator_type="url", canonical_value="http://pending.test/job", **scope
+    )
+    complaint = Complaint(id=uuid4(), external_ref="DS-002", ncrp_id="DS-002", **scope)
+    db.add_all([pending, complaint])
+    await db.flush()
+    review = Assessment(
+        id=uuid4(),
+        indicator_id=pending.id,
+        fraud_category="other_cyber_fraud",
+        verification_status="pending",
+        rationale={"overall": {"insufficient_evidence": True}},
+        **scope,
+    )
+    db.add_all(
+        [
+            review,
+            Mention(complaint_id=complaint.id, indicator_id=pending.id, mention_role="suspect"),
+            Alert(
+                indicator_id=ind.id, title="Synthetic payment change", severity="high", details={}
+            ),
+        ]
+    )
+    await db.flush()
+    for row, state in ((assessment, "completed"), (review, "review")):
+        await db.execute(
+            text("""INSERT INTO workflow_operation
+            (id,logical_key,indicator_id,assessment_id,provenance,state,created_at)
+            VALUES (:id,:key,:iid,:aid,'batch',:state,:created)"""),
+            dict(
+                id=uuid4(),
+                key=str(uuid4()),
+                iid=row.indicator_id,
+                aid=row.id,
+                state=state,
+                created=now - timedelta(minutes=15),
+            ),
+        )
+    os.environ["B7_PENDING"] = str(pending.id)
+
+
 async def seed(users):
     from io import BytesIO
 
@@ -189,9 +313,15 @@ async def seed(users):
                 },
                 "evidence_analysis": {"qr_decoded": True, "ocr_detected": True},
             }
+            if os.environ.get("TRACE_DASHBOARD_LAB") == "1" and district == "north":
+                os.environ["B7_INDICATOR"] = str(ind.id)
+                await seed_dashboard(db, ind, a, scope, uid)
+                break
             db.add(Verification(assessment_id=a.id, verifier_id=uid, decision="confirmed"))
             os.environ["B7_INDICATOR" if district == "north" else "B7_OTHER"] = str(ind.id)
-            if district == "north":
+            if district == "north" and os.environ.get("TRACE_GRAPH_LAB") == "1":
+                await seed_graph(db, ind, cap, scope)
+            elif district == "north":
                 peer = Indicator(
                     id=uuid4(),
                     indicator_type="url",

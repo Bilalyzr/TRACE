@@ -183,3 +183,17 @@ def test_alert_csv_and_xlsx_exports_match_and_neutralize_formulas() -> None:
     assert csv_rows[0] == xlsx_rows[0]
     assert csv_rows[0]["title"].startswith("'=")
     assert csv_rows[0]["created_at"] == "2027-01-01T16:00:00Z"
+
+
+def test_noise_and_incomplete_baselines() -> None:
+    before = _snap(T0, normalized_content_sha256="f" * 64, dns_records={"MX": ["a.test", "b.test"]})
+    after = before.model_copy(
+        update=dict(
+            captured_at=T1, content_sha256="b" * 64, dns_records={"MX": ["b.test", "a.test"]}
+        )
+    )
+    assert compute_monitor_diff(before, after).changed_dimensions == ()
+    missing = _snap(T0, registrar="", unavailable_dimensions=["registrar"])
+    assert compute_monitor_diff(missing, _snap(T1)).changed_dimensions == ()
+    outage = _snap(T1, available=False, http_status=None, payment_ids=[], content_sha256="")
+    assert compute_monitor_diff(_snap(T0), outage).changed_dimensions == ("availability",)

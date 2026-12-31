@@ -1,0 +1,159 @@
+{
+  "pending": {
+    "complaint_ids": [
+      "SYN-001"
+    ],
+    "url": "http://trace-fixture.test/job",
+    "final_url": "http://trace-fixture.test/job-info",
+    "domain": "trace-fixture.test",
+    "website_type_ai": "job_portal",
+    "fraud_type_ai": "job_recruitment_scam",
+    "blacklist_status": "not_found",
+    "blacklist_source": "Fixture intelligence feed",
+    "domain_age_days": 30,
+    "hosting_provider": "Fixture Host",
+    "hosting_ips": [
+      "192.0.2.10"
+    ],
+    "payment_modes": [
+      "upi"
+    ],
+    "payment_gateway": "Not Identified",
+    "anonymous_transfer": false,
+    "suspicious_payment_indicator": "Yes",
+    "payment_red_flags": [
+      "P02"
+    ],
+    "payment_red_flag_count": 1,
+    "website_red_flags": [],
+    "website_red_flag_count": 0,
+    "red_flag_percentage": 60.0,
+    "raw_red_flag_percentage": 50.0,
+    "risk_level": "high",
+    "ai_confidence": 0.8,
+    "evidence_available": true,
+    "human_verification_status": "pending",
+    "reviewer_remarks": "",
+    "action_recommended": "verify",
+    "captured_at": "2027-01-01T10:00:00Z",
+    "fraud_type_verified": null,
+    "website_type_verified": null
+  },
+  "confirmed": {
+    "complaint_ids": [
+      "SYN-001"
+    ],
+    "url": "http://trace-fixture.test/job",
+    "final_url": "http://trace-fixture.test/job-info",
+    "domain": "trace-fixture.test",
+    "website_type_ai": "job_portal",
+    "fraud_type_ai": "job_recruitment_scam",
+    "blacklist_status": "not_found",
+    "blacklist_source": "Fixture intelligence feed",
+    "domain_age_days": 30,
+    "hosting_provider": "Fixture Host",
+    "hosting_ips": [
+      "192.0.2.10"
+    ],
+    "payment_modes": [
+      "upi"
+    ],
+    "payment_gateway": "Not Identified",
+    "anonymous_transfer": false,
+    "suspicious_payment_indicator": "Yes",
+    "payment_red_flags": [
+      "P02"
+    ],
+    "payment_red_flag_count": 1,
+    "website_red_flags": [],
+    "website_red_flag_count": 0,
+    "red_flag_percentage": 60.0,
+    "raw_red_flag_percentage": 50.0,
+    "risk_level": "high",
+    "ai_confidence": 0.8,
+    "evidence_available": true,
+    "human_verification_status": "confirmed",
+    "reviewer_remarks": "Synthetic evidence reviewed",
+    "action_recommended": "notice",
+    "captured_at": "2027-01-01T10:00:00Z",
+    "fraud_type_verified": "job_recruitment_scam",
+    "website_type_verified": null
+  },
+  "stale": {
+    "complaint_ids": [
+      "SYN-001"
+    ],
+    "url": "http://trace-fixture.test/job",
+    "final_url": "http://trace-fixture.test/job-info",
+    "domain": "trace-fixture.test",
+    "website_type_ai": "job_portal",
+    "fraud_type_ai": "job_recruitment_scam",
+    "blacklist_status": "not_found",
+    "blacklist_source": "Fixture intelligence feed",
+    "domain_age_days": 30,
+    "hosting_provider": "Fixture Host",
+    "hosting_ips": [
+      "192.0.2.10"
+    ],
+    "payment_modes": [
+      "upi"
+    ],
+    "payment_gateway": "Not Identified",
+    "anonymous_transfer": false,
+    "suspicious_payment_indicator": "Yes",
+    "payment_red_flags": [
+      "P02"
+    ],
+    "payment_red_flag_count": 1,
+    "website_red_flags": [],
+    "website_red_flag_count": 0,
+    "red_flag_percentage": 60.0,
+    "raw_red_flag_percentage": 50.0,
+    "risk_level": "high",
+    "ai_confidence": 0.8,
+    "evidence_available": false,
+    "human_verification_status": "confirmed",
+    "reviewer_remarks": "Synthetic evidence reviewed",
+    "action_recommended": "verify",
+    "captured_at": "2027-01-01T10:00:00Z",
+    "fraud_type_verified": "job_recruitment_scam",
+    "website_type_verified": null,
+    "review_freshness": "stale_new_capture",
+    "pending_reassessment": true,
+    "evidence_status": "earlier_capture_only"
+  },
+  "unavailable": {
+    "complaint_ids": [
+      "SYN-E2E02"
+    ],
+    "url": "http://trace-unavailable.test/down",
+    "final_url": null,
+    "domain": "trace-unavailable.test",
+    "website_type_ai": null,
+    "fraud_type_ai": null,
+    "blacklist_status": "unknown",
+    "blacklist_source": null,
+    "domain_age_days": null,
+    "hosting_provider": null,
+    "hosting_ips": [],
+    "payment_modes": [],
+    "payment_gateway": "Unknown",
+    "anonymous_transfer": null,
+    "suspicious_payment_indicator": "Unknown",
+    "payment_red_flags": [],
+    "payment_red_flag_count": 0,
+    "website_red_flags": [],
+    "website_red_flag_count": 0,
+    "red_flag_percentage": null,
+    "raw_red_flag_percentage": null,
+    "risk_level": "unknown",
+    "ai_confidence": null,
+    "evidence_available": false,
+    "human_verification_status": "pending",
+    "reviewer_remarks": "",
+    "action_recommended": "verify",
+    "captured_at": "2027-01-01T10:00:00Z",
+    "fraud_type_verified": null,
+    "website_type_verified": null
+  }
+}

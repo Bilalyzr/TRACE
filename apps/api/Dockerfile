@@ -39,7 +39,7 @@ WORKDIR /workspace/apps/api
 
 RUN groupadd --gid 1000 trace \
     && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin trace \
-    && mkdir -p /var/lib/trace/evidence \
+    && mkdir -p /var/lib/trace/connectors /var/lib/trace/evidence \
     && chown -R trace:trace /workspace /var/lib/trace
 
 USER trace

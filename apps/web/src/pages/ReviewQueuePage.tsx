@@ -67,7 +67,7 @@ export function ReviewQueuePage() {
       const category = records[i]?.data;
       return (
         (!facets.category ||
-          (category?.website_type_verified ?? category?.website_type_ai) === facets.category) &&
+          (category?.fraud_type_verified ?? category?.fraud_type_ai) === facets.category) &&
         (!facets.risk || facets.risk === r.risk_level.toLowerCase()) &&
         (!facets.type || facets.type === r.indicator_type) &&
         (!facets.from || r.first_seen_at.slice(0, 10) >= facets.from) &&
@@ -100,7 +100,7 @@ export function ReviewQueuePage() {
       const row = await traceApi.getIndicator(payload.item.id, user?.accessToken);
       if (!row.assessment_id) throw Error('No assessment');
       const fallbackCat =
-        row.website_type_verified ||
+        row.fraud_type_verified ||
         row.fraud_type_ai ||
         row.website_type_ai ||
         'other_cyber_fraud';

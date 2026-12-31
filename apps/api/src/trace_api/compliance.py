@@ -613,6 +613,7 @@ def build_section_c_projection(
     observations: Sequence[Observation],
     blacklist_obs: Observation | None = None,
     blacklist_source: str | None = None,
+    input_url: str | None = None,
     notice_blocked: bool = False,
 ) -> dict[str, Any]:
     """Single authoritative 24-field Section C projection shared by API, UI, CSV, and XLSX."""
@@ -758,7 +759,7 @@ def build_section_c_projection(
     )
     if unsafe_notice or (bound_cap and bound_cap.failure_code):
         action = "verify"
-    website_type_verified = (
+    fraud_type_verified = (
         rat.get("human_verified_category") or assessment.fraud_category
         if assessment is not None and assessment.verification_status == "confirmed"
         else None
@@ -771,12 +772,13 @@ def build_section_c_projection(
         "complaint_ids": list(dict.fromkeys(complaint_ids)),
         "indicator_type": indicator.indicator_type,
         "canonical_value": indicator.canonical_value,
-        "url": indicator.canonical_value,
+        "url": input_url or indicator.canonical_value,
         "final_url": bound_cap.final_url if bound_cap else None,
         "domain": domain_val,
         "website_type_ai": cls_payload.get("website_type") or None,
         "fraud_type_ai": cls_payload.get("fraud_type") or cls_payload.get("primary_category"),
-        "website_type_verified": website_type_verified,
+        "website_type_verified": None,
+        "fraud_type_verified": fraud_type_verified,
         "fraud_category": assessment.fraud_category if assessment is not None else None,
         "registry_status": indicator.registry_status,
         "blacklist_status": indicator.blacklist_status,

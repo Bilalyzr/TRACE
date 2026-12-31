@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { demo } from '@/lib/mode';
 import { request, traceApi } from '@/api/client';
 import { useAuth } from '@/auth/auth';
@@ -101,6 +101,7 @@ function Editor({ kind }: { kind: string }) {
   const { t } = useTranslation();
   const { user, requireStepUpAuth } = useAuth();
   const { can } = usePermissions();
+  const queryClient = useQueryClient();
   const url = '/v1/config/' + kind;
   const token = user!.accessToken;
 
@@ -113,9 +114,9 @@ function Editor({ kind }: { kind: string }) {
         return [
           ...data.published_versions,
           {
-            version_tag: data.default_ruleset.version,
+            version_tag: data.packaged_ruleset.version,
             published_at: '',
-            payload: { yaml_content: data.default_ruleset.yaml_content },
+            payload: { yaml_content: data.packaged_ruleset.yaml_content },
           },
         ];
       }
@@ -160,7 +161,7 @@ function Editor({ kind }: { kind: string }) {
   });
 
   const write = useMutation({
-    mutationFn: async (version: string) => {
+    mutationFn: async ({ version, token }: { version: string; token: string }) => {
       if (version) await request(url + '/rollback', token, 'POST', { target_version_tag: version });
       else if (rules) await request(url + '/publish', token, 'POST', payload());
       else
@@ -174,6 +175,9 @@ function Editor({ kind }: { kind: string }) {
       setTarget(undefined);
       setTag('');
       await versions.refetch();
+      if (kind === 'categories') {
+        await queryClient.invalidateQueries({ queryKey: ['indicator'] });
+      }
       setEdit(undefined);
     },
   });
@@ -258,7 +262,7 @@ function Editor({ kind }: { kind: string }) {
           })()}
 
         <div className="actions pt-1">
-          <Button disabled={busy || !value.trim()} onClick={() => dry.mutate()}>
+          <Button data-testid="config-preview" disabled={busy || !value.trim()} onClick={() => dry.mutate()}>
             {template ? t('config.validateTemplate') : t('config.dryRun')}
           </Button>
           {!demo && can('config:write') && (
@@ -275,7 +279,7 @@ function Editor({ kind }: { kind: string }) {
               <Button
                 variant="outline"
                 disabled={!dry.isSuccess || (!rules && !tag.trim()) || busy}
-                onClick={() => setTarget('')}
+                data-testid="config-publish" onClick={() => setTarget('')}
               >
                 {t('config.publish')}
               </Button>
@@ -364,8 +368,8 @@ function Editor({ kind }: { kind: string }) {
                   <code className="font-forensic">
                     {v.version_tag} · {v.published_at}
                   </code>
-                  {!rules && i > 0 && can('config:write') && (
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => setTarget(v.version_tag)}>
+                  {i > 0 && can('config:write') && (
+                    <Button size="sm" variant="outline" disabled={busy} data-testid="config-restore" onClick={() => setTarget(v.version_tag)}>
                       {t('desk.restore')}
                     </Button>
                   )}
@@ -389,12 +393,12 @@ function Editor({ kind }: { kind: string }) {
           {write.isError && (
             <p role="alert">{(write.error as Error)?.message || t('desk.requestError')}</p>
           )}
-          <Button
+          <Button data-testid="config-confirm"
             disabled={busy}
             onClick={() =>
               demo
-                ? write.mutate(target)
-                : requireStepUpAuth(() => write.mutate(target))
+                ? write.mutate({ version: target, token })
+                : requireStepUpAuth((token) => write.mutate({ version: target, token }))
             }
           >
             {target ? t('desk.restore') : t('config.publish')}

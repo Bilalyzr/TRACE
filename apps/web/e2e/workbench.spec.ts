@@ -50,7 +50,7 @@ test('light workspace, bilingual navigation, shortcuts and mobile drawer', async
   await page.goto('/login');
   await page.getByTestId('login-persona-supervisor').click();
   await expect(page).toHaveURL(/\/dashboard$/);
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(238, 242, 248)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(248, 250, 252)');
   await page.locator('button[lang=ta]').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'ta');
   await page.locator('button[lang=en]').click();

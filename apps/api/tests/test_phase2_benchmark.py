@@ -19,6 +19,22 @@ from trace_api.services import seed_curated_whitelists
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
+def test_static_allowlist_refreshes_without_sharing_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trace_api.services.ingest_service import _load_static_whitelist
+
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config/whitelists/trusted_domains.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("trusted_domains: [one.test]")
+    _, first = _load_static_whitelist()
+    first.clear()
+    assert _load_static_whitelist()[1] == {"one.test"}
+    config.write_text("trusted_domains: [two.test]")
+    assert _load_static_whitelist()[1] == {"two.test"}
+
+
 class _StaticJWKSCache(JWKSCache):
     def __init__(self, public_key: Any) -> None:
         super().__init__("http://unused")
@@ -120,6 +136,7 @@ async def test_10k_ncrp_ingest_benchmark_idempotency_and_lookalikes(tmp_path: Pa
                 data={"confirm_schema": "true"},
             )
             elapsed = time.perf_counter() - t0
+            print(f"B6 confirmed XLSX upload seconds={elapsed:.3f}", flush=True)
             assert resp.status_code == 200
             body = resp.json()
             assert body["status"] == "completed"

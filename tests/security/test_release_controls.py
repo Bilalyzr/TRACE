@@ -11,6 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 release = runpy.run_path(str(ROOT / "scripts/check_release_inputs.py"))
+bundle = runpy.run_path(str(ROOT / "scripts/check_bundle_inventory.py"))
 
 
 def test_compose_isolation():
@@ -25,10 +26,64 @@ def test_compose_isolation():
     assert set(services["worker-enclave"]["networks"]) == {"enclave-net"}
     assert set(services["scam-range"]["networks"]) == {"range-net"}
     assert set(services["mitmproxy-guard"]["networks"]) == {"range-net", "enclave-net"}
-    for name in ("api", "worker-core"):
-        assert not set(services[name]["volumes"]).intersection(
-            services["worker-enclave"]["volumes"]
+
+    def mounts(name):
+        return {v.split(":")[0]: v for v in services[name]["volumes"]}
+
+    enclave = mounts("worker-enclave")
+    assert set(mounts("api")) & set(enclave) == {"connector-config"}
+    assert not set(mounts("worker-core")) & set(enclave)
+    for name, mode in (("api", "rw"), ("worker-enclave", "ro")):
+        assert (
+            mounts(name)["connector-config"] == f"connector-config:/var/lib/trace/connectors:{mode}"
         )
+        assert services[name]["environment"]["TRACE_CONNECTORS_CONFIG_PATH"] == (
+            "/var/lib/trace/connectors/feed.json"
+        )
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "duplicate", "traversal", "fifo"])
+def test_offline_extraction_rejects_unsafe_members(tmp_path, kind):
+    path = tmp_path / "offline.tar"
+    with tarfile.open(path, "w") as archive:
+        member = tarfile.TarInfo("bundle/../outside" if kind == "traversal" else "bundle/test")
+        member.type = {
+            "symlink": tarfile.SYMTYPE,
+            "hardlink": tarfile.LNKTYPE,
+            "fifo": tarfile.FIFOTYPE,
+        }.get(kind, tarfile.REGTYPE)
+        archive.addfile(member)
+        if kind == "duplicate":
+            archive.addfile(member)
+    with pytest.raises(ValueError, match="Invalid archive member"):
+        bundle["extract"](path, tmp_path / "stage")
+    assert not (tmp_path / "stage/outside").exists()
+
+
+def test_offline_inventory(tmp_path):
+    digest = "1" * 64
+    (tmp_path / "images" / digest).mkdir(parents=True)
+    lock = tmp_path / "images.lock"
+    row = f"lab/api:v1 lab/api@sha256:{digest}\n"
+    lock.write_text(row)
+    (tmp_path / "SHA256SUMS").write_text(f"{digest}  images.lock\n")
+    (tmp_path / "CHECKSUMS").write_text(f"{digest}  ./images.lock\n{digest}  ./SHA256SUMS\n")
+    bundle["check"](tmp_path)
+    for invalid in ("", row.rstrip(), row * 2, row.replace("lab/api@", "lab/other@")):
+        lock.write_text(invalid)
+        with pytest.raises(ValueError):
+            bundle["check"](tmp_path)
+    lock.write_text(row)
+    (tmp_path / "unlisted").touch()
+    with pytest.raises(ValueError, match="inventory mismatch"):
+        bundle["check"](tmp_path)
+
+
+def test_oci_blob_inventory_requires_content_digest(tmp_path):
+    inventory = tmp_path / "CHECKSUMS"
+    inventory.write_text(f"{'1' * 64}  ./images/api/blobs/sha256/{'2' * 64}\n")
+    with pytest.raises(ValueError, match="OCI blob digest"):
+        bundle["inventory"](inventory, "./")
 
 
 def test_scanner_outage_keeps_download_quarantined(tmp_path, monkeypatch):

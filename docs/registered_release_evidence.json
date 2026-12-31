@@ -1,0 +1,30 @@
+{
+  "api_and_core": "sha256:32f3b96896319ecceed66bba8bead1b3139afdf4fd8b271816b392c8cebd7986",
+  "base_revision": "f35283ec3337cd75b9604a4c29ebe53625894685",
+  "checks": [
+    "three_cases_review",
+    "unavailable_unscored",
+    "pending_drafts_blocked",
+    "shared_vpa_database_api_ui",
+    "both_endpoint_manifests_verified",
+    "supervisor_review",
+    "docx_pdf_download_hashes",
+    "payment_alert_reload",
+    "replacement_manifest_verified",
+    "old_payment_edge_retired",
+    "connector_rollback"
+  ],
+  "completed_utc": "2026-12-31T15:11:39.137355+00:00",
+  "enclave": "sha256:40fc523369a2a8c841abc7e24fbb7ee041c680f45a1f8e007927f2c46f484bf9",
+  "scope": "synthetic registered-worker browser lab",
+  "sha256": {
+    "docx": "d3ad6ba6db8ea83f78a6db0c3341667c9720f086ebd5b149ff79de316163c607",
+    "original_manifest": "6d1c8ed00ac83b6fb6fe2d97efc865c60e83c59e26576c9b3538d48e8bd69443",
+    "pdf": "eb989698360f77c1936fffb734e0f9fe5779dd87495adb752deada095ded9b52",
+    "peer_manifest": "529be5090313c98fca1daa245efdccd00a68e1ce2c048223a604c2a08e9a244a",
+    "provenance": "d469518444fc1c62e703cecfc279c220bd3bbe94b1a2c9652344885e633f26bd",
+    "replacement_manifest": "8ad3534d626906ae21d32c16102dd13b6309c1f7bba6da3c73db5c31e5d98744"
+  },
+  "spec_sha256": "3b008b864f03d11cd20213370a27e6a0a1a602f9439393056dae95e145f301ac",
+  "status": "passed"
+}

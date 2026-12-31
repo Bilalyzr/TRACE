@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+import smtplib
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -39,6 +42,77 @@ from trace_evidence import EvidenceArtifactEntry, WORMStore, build_and_sign_mani
 from trace_scoring import RiskScoringEngine, parse_ruleset_yaml
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
+
+
+async def check_output(client: httpx.AsyncClient, token: str, iid: UUID, state: str) -> None:
+    expected = json.loads(Path(__file__).with_name("out01.json").read_text())[state]
+    headers = {"Authorization": f"Bearer {token}"}
+    response = await client.get(f"/v1/indicators/{iid}", headers=headers)
+    response.raise_for_status()
+    body = response.json()
+    assert {key: body[key] for key in expected} == expected
+    async with get_app_sessionmaker()() as db:
+        row = (
+            await db.execute(
+                text("""
+            SELECT m.input_url, c.final_url, c.captured_at, a.risk_score,
+                   a.verification_status, a.rationale, i.blacklist_status, v.notes,
+                   coalesce(nullif(co.ncrp_id, ''), co.external_ref) AS ref, c.id AS bound
+            FROM mention m JOIN indicator i ON m.indicator_id=i.id
+            JOIN assessment a ON a.indicator_id=i.id JOIN capture c ON c.id=a.capture_id
+            JOIN complaint co ON co.id=m.complaint_id
+            LEFT JOIN verification v ON v.assessment_id=a.id
+            WHERE i.id=:iid AND NOT m.is_victim_pii
+        """),
+                {"iid": iid},
+            )
+        ).one()
+        assert [row.ref] == expected["complaint_ids"]
+        assert (row.notes or "") == expected["reviewer_remarks"]
+        assert str(row.bound) == body["bound_capture_id"]
+        assert (body["latest_capture_id"] != str(row.bound)) == (state == "stale")
+        assert row.input_url == expected["url"]
+        assert row.final_url == expected["final_url"]
+        assert row.captured_at == FROZEN_TS
+        assert row.verification_status == expected["human_verification_status"]
+        assert row.blacklist_status == expected["blacklist_status"]
+        if state != "unavailable":
+            assert row.risk_score == 60
+            classification = row.rationale["classification"]
+            assert classification["confidence"] == expected["ai_confidence"]
+            assert classification["website_type"] == expected["website_type_ai"]
+            assert classification["fraud_type"] == expected["fraud_type_ai"]
+            payment = row.rationale["input_snapshot"]["payment"]
+            assert payment["modes"] == expected["payment_modes"]
+            assert payment["anonymous_transfer"] is False
+            assert payment["gateways"] == []
+            assert row.rationale["final_level"] == expected["risk_level"]
+            observations = (
+                await db.scalars(select(Observation).where(Observation.indicator_id == iid))
+            ).all()
+            assert any(o.source == expected["blacklist_source"] for o in observations)
+            assert any(
+                o.payload.get("hosting_provider") == expected["hosting_provider"]
+                and o.payload.get("ips") == expected["hosting_ips"]
+                and o.payload.get("domain_age_days") == 30
+                for o in observations
+            )
+    for fmt in ("csv", "xlsx"):
+        result = await client.get(f"/v1/exports?format={fmt}", headers=headers)
+        result.raise_for_status()
+        if fmt == "csv":
+            rows = list(csv.DictReader(io.StringIO(result.text)))
+        else:
+            sheet = openpyxl.load_workbook(io.BytesIO(result.content)).active
+            columns, *data = sheet.values
+            rows = [dict(zip(columns, values, strict=True)) for values in data]
+        record = next(r for r in rows if r["indicator_id"] == str(iid))
+        for key, value in expected.items():
+            cell = (
+                ",".join(value) if isinstance(value, list) else "" if value is None else str(value)
+            )
+            assert (record[key] or "") == cell, (state, fmt, key)
+
 
 ORACLE_YAML = """
 ruleset: syn001-oracle-v1
@@ -128,21 +202,22 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
         rsa_priv, user_id=f"usr-aud-{locale}", role="auditor", unit="hq", district="statewide"
     )
 
-    comp_ref = f"SYN-001-{locale.upper()}-{uuid4().hex[:6]}"
+    comp_ref = "SYN-001" if locale == "en" else "SYN-001-TA"
     # Unique URL path per locale prevents cross-test Indicator canonical uniqueness collision
-    target_url = f"http://trace-fixture.test/job-{locale}"
-    final_url = f"http://trace-fixture.test/job-info-{locale}"
+    target_url = "http://trace-fixture.test/job" + ("" if locale == "en" else "-ta")
+    final_url = "http://trace-fixture.test/job-info" + ("" if locale == "en" else "-ta")
+    submitted = target_url if locale == "en" else target_url.replace("trace-", "TRACE-")
     narrative = (
-        f"Victim victim@demo paid via fake job site {target_url} to reported@demo"
+        f"Victim victim@demo paid via fake job site {submitted} to reported@demo"
         if locale == "en"
         else (
-            f"பாதிக்கப்பட்டவர் victim@demo போலி வேலை தளம் {target_url} "
+            f"பாதிக்கப்பட்டவர் victim@demo போலி வேலை தளம் {submitted} "
             "மூலம் reported@demo க்கு பணம் செலுத்தினார்"
         )
     )
     csv_bytes = (
         "Complaint ID,Crime Additional Information,Suspect Details,Complainant Mobile\n"
-        f'{comp_ref},"{narrative}","{target_url}, reported@demo",+919999900011\n'
+        f'{comp_ref},"{narrative}","{submitted}, reported@demo",+919999900011\n'
     ).encode()
 
     sessions = get_app_sessionmaker()
@@ -406,7 +481,8 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
             rec = r_rec.json()
             assert rec["final_url"] == final_url
             assert rec["complaint_ids"] == [comp_ref]
-            assert rec["url"] == target_url
+            assert rec["url"] == submitted
+            assert rec["canonical_value"] == target_url
             assert rec["domain"] == "trace-fixture.test"
             assert rec["website_type_ai"] == "job_portal"
             assert rec["fraud_type_ai"] == "job_recruitment_scam"
@@ -433,6 +509,8 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
             assert rec["evidence_available"] is True
             assert rec["captured_at"] == "2027-01-01T10:00:00Z"
 
+            if locale == "en":
+                await check_output(client, sup_tok, ind_id, "pending")
             # Step 9: Pending notice attempt blocked (0 artifacts!)
             async with sessions() as snap:
                 acts_before = int(await snap.scalar(text("SELECT count(*) FROM action")) or 0)
@@ -484,6 +562,8 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
                     {"iid": ind_id, "aid": ass_id},
                 )
 
+            if locale == "en":
+                await check_output(client, sup_tok, ind_id, "confirmed")
             # Verify CSV & XLSX parity post-review
             r_csv = await client.get(
                 "/v1/exports?format=csv", headers={"Authorization": f"Bearer {sup_tok}"}
@@ -512,42 +592,64 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
             )
             assert csv_row["reviewer_remarks"] == xl_row["reviewer_remarks"] == remarks
             assert csv_row == xl_row
+            assert csv_row["url"] == submitted
+            assert csv_row["canonical_value"] == target_url
             assert csv_row["human_verification_status"] == "confirmed"
             assert csv_row["action_recommended"] == "notice"
             assert csv_row["captured_at"] == xl_row["captured_at"] == "2027-01-01T10:00:00Z"
 
             # Step 12: Draft EN/TA DOCX + real LibreOffice PDF & independent parse + four-eyes
+            delivery_attempts = []
+
+            def no_mail(*args: Any, **kwargs: Any) -> None:
+                delivery_attempts.append("smtp")
+                pytest.fail("Notice delivery attempted")
+
+            monkeypatch.setattr(smtplib.SMTP, "connect", no_mail)
+            facts = f"{remarks} [SYN-FACT-{locale}]"
             draft_resp = await client.post(
                 f"/v1/actions/{ind_id}/notice",
                 json={
                     "language": locale,
                     "addressee_kind": "registrar",
-                    "justification_facts": remarks,
+                    "justification_facts": facts,
                 },
                 headers={"Authorization": f"Bearer {anl_tok}"},
             )
             assert draft_resp.status_code == 201, draft_resp.text
             draft = draft_resp.json()
             docs = {d["format"]: d for d in draft["documents"]}
+            assert draft["status"] == "draft"
+            assert len(draft["documents"]) == 3
+            assert set(docs) == {f"pdf_{locale}", f"docx_{locale}", "annex_json"}
             assert docs[f"pdf_{locale}"]["pdf_engine"] == "libreoffice"
-            d_bytes = (
-                await client.get(
-                    f"/v1/documents/{docs[f'docx_{locale}']['document_id']}",
-                    headers={"Authorization": f"Bearer {anl_tok}"},
-                )
-            ).content
+            track = f"/v1/notices/{draft['action_id']}"
+            endpoint = f"/v1/actions/{draft['action_id']}/approve"
+            analyst = {"Authorization": f"Bearer {anl_tok}"}
+            legal = {"Authorization": f"Bearer {leg_tok}"}
+            assert (await client.get(track, headers=analyst)).json()["generated_by_me"]
+            files = {}
+            for fmt, item in docs.items():
+                download = await client.get(f"/v1/documents/{item['document_id']}", headers=analyst)
+                assert download.status_code == 200
+                assert download.headers["cache-control"] == "no-store"
+                assert hashlib.sha256(download.content).hexdigest() == item["sha256"]
+                files[fmt] = download.content
+            annex = json.loads(files["annex_json"])
+            assert annex["version"] == draft["version"]
+            assert annex["capture"]["capture_id"] == str(cap_id)
+            assert annex["documents"] == [
+                d for d in draft["documents"] if d["format"] != "annex_json"
+            ]
+            d_bytes = files[f"docx_{locale}"]
             d_txt = "\n".join(p.text for p in DocxDocument(io.BytesIO(d_bytes)).paragraphs)
             assert (
                 "DRAFT" in d_txt and comp_ref in d_txt and shot.sha256 in d_txt and remarks in d_txt
             )
             if locale == "ta":
                 assert "வரைவு" in d_txt
-            p_bytes = (
-                await client.get(
-                    f"/v1/documents/{docs[f'pdf_{locale}']['document_id']}",
-                    headers={"Authorization": f"Bearer {anl_tok}"},
-                )
-            ).content
+            assert target_url in d_txt and final_url in d_txt and facts in d_txt
+            p_bytes = files[f"pdf_{locale}"]
             p_txt = "\n".join(
                 pg.extract_text() or "" for pg in PdfReader(io.BytesIO(p_bytes)).pages
             )
@@ -555,25 +657,52 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
             if locale == "ta":
                 assert any("\u0b80" <= ch <= "\u0bff" for ch in p_txt)
 
+            compact = "".join(p_txt.split())
+            for value in (target_url, final_url, shot.sha256, f"SYN-FACT-{locale}"):
+                assert value in compact
+            if locale == "en":
+                assert remarks in p_txt
+
             # Four-eyes: self-approval denied (403), independent legal_reviewer approves (200)
             approve_body = {
                 "version": draft["version"],
                 "final_remarks": "Independent E2E approval",
             }
-            assert (
-                await client.post(
-                    f"/v1/actions/{draft['action_id']}/approve",
-                    json=approve_body,
-                    headers={"Authorization": f"Bearer {sup_tok}"},
+            for actor in ("sup", "anl"):
+                same = _token(
+                    rsa_priv, user_id=f"usr-{actor}-{locale}", role="legal_reviewer", unit=unit
                 )
-            ).status_code == 403
-            assert (
-                await client.post(
-                    f"/v1/actions/{draft['action_id']}/approve",
-                    json=approve_body,
-                    headers={"Authorization": f"Bearer {leg_tok}"},
+                denial = await client.post(
+                    endpoint, json=approve_body, headers={"Authorization": f"Bearer {same}"}
                 )
-            ).status_code == 200
+                assert denial.status_code == 403, denial.text
+            # Simulate a corrupted read without writing to immutable evidence.
+            with monkeypatch.context() as fault:
+                read = Path.read_bytes
+
+                def damaged(path: Path) -> bytes:
+                    data = read(path)
+                    return data + b"!" if data == p_bytes else data
+
+                fault.setattr(Path, "read_bytes", damaged)
+                pdf_id = docs[f"pdf_{locale}"]["document_id"]
+                assert (
+                    await client.get(f"/v1/documents/{pdf_id}", headers=legal)
+                ).status_code == 409
+                denied = await client.post(endpoint, json=approve_body, headers=legal)
+                assert denied.status_code == 409 and "integrity" in denied.text.lower()
+            before = (await client.get(track, headers=legal)).json()
+            assert before["status"] == "draft" and not before["approved_by"]
+            assert not before["generated_by_me"]
+            decision = await client.post(endpoint, json=approve_body, headers=legal)
+            assert decision.status_code == 200, decision.text
+            assert decision.json()["documents"] == draft["documents"]
+            assert decision.json()["approved_by"] == f"usr-leg-{locale}"
+            assert decision.json()["status"] == "final"
+            assert (
+                await client.post(endpoint, json=approve_body, headers=legal)
+            ).status_code == 409
+            assert not delivery_attempts
 
             # Steps 13-15: Monitoring diff check on payment rotation
             s0 = MonitorSnapshot(
@@ -592,6 +721,20 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
             assert diff.changed_dimensions == ("payment_identifiers",)
             assert compute_monitor_diff(s0, s0).changed_dimensions == ()
 
+            if locale == "en":
+                async with sessions.begin() as sess:
+                    sess.add(
+                        Capture(
+                            id=uuid4(),
+                            indicator_id=ind_id,
+                            job_id=uuid4(),
+                            target_url=target_url,
+                            final_url=final_url,
+                            http_status=200,
+                            captured_at=FROZEN_TS + timedelta(hours=6),
+                        )
+                    )
+                await check_output(client, sup_tok, ind_id, "stale")
             # Step 16: Verify tamper-evident audit chain intact
             r_aud = await client.get(
                 "/v1/audit?limit=5", headers={"Authorization": f"Bearer {aud_tok}"}
@@ -654,7 +797,7 @@ async def test_e2e02_joined_api_unavailable_blocked_notice(
     unit = f"cyber-e2e02-{uuid4().hex[:6]}"
     anl_tok = _token(rsa_priv, user_id="usr-anl-e2e02", role="analyst", unit=unit)
     sup_tok = _token(rsa_priv, user_id="usr-sup-e2e02", role="supervisor", unit=unit)
-    target_url = f"http://trace-unavailable.test/down-{uuid4().hex[:6]}"
+    target_url = "http://trace-unavailable.test/down"
     csv_bytes = (
         "Complaint ID,Crime Additional Information,Suspect Details,Complainant Mobile\n"
         f'SYN-E2E02,"Victim could not reach {target_url}","{target_url}",+919999900022\n'
@@ -728,6 +871,7 @@ async def test_e2e02_joined_api_unavailable_blocked_notice(
             assert rec["suspicious_payment_indicator"] == "Unknown"
             assert rec["human_verification_status"] == "pending"
             assert rec["failure_code"] == "F01_UNAVAILABLE"
+            await check_output(client, sup_tok, ind_id, "unavailable")
 
             async with sessions() as snap:
                 acts_before = int(await snap.scalar(text("SELECT count(*) FROM action")) or 0)

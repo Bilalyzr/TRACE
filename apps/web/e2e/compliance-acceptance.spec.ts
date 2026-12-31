@@ -29,7 +29,7 @@ test('RV-01 & Section C / B(h): workbench displays all payment rows, AI split & 
   await expect(page.getByText(/Fraud Type \(AI\)/i)).toBeVisible();
   await expect(page.getByText(/Applicable Criteria/i)).toBeVisible();
   await expect(page.getByText(/Weighted Score/i)).toBeVisible();
-  await expect(page.getByText(/Recommended Action/i)).toBeVisible();
+  await expect(page.locator('.micro-label').filter({ hasText: /Recommended Action/i })).toBeVisible();
 
   // Open FRD-B(h) payment risk table and verify all 11 rows are rendered
   await page.getByRole('tab', { name: /FRD-B\(h\) Payment Risk Table/i }).click();

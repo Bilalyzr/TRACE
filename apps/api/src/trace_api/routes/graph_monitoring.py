@@ -212,6 +212,8 @@ async def get_indicator_graph(
             .where(
                 Observation.indicator_id.in_(scoped_ids),
                 Observation.observation_type == "historical_dns",
+                func.jsonb_typeof(Observation.payload["historical_ips"]) == "array",
+                Observation.payload["historical_ips"][0].astext != "",
             )
             .limit(1)
         )
@@ -222,7 +224,7 @@ async def get_indicator_graph(
                 """SELECT 1 FROM workflow_operation
                 WHERE indicator_id = ANY(:ids)
                 AND jsonb_typeof(signals->'historical_ips') = 'array'
-                AND jsonb_array_length(signals->'historical_ips') > 0
+                AND signals->'historical_ips'->>0 <> ''
                 LIMIT 1"""
             ),
             {"ids": scoped_ids},
@@ -403,13 +405,13 @@ async def list_alerts(
     stmt = (
         select(Alert, Indicator.unit, Indicator.district, Indicator.canonical_value)
         .join(Indicator, Alert.indicator_id == Indicator.id)
-        .order_by(Alert.created_at.desc())
+        .order_by(Alert.created_at.desc(), Alert.id.desc())
         .limit(limit)
     )
     if not (user.unit == "hq" and user.district == "statewide"):
         stmt = stmt.where(Indicator.unit == user.unit, Indicator.district == user.district)
     if severity:
-        stmt = stmt.where(Alert.severity == severity)
+        stmt = stmt.where(Alert.severity == severity.lower())
     if unacked_only:
         stmt = stmt.where(Alert.acknowledged_by.is_(None))
 
@@ -484,7 +486,7 @@ async def export_monitoring_alerts(
     stmt = (
         select(Alert, Indicator.unit, Indicator.district, Indicator.canonical_value)
         .join(Indicator, Alert.indicator_id == Indicator.id)
-        .order_by(Alert.created_at.desc())
+        .order_by(Alert.created_at.desc(), Alert.id.desc())
         .limit(5000)
     )
     if not (user.unit == "hq" and user.district == "statewide"):

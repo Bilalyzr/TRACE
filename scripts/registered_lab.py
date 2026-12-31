@@ -1,11 +1,15 @@
 """Offline browser acceptance with registered Temporal and enclave workers."""
 
+import hashlib
+import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import tempfile
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -14,8 +18,14 @@ from b4_rgw_drill import provision
 from b7_live import realm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-API = "trace-api:latest"
-ENCLAVE = "trace-worker-enclave:latest"
+PRODUCTION = os.environ.get("TRACE_PRODUCTION_IMAGES") == "1"
+TAG = "production-candidate" if PRODUCTION else "latest"
+API = (
+    "trace-api:b6-candidate"
+    if PRODUCTION and os.getenv("TRACE_B6_IMAGE") == "1"
+    else f"trace-api:{TAG}"
+)
+ENCLAVE = f"trace-worker-enclave:{TAG}"
 
 
 def env(*keys):
@@ -131,7 +141,8 @@ def setup(stack, folder):
     )
     roles = ("ADMIN", "CORE", "ENCLAVE")
     for role in roles:
-        os.environ[f"NATS_{role}_PASSWORD"] = secrets.token_hex(24)
+        # A leading digit can make the NATS config parser interpret hex as a number.
+        os.environ[f"NATS_{role}_PASSWORD"] = "lab_" + secrets.token_hex(24)
     broker = core.start(
         "nats",
         "nats:2.10-alpine",
@@ -143,6 +154,11 @@ def setup(stack, folder):
         ],
     )
     docker("network", "connect", "--alias", "nats", enclave.network, broker)
+    wait(
+        lambda: ready(
+            broker, lambda: docker("exec", broker, "wget", "-qO-", "http://127.0.0.1:8222/healthz")
+        )
+    )
     print("Provisioning single-host Ceph Object Lock", flush=True)
     _, rgw, ca, storage_keys = provision(core, stack)
     docker("network", "connect", "--alias", "rgw", enclave.network, rgw)
@@ -152,7 +168,6 @@ def setup(stack, folder):
         *env("TRACE_SYNTHETIC_RANGE"),
         "-e",
         "PYTHONDONTWRITEBYTECODE=1",
-        *mount(ROOT / "libs", "/workspace/libs"),
     ]
     app = [
         *common,
@@ -163,10 +178,16 @@ def setup(stack, folder):
             "TRACE_PII_ENCRYPTION_KEY",
             "TRACE_OPA_URL",
         ),
-        *mount(ROOT / "apps/api", "/workspace/apps/api"),
-        *mount(ROOT / "apps/worker-core", "/workspace/apps/worker-core"),
-        *mount(ROOT / "config", "/workspace/config"),
     ]
+    if not PRODUCTION:
+        app.extend(
+            [
+                *mount(ROOT / "libs", "/workspace/libs"),
+                *mount(ROOT / "apps/api", "/workspace/apps/api"),
+                *mount(ROOT / "apps/worker-core", "/workspace/apps/worker-core"),
+                *mount(ROOT / "config", "/workspace/config"),
+            ]
+        )
     docker(
         "run",
         "--rm",
@@ -200,25 +221,39 @@ async def init():
     await nc.drain()
 asyncio.run(init())""",
     )
-    # Reuse the cached API image's S3 client in older enclave images.
-    sdk = enclave.volume("sdk")
-    docker(
-        "run",
-        "--rm",
-        "--pull=never",
-        "--network",
-        "none",
-        "--user",
-        "0",
-        "-v",
-        sdk + ":/sdk",
-        API,
-        "python",
-        "-c",
-        """import importlib.util, shutil
+    feed = core.volume("connectors") + ":/var/lib/trace/connectors"
+    feed_env = ["-e", "TRACE_CONNECTORS_CONFIG_PATH=/var/lib/trace/connectors/feed.json"]
+    enclave_options = [*feed_env, "-v", feed + ":ro"]
+    if not PRODUCTION:
+        # Reuse the cached API image's S3 client in older enclave images.
+        sdk = enclave.volume("sdk")
+        docker(
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--user",
+            "0",
+            "-v",
+            sdk + ":/sdk",
+            API,
+            "python",
+            "-c",
+            """import importlib.util, shutil
 for name in ('boto3','botocore','jmespath','s3transfer'):
     shutil.copytree(importlib.util.find_spec(name).submodule_search_locations[0], '/sdk/'+name)""",
-    )
+        )
+        enclave_options.extend(
+            [
+                *mount(ROOT / "libs", "/workspace/libs"),
+                *mount(ROOT / "apps/worker-enclave", "/workspace/apps/worker-enclave"),
+                "-v",
+                sdk + ":/sdk:ro",
+                "-e",
+                "PYTHONPATH=/sdk:/workspace/apps/worker-enclave/src",
+            ]
+        )
     for role in ("CORE", "ENCLAVE"):
         key = Ed25519PrivateKey.generate()
         os.environ[f"TRACE_{role}_ED25519_PRIVATE_KEY_HEX"] = key.private_bytes_raw().hex()
@@ -268,11 +303,7 @@ for name in ('boto3','botocore','jmespath','s3transfer'):
                 "TRACE_ENCLAVE_ED25519_PRIVATE_KEY_HEX",
                 "TRACE_CORE_TRUSTED_PUBLIC_KEYS_HEX",
             ),
-            *mount(ROOT / "apps/worker-enclave", "/workspace/apps/worker-enclave"),
-            "-v",
-            sdk + ":/sdk:ro",
-            "-e",
-            "PYTHONPATH=/sdk:/workspace/apps/worker-enclave/src",
+            *enclave_options,
             "-e",
             "TRACE_MITMPROXY_URL=http://mitmproxy-guard:8888",
             "--shm-size=512m",
@@ -336,6 +367,9 @@ for name in ('boto3','botocore','jmespath','s3transfer'):
             *env(
                 "TRACE_OIDC_ISSUER", "TRACE_OIDC_JWKS_URL", "TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX"
             ),
+            *feed_env,
+            "-v",
+            feed,
             *mount(directory, "/lab/addressees.yaml"),
             "-e",
             "TRACE_ADDRESSEES_PATH=/lab/addressees.yaml",
@@ -344,10 +378,13 @@ for name in ('boto3','botocore','jmespath','s3transfer'):
     for cid in (worker, collector):
         wait(
             lambda cid=cid: ready(
-                cid, lambda: docker("exec", cid, "cat", "/tmp/trace-ready") or True  # noqa: S108
+                cid,
+                lambda: docker("exec", cid, "cat", "/tmp/trace-ready") or True,  # noqa: S108
             )
         )
     print("Registered workers ready", flush=True)
+    if PRODUCTION:
+        os.environ["TRACE_LAB_FEED_READER"] = collector
     os.environ.update(
         TRACE_TEST_API=f"http://127.0.0.1:{ap}",
         TRACE_LAB_DB=db,
@@ -408,8 +445,66 @@ def browser(services):
         raise
 
 
+def release_record(report, services):
+    """Export only verified digest fields and fixed event codes, never raw service logs."""
+    values = json.loads(report.read_text(encoding="utf-8"))
+    fields = {
+        "original_manifest",
+        "peer_manifest",
+        "replacement_manifest",
+        "docx",
+        "pdf",
+        "provenance",
+    }
+    if set(values) != fields or not all(re.fullmatch("[a-f0-9]{64}", v) for v in values.values()):
+        raise ValueError("Unexpected release evidence")
+    if len(set(values.values())) != len(fields):
+        raise ValueError("Reused artifact digest")
+    images = [docker("inspect", "--format", "{{.Image}}", cid) for cid in services]
+    if images[0] != images[2] or not all(re.fullmatch("sha256:[a-f0-9]{64}", v) for v in images):
+        raise ValueError("Unexpected service images")
+    spec = ROOT / "apps/web/live/registered.spec.ts"
+    revision = subprocess.check_output(  # noqa: S603
+        [shutil.which("git") or "git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    if not re.fullmatch("[a-f0-9]{40}", revision):
+        raise ValueError("Invalid base revision")
+    return {
+        "status": "passed",
+        "scope": "synthetic registered-worker browser lab",
+        "completed_utc": datetime.now(UTC).isoformat(),
+        "base_revision": revision,
+        "spec_sha256": hashlib.sha256(spec.read_bytes()).hexdigest(),
+        "api_and_core": images[0],
+        "enclave": images[1],
+        "sha256": values,
+        "checks": [
+            "three_cases_review",
+            "unavailable_unscored",
+            "pending_drafts_blocked",
+            "shared_vpa_database_api_ui",
+            "both_endpoint_manifests_verified",
+            "supervisor_review",
+            "docx_pdf_download_hashes",
+            "payment_alert_reload",
+            "replacement_manifest_verified",
+            "old_payment_edge_retired",
+            "connector_rollback",
+        ],
+    }
+
+
 if __name__ == "__main__":
     with ExitStack() as stack:
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        report = folder / "joined.json"
+        if PRODUCTION:
+            os.environ["TRACE_LAB_REPORT"] = str(report)
         services = setup(stack, folder)
         browser(services)
+        if PRODUCTION:
+            evidence = release_record(report, services)
+    if PRODUCTION:
+        output = ROOT / "docs/registered_release_evidence.json"
+        output.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print("Sanitized registered release evidence saved", flush=True)

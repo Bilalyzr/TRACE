@@ -167,7 +167,7 @@ describe('Phase 16 Dashboard DS-01, EN/TA parity & Section C UI parity (6.9.3)',
       domain: 'syn-oracle.example.in',
       website_type_ai: 'job_portal',
       fraud_type_ai: 'job_fraud',
-      website_type_verified: 'job_offer_fraud',
+      fraud_type_verified: 'job_offer_fraud',
       registry_status: 'previously_reported',
       blacklist_status: 'not_found',
       blacklist_source: 'Fixture intelligence feed',
@@ -231,9 +231,9 @@ describe('Phase 16 Dashboard DS-01, EN/TA parity & Section C UI parity (6.9.3)',
       expect(screen.getByTestId('workbench-raw-pct')).toHaveTextContent('50%');
     });
     expect(screen.getByText('job_portal')).toBeInTheDocument();
-    expect(screen.getByText('job_fraud')).toBeInTheDocument();
+    expect(screen.getByTestId('section-c')).toHaveTextContent('job_fraud');
     expect(screen.getAllByText('Synthetic evidence reviewed').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/60%/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/2027-01-01T10:00:00Z/)).toBeInTheDocument();
+    expect(screen.getByTestId('section-c')).toHaveTextContent('2027-01-01T10:00:00Z');
   });
 });

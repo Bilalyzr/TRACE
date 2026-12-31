@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
+import os
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import jwt
@@ -20,14 +23,18 @@ from trace_api.auth.jwt import JWKSCache, get_jwks_cache
 from trace_api.db import (
     Alert,
     Assessment,
+    Capture,
     ConfigVersion,
     Indicator,
     MonitorJob,
     get_app_sessionmaker,
 )
 from trace_api.db.models import Complaint, IngestBatch, Mention
+from trace_api.db.session import get_app_engine
 from trace_api.main import app
-from trace_worker_core.dispatch import schedule_due
+from trace_worker_core.dispatch import enqueue, schedule_due
+from trace_worker_core.durable_activities import ensure_monitor, persist_monitor_observation
+from trace_worker_core.monitoring import MonitorSnapshot
 
 from trace_scoring import RiskScoringEngine, parse_ruleset_yaml
 
@@ -291,6 +298,7 @@ async def test_mo01_mo02_schedule_restart_exports_and_phase14_sql() -> None:
 @pytest.mark.asyncio
 async def test_cf01_five_dynamic_extensions_and_historical_isolation(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
 ) -> None:
     """CF-01: category, web rule, payment flag, mock feed & threshold update without code edits."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -301,6 +309,21 @@ async def test_cf01_five_dynamic_extensions_and_historical_isolation(
     analyst_tok = _token(key, user_id="usr-anl-p16", role="analyst", unit="cyber-p16")
     sup_tok = _token(key, user_id="usr-sup-p16", role="supervisor", unit="cyber-p16")
     monkeypatch.setenv("TRACE_ENABLE_MOCK_CONNECTORS", "1")
+
+    from trace_worker_core.durable_activities import active_scoring_engine
+
+    from trace_connectors import load_connectors_overrides
+
+    shared = os.environ.get("TRACE_CF01_SHARED_LAB") == "1"
+    path_feed = "/var/lib/trace/connectors/feed.json" if shared else str(tmp_path / "feed.json")
+    monkeypatch.setenv("TRACE_CONNECTORS_CONFIG_PATH", path_feed)
+
+    async def check_feed(enabled: bool) -> None:
+        assert load_connectors_overrides()["mock_blacklist"] is enabled
+        if shared:
+            async with httpx.AsyncClient(trust_env=False) as probe:
+                result = await probe.get("http://feed-reader:8097/")
+                assert result.json() == {"observed": enabled}
 
     tag = uuid4().hex[:8]
     ind_id = uuid4()
@@ -382,6 +405,34 @@ rules:
                 )
             ).status_code == 403
 
+            admin = {"Authorization": f"Bearer {cfg_tok}"}
+            denied = {"Authorization": f"Bearer {analyst_tok}"}
+            prior = f"base-{tag}"
+            first_yaml = custom_yaml.replace(custom_ver, prior).replace("high: 40", "high: 65")
+            first = await client.post(
+                "/v1/config/rulesets/publish", json={"yaml_content": first_yaml}, headers=admin
+            )
+            assert first.status_code == 201, first.text
+            for kind, content in (
+                ("categories", {"categories": [{"id": "fixture_base"}]}),
+                ("connectors", {"enabled": {"mock_blacklist": False}}),
+            ):
+                response = await client.put(
+                    "/v1/config/" + kind,
+                    json={"version_tag": prior, "payload": content},
+                    headers=admin,
+                )
+                assert response.status_code == 200, response.text
+            assert (
+                await client.put(
+                    "/v1/config/connectors",
+                    json={
+                        "version_tag": "denied",
+                        "payload": {"enabled": {"mock_blacklist": True}},
+                    },
+                    headers=denied,
+                )
+            ).status_code == 403
             # 1. Dynamic fraud category (6.12.1)
             r_cat_dry = await client.post(
                 "/v1/config/categories/dry-run",
@@ -442,6 +493,12 @@ rules:
                 headers={"Authorization": f"Bearer {cfg_tok}"},
             )
             assert r_conn.status_code == 200, r_conn.text
+            await check_feed(True)
+            assert (
+                await client.post(
+                    "/v1/config/rulesets/publish", json={"yaml_content": custom_yaml}, headers=admin
+                )
+            ).status_code == 409
 
             # Verify new category accepted & genuinely unknown category rejected (422)
             r_bad_cat = await client.post(
@@ -501,6 +558,50 @@ rules:
                 assert new_score.ruleset_version == custom_ver
                 assert new_score.overall.percentage == 60.0
                 assert new_score.final_level.value == "high"
+                live = await active_scoring_engine(check_s)
+                payment = live.score(
+                    {
+                        "content": {"checked": True, "deepfake_claim": False},
+                        "payment": {"info_found": True, "mule_rotation": True},
+                    }
+                )
+                assert payment.overall.percentage == 40 and payment.final_level.value == "high"
+                assert any(f.id == "P99" and f.triggered for f in payment.overall.flags)
+            for kind in ("categories", "connectors", "rulesets"):
+                path = f"/v1/config/{kind}/rollback"
+                body = {"target_version_tag": prior}
+                assert (await client.post(path, json=body, headers=denied)).status_code == 403
+                restored = await client.post(path, json=body, headers=admin)
+                assert restored.status_code == 200, restored.text
+                assert restored.json()["rolled_back_to"] == prior
+                assert restored.json()["version_tag"] != prior
+            await check_feed(False)
+            async with sessions() as db:
+                engine = await active_scoring_engine(db)
+                assert engine.ruleset.version == restored.json()["version_tag"]
+                assert (
+                    engine.score(
+                        {
+                            "content": {"checked": True, "deepfake_claim": True},
+                            "payment": {"info_found": True, "mule_rotation": False},
+                        }
+                    ).final_level.value
+                    == "medium"
+                )
+                old = await db.get(Assessment, ass_old_id)
+                assert old is not None
+                assert (old.ruleset_version, old.risk_score) == ("historical-v1", 10.0)
+            again = await client.post(
+                "/v1/verifications",
+                json={
+                    "assessment_id": str(ass_old_id),
+                    "decision": "confirmed",
+                    "final_category": custom_cat,
+                    "remarks": "Removed category",
+                },
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert again.status_code == 422, again.text
     finally:
         app.dependency_overrides.clear()
         async with sessions.begin() as cleanup:
@@ -512,6 +613,7 @@ rules:
                     await cleanup.execute(
                         select(ConfigVersion).where(
                             ConfigVersion.version_tag.in_([f"cat-{tag}", custom_ver, f"conn-{tag}"])
+                            | ConfigVersion.version_tag.startswith(f"base-{tag}")
                         )
                     )
                 )
@@ -520,3 +622,210 @@ rules:
             )
             for c in cfgs:
                 await cleanup.delete(c)
+
+
+@pytest.mark.asyncio
+async def test_scheduled_change_matrix() -> None:
+    """Run real due selection and alert writes with deterministic collector inputs."""
+    sessions = get_app_sessionmaker()
+    start = datetime(2027, 1, 1, 10, tzinfo=UTC)
+    due = start + timedelta(hours=6)
+    cases: dict[str, dict[str, Any]] = {
+        "ip": dict(ips=["192.0.2.11"]),
+        "dns": dict(dns_records={"MX": ["new.test"]}),
+        "hosting": dict(hosting_provider="Other host"),
+        "registrar": dict(registrar="Other registrar"),
+        "certificate": dict(tls_fingerprint="bb"),
+        "content": dict(content_sha256="b" * 64, content_change_ratio=0.4),
+        "payment_gateway": dict(payment_gateways=["second"]),
+        "payment_identifiers": dict(payment_ids=["new@demo"]),
+        "new_related_domains": dict(related_domains=["mirror.test"]),
+        "blacklist_status": dict(blacklist_status="confirmed_blacklisted"),
+        "availability": dict(available=False, http_status=None),
+        "unchanged": {},
+        "noise": dict(content_sha256="c" * 64, content_change_ratio=0.01),
+        "missing": dict(registrar="", unavailable_dimensions=["registrar"]),
+    }
+    scenarios = {}
+    async with sessions.begin() as db:
+        for name, change in cases.items():
+            iid = uuid4()
+            host = name.replace("_", "-") + ".test"
+            ind = Indicator(
+                id=iid,
+                indicator_type="domain",
+                canonical_value=host,
+                unit="monitor-test",
+                district="chennai",
+            )
+            db.add(ind)
+            await db.flush()
+            await ensure_monitor(db, ind, "critical", start)
+            await ensure_monitor(db, ind, "critical", start)
+            snap = MonitorSnapshot(
+                indicator_id=str(iid),
+                domain=host,
+                captured_at=start,
+                ips=["192.0.2.10"],
+                dns_records={"MX": ["mail.test"]},
+                hosting_provider="Fixture",
+                registrar="Fixture registrar",
+                tls_fingerprint="aa",
+                content_sha256="a" * 64,
+                payment_gateways=["first"],
+                payment_ids=["old@demo"],
+            )
+            cid = uuid4()
+            db.add(
+                Capture(
+                    id=cid,
+                    indicator_id=iid,
+                    job_id=uuid4(),
+                    target_url="http://" + host,
+                    captured_at=start,
+                    http_status=200,
+                )
+            )
+            await db.flush()
+            db.add(
+                Assessment(
+                    id=uuid4(),
+                    indicator_id=iid,
+                    capture_id=cid,
+                    unit=ind.unit,
+                    district=ind.district,
+                    fraud_category="other_cyber_fraud",
+                    verification_status="requires_further_examination"
+                    if name == "ip"
+                    else "pending",
+                )
+            )
+            op = await enqueue(db, iid, "fixture")
+            await db.execute(
+                text("""UPDATE workflow_operation SET state='review',
+                capture_id=:cap,snapshot=CAST(:snap AS jsonb) WHERE id=:op"""),
+                dict(cap=cid, snap=snap.model_dump_json(), op=op),
+            )
+            scenarios[name] = (iid, cid, snap.model_copy(update={**change, "captured_at": due}))
+    await schedule_due(sessions, as_of=due - timedelta(seconds=1))
+    async with sessions() as db:
+        assert not await db.scalar(
+            text("SELECT count(*) FROM workflow_operation WHERE monitor_id IS NOT NULL")
+        )
+    await asyncio.gather(schedule_due(sessions, as_of=due), schedule_due(sessions, as_of=due))
+    await get_app_engine().dispose()
+    # Replay in a fresh interpreter with no dispatcher or SQLAlchemy state.
+    child = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import asyncio,sys; from datetime import datetime; "
+        "from trace_api.db import get_app_sessionmaker; "
+        "from trace_worker_core.dispatch import schedule_due; "
+        "asyncio.run(schedule_due(get_app_sessionmaker(),as_of=datetime.fromisoformat(sys.argv[1])))",
+        due.isoformat(),
+    )
+    assert await child.wait() == 0
+    expected = {}
+
+    async def collect(name: str, iid: UUID, prior: UUID, current: MonitorSnapshot) -> UUID:
+        mid = uuid5(iid, "monitor")
+        cid = uuid4()
+        async with sessions.begin() as db:
+            oid = (
+                await db.execute(
+                    text("""SELECT id FROM workflow_operation
+                WHERE monitor_id=:mid AND state='queued'"""),
+                    dict(mid=mid),
+                )
+            ).scalar_one()
+            ind = await db.get(Indicator, iid)
+            assert ind is not None
+            db.add(
+                Capture(
+                    id=cid,
+                    indicator_id=iid,
+                    job_id=uuid4(),
+                    target_url="http://" + current.domain,
+                    captured_at=current.captured_at,
+                    http_status=current.http_status,
+                )
+            )
+            await db.flush()
+            await persist_monitor_observation(db, ind, mid, oid, cid, current)
+            await db.execute(
+                text("""UPDATE workflow_operation SET state='completed',
+                capture_id=:cap,snapshot=CAST(:snap AS jsonb) WHERE id=:op"""),
+                dict(cap=cid, snap=current.model_dump_json(), op=oid),
+            )
+        async with sessions.begin() as db:
+            ind = await db.get(Indicator, iid)
+            assert ind is not None
+            await persist_monitor_observation(db, ind, mid, uuid4(), cid, current)
+            if name in ("ip", "dns"):
+                status = await db.scalar(
+                    select(Assessment.verification_status).where(Assessment.indicator_id == iid)
+                )
+                assert status == ("requires_further_examination" if name == "ip" else "pending")
+            alert = await db.get(Alert, oid)
+            if name in ("unchanged", "noise", "missing"):
+                assert alert is None
+                return cid
+            assert alert is not None
+            assert alert.indicator_id == iid and alert.monitor_job_id == mid
+            details = alert.details
+            dimension = "availability" if name == "recovery" else name
+            assert details["changed_dimensions"] == [dimension]
+            assert details["previous_capture"] == str(prior) and details["capture"] == str(cid)
+            assert details["source"] and details["timestamp"] == current.captured_at.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            assert details["old_value"] != details["new_value"]
+            if dimension == "availability":
+                assert details["diff"][dimension]["transition"] == (
+                    "outage" if name == "availability" else "recovery"
+                )
+            expected[str(oid)] = details
+        return cid
+
+    for name, (iid, prior, current) in scenarios.items():
+        cid = await collect(name, iid, prior, current)
+        if name == "availability":
+            outage = cid
+    iid, _, down = scenarios["availability"]
+    recovery = due + timedelta(hours=6)
+    await schedule_due(sessions, as_of=recovery)
+    await collect(
+        "recovery",
+        iid,
+        outage,
+        down.model_copy(update=dict(captured_at=recovery, available=True, http_status=200)),
+    )
+    await get_app_engine().dispose()
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    app.dependency_overrides[get_jwks_cache] = lambda: _StaticJWKSCache(key.public_key())
+    token = _token(key, user_id="monitor", role="supervisor", unit="monitor-test")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as client:
+            rows = (await client.get("/v1/alerts?unacked_only=true")).json()
+            assert len(rows) == len(expected) == 12
+            assert {row["id"]: row["details"] for row in rows} == expected
+            for severity in {row["severity"] for row in rows}:
+                url = f"/v1/alerts/export?severity={severity}&unacked_only=true&format="
+                csv_rows = list(csv.DictReader(io.StringIO((await client.get(url + "csv")).text)))
+                wb = openpyxl.load_workbook(io.BytesIO((await client.get(url + "xlsx")).content))
+                header, *data = wb.active.values
+                assert csv_rows == [
+                    dict(zip(header, [v or "" for v in row], strict=True)) for row in data
+                ]
+                assert [r["id"] for r in csv_rows] == [
+                    r["id"] for r in rows if r["severity"] == severity
+                ]
+                for r in csv_rows:
+                    assert json.loads(r["details"]) == expected[r["id"]]
+                    assert r["created_at"] == expected[r["id"]]["timestamp"]
+    finally:
+        app.dependency_overrides.clear()

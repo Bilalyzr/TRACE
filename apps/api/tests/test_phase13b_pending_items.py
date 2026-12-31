@@ -426,6 +426,20 @@ async def test_live_gr02_historical_intel_explicit_and_scope() -> None:
             )
             assert r_deny.status_code == 403
 
+            # Empty provider responses cannot establish historical coverage.
+            async with sm.begin() as db:
+                db.add(
+                    Observation(
+                        indicator_id=id_a,
+                        source="fixture",
+                        observation_type="historical_dns",
+                        payload={"historical_ips": []},
+                    )
+                )
+            empty = await client.get(
+                f"/v1/indicators/{id_a}/graph", headers={"Authorization": f"Bearer {tok_ch}"}
+            )
+            assert empty.json()["historical_intel_status"] == "unavailable"
             # Once historical DNS observation exists, status flips explicitly to available
             async with sm.begin() as db:
                 db.add(
@@ -723,7 +737,7 @@ async def test_live_rs01_explain_replay_and_ai_vs_human_separation() -> None:
             assert r_before.status_code == 200, r_before.text
             before = r_before.json()
             assert before["human_verification_status"] == "pending"
-            assert before["website_type_verified"] is None
+            assert before["fraud_type_verified"] is None
             assert before["website_type_ai"] == "Job/recruitment site"
             assert before["fraud_type_ai"] == "Suspected fake job/recruitment"
             assert before["ai_confidence"] == 0.80
@@ -750,7 +764,7 @@ async def test_live_rs01_explain_replay_and_ai_vs_human_separation() -> None:
             assert r_after.status_code == 200, r_after.text
             after = r_after.json()
             assert after["human_verification_status"] == "confirmed"
-            assert after["website_type_verified"] == "customer_care_impersonation"
+            assert after["fraud_type_verified"] == "customer_care_impersonation"
             assert after["website_type_ai"] == "Job/recruitment site"
             assert after["fraud_type_ai"] == "Suspected fake job/recruitment"
             assert after["reviewer_remarks"] == "Human reviewed distinct category"

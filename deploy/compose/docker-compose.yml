@@ -16,6 +16,7 @@ volumes:
   valkey-data:
   clamav-db:
   evidence-data:
+  connector-config:
   enclave-evidence:
   enclave-guard:
   prometheus-data:
@@ -221,9 +222,12 @@ services:
       TRACE_TEMPORAL_ADDR: temporal:7233
       TRACE_EVIDENCE_DIR: /var/lib/trace/evidence
       TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX: ${TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX:-}
-      TRACE_RUN_INTEGRATION_TESTS: "1"
+      # Keep the API connection pool enabled. NullPool is only for pytest event loops.
+      WEB_CONCURRENCY: ${TRACE_API_WORKERS:-4}
       TRACE_SYNTHETIC_RANGE: "1"
+      TRACE_CONNECTORS_CONFIG_PATH: /var/lib/trace/connectors/feed.json
     volumes:
+      - connector-config:/var/lib/trace/connectors:rw
       - evidence-data:/var/lib/trace/evidence
     depends_on:
       postgres:
@@ -502,7 +506,9 @@ services:
       TRACE_QUARANTINE_DIR: /var/lib/trace/enclave/quarantine
       TRACE_SCAM_RANGE_URL: http://scam-range:8099
       TRACE_RUN_ENCLAVE_INTEGRATION_TESTS: "1"
+      TRACE_CONNECTORS_CONFIG_PATH: /var/lib/trace/connectors/feed.json
     volumes:
+      - connector-config:/var/lib/trace/connectors:ro
       - enclave-evidence:/var/lib/trace/evidence
       - enclave-guard:/var/lib/trace/enclave
     depends_on:

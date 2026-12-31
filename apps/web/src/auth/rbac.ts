@@ -97,6 +97,7 @@ export function canApproveNotice(
   verifiedBy: string | null | undefined,
   whitelistedConflict: boolean,
   whitelistOverrideApproved = false,
+  generatedByMe = false,
 ): { allowed: boolean; reasonKey?: string } {
   if (!user) return { allowed: false, reasonKey: 'notice.blocked.noAuth' };
   if (!hasPermission(user, 'notice:approve')) {
@@ -105,7 +106,7 @@ export function canApproveNotice(
   if (!verifiedBy) {
     return { allowed: false, reasonKey: 'notice.blocked.unverified' };
   }
-  if (user.id === verifiedBy) {
+  if (user.id === verifiedBy || generatedByMe) {
     return { allowed: false, reasonKey: 'notice.blocked.fourEyes' };
   }
   if (whitelistedConflict && !whitelistOverrideApproved) {

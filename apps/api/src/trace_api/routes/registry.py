@@ -102,7 +102,7 @@ async def list_indicators(
             await session.execute(
                 select(Assessment)
                 .where(Assessment.indicator_id.in_(ind_ids))
-                .order_by(Assessment.created_at.desc())
+                .order_by(Assessment.created_at.desc(), Assessment.id.desc())
             )
         )
         .scalars()
@@ -121,6 +121,7 @@ async def list_indicators(
         overall_bd = dict(rat.get("overall") or {})
         insufficient = (
             ass is None
+            or bool(binding.bound_capture and binding.bound_capture.failure_code)
             or bool(overall_bd.get("insufficient_evidence"))
             or (overall_bd.get("applicable_weight_sum") == 0)
         )

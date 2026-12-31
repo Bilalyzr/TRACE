@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -38,6 +39,16 @@ class BatchIngestOutcome:
     duplicate_count: int
 
 
+@lru_cache(maxsize=2)
+def _parse_static_whitelist(content: str) -> tuple[frozenset[str], frozenset[str]]:
+    """Cache parsing by exact content, never a mutable or database-backed decision."""
+    raw = yaml.safe_load(content) or {}
+    return (
+        frozenset(str(s).strip().lower() for s in raw.get("suffix_allowlist", [])),
+        frozenset(str(d).strip().lower() for d in raw.get("trusted_domains", [])),
+    )
+
+
 def _load_static_whitelist() -> tuple[set[str], set[str]]:
     candidates = [
         Path("config/whitelists/trusted_domains.yaml"),
@@ -45,10 +56,8 @@ def _load_static_whitelist() -> tuple[set[str], set[str]]:
     ]
     for p in candidates:
         if p.exists():
-            raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-            suffixes = {str(s).strip().lower() for s in raw.get("suffix_allowlist", [])}
-            domains = {str(d).strip().lower() for d in raw.get("trusted_domains", [])}
-            return suffixes, domains
+            suffixes, domains = _parse_static_whitelist(p.read_text(encoding="utf-8"))
+            return set(suffixes), set(domains)
     return {"gov.in", "nic.in"}, {"sbi.co.in", "cybercrime.gov.in"}
 
 
@@ -319,7 +328,7 @@ async def ingest_batch_file(
     # Aggregate extracted indicators ONLY for newly inserted complaints
     suffixes, wl_domains = await _load_effective_whitelist(session)
     indicator_agg: dict[tuple[str, str], dict[str, Any]] = {}
-    mention_links: list[tuple[UUID, str, str]] = []
+    mention_links: list[tuple[UUID, str, str, str | None]] = []
     review_mention_rows: list[dict[str, Any]] = []
 
     for key, complaint_id in inserted_by_key.items():
@@ -348,7 +357,14 @@ async def ingest_batch_file(
                     "district": parsed_row.district,
                     "complaint_count": 1,
                 }
-            mention_links.append((complaint_id, itype, canon))
+            mention_links.append(
+                (
+                    complaint_id,
+                    itype,
+                    canon,
+                    ind.raw_value if ind.indicator_type == IndicatorType.URL else None,
+                )
+            )
         for rm in getattr(parsed_row, "review_mentions", ()):
             review_mention_rows.append(
                 {
@@ -416,7 +432,8 @@ async def ingest_batch_file(
     m_snips: list[str] = []
     role_val = MentionRole.SUSPECT.value
     seen_mention_pairs: set[tuple[UUID, UUID]] = set()
-    for complaint_id, itype, canon in mention_links:
+    m_urls: list[str | None] = []
+    for complaint_id, itype, canon, input_url in mention_links:
         found_iid = indicator_id_map.get((itype, canon))
         if found_iid is not None and (complaint_id, found_iid) not in seen_mention_pairs:
             seen_mention_pairs.add((complaint_id, found_iid))
@@ -424,22 +441,24 @@ async def ingest_batch_file(
             m_cids.append(complaint_id)
             m_iids.append(found_iid)
             m_roles.append(role_val)
+            m_urls.append(input_url)
             m_snips.append(f"{itype}:{canon}"[:200])
 
     if m_ids:
         m_stmt = text(
             """
             INSERT INTO mention (
-                id, complaint_id, indicator_id, mention_role, is_victim_pii, context_snippet
+                id, complaint_id, indicator_id, mention_role, is_victim_pii,
+                context_snippet, input_url
             )
-            SELECT u.id, u.cid, u.iid, u.role, false, u.snip
+            SELECT u.id, u.cid, u.iid, u.role, false, u.snip, u.input_url
             FROM unnest(
                 CAST(:ids AS uuid[]),
                 CAST(:cids AS uuid[]),
                 CAST(:iids AS uuid[]),
                 CAST(:roles AS text[]),
-                CAST(:snips AS text[])
-            ) AS u(id, cid, iid, role, snip)
+                CAST(:snips AS text[]), CAST(:urls AS text[])
+            ) AS u(id, cid, iid, role, snip, input_url)
             """
         )
         await session.execute(
@@ -450,6 +469,7 @@ async def ingest_batch_file(
                 "iids": m_iids,
                 "roles": m_roles,
                 "snips": m_snips,
+                "urls": m_urls,
             },
         )
 

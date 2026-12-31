@@ -417,8 +417,9 @@ async def test_phase7_verification_notices_exports_and_config_gate(
             )
             assert r_rec.status_code == 200
             rec_json = r_rec.json()
-            assert rec_json["website_type_ai"] == "investment_trading_scam"
-            assert rec_json["website_type_verified"] is None
+            assert rec_json["website_type_ai"] is None
+            assert rec_json["fraud_type_ai"] == "investment_trading_scam"
+            assert rec_json["fraud_type_verified"] is None
             assert rec_json["evidence_available"] is True
 
             r_tl = await client.get(
@@ -1526,7 +1527,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
                 "domain",
                 "website_type_ai",
                 "fraud_type_ai",
-                "website_type_verified",
+                "fraud_type_verified",
                 "registry_status",
                 "blacklist_status",
                 "blacklist_source",
@@ -1566,7 +1567,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
             assert r_pre.status_code == 200
             pre = r_pre.json()
             assert pre["human_verification_status"] == "pending"
-            assert pre["website_type_verified"] is None
+            assert pre["fraud_type_verified"] is None
             assert pre["risk_level"] == "high"
             assert pre["red_flag_percentage"] == 60.0
             assert pre["raw_red_flag_percentage"] == 50.0
@@ -1592,7 +1593,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
             assert r_oracle.status_code == 200
             rec_oracle = r_oracle.json()
             assert rec_oracle["human_verification_status"] == "confirmed"
-            assert rec_oracle["website_type_verified"] == "job_recruitment_scam"
+            assert rec_oracle["fraud_type_verified"] == "job_recruitment_scam"
             assert rec_oracle["reviewer_remarks"] == formula_remark
             assert rec_oracle["risk_level"] == "high"
             assert rec_oracle["red_flag_percentage"] == 60.0
@@ -1658,7 +1659,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
             for col in (
                 "website_type_ai",
                 "fraud_type_ai",
-                "website_type_verified",
+                "fraud_type_verified",
                 "registry_status",
                 "blacklist_status",
                 "blacklist_source",
@@ -1692,7 +1693,7 @@ async def test_out01_section_c_24_fields_and_insufficient_evidence_states() -> N
                 orow = row_map[oid]
                 assert orow["website_type_ai"] == rec_oracle["website_type_ai"]
                 assert orow["fraud_type_ai"] == rec_oracle["fraud_type_ai"]
-                assert orow["website_type_verified"] == rec_oracle["website_type_verified"]
+                assert orow["fraud_type_verified"] == rec_oracle["fraud_type_verified"]
                 assert float(orow["red_flag_percentage"]) == rec_oracle["red_flag_percentage"]
                 assert float(orow["risk_score"]) == rec_oracle["red_flag_percentage"]
                 assert orow["risk_level"] == rec_oracle["risk_level"]
@@ -1988,7 +1989,7 @@ async def test_phase15_rv01_controls_and_bilingual_libreoffice_drafts(
                 )
             ).json()
             assert rec["human_verification_status"] == "confirmed"
-            assert rec["website_type_verified"] == "job_recruitment_scam"
+            assert rec["fraud_type_verified"] == "job_recruitment_scam"
             assert rec["reviewer_remarks"] == "Synthetic evidence reviewed"
             assert rec["raw_red_flag_percentage"] is not None
             assert rec["captured_at"] == "2027-01-01T10:00:00Z"

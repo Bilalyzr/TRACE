@@ -8,7 +8,7 @@ import logging
 import tempfile
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -153,15 +153,18 @@ async def dispatch_one(sessions: async_sessionmaker[AsyncSession], client: Clien
     return True
 
 
-async def schedule_due(sessions: async_sessionmaker[AsyncSession]) -> None:
+async def schedule_due(
+    sessions: async_sessionmaker[AsyncSession], *, as_of: datetime | None = None
+) -> None:
     async with sessions.begin() as session:
         rows = (
             await session.execute(
                 text("""SELECT m.id,m.indicator_id,m.tier FROM monitor_job m
-           WHERE m.enabled AND m.next_run_at<=now()
+           WHERE m.enabled AND m.next_run_at<=coalesce(:clock,now())
            AND NOT EXISTS (SELECT 1 FROM workflow_operation o WHERE o.monitor_id=m.id
            AND o.state IN ('queued','running')) ORDER BY next_run_at LIMIT 25
-           FOR UPDATE OF m SKIP LOCKED""")
+           FOR UPDATE OF m SKIP LOCKED"""),
+                {"clock": as_of},
             )
         ).all()
         from trace_worker_core.monitoring.diff import TIER_SCHEDULE
@@ -170,9 +173,10 @@ async def schedule_due(sessions: async_sessionmaker[AsyncSession]) -> None:
             _cron, seconds = TIER_SCHEDULE.get(str(tier), TIER_SCHEDULE["high"])
             await enqueue(session, iid, "monitor", monitor_id=mid)
             await session.execute(
-                text("""UPDATE monitor_job SET next_run_at=now()+make_interval(secs => :secs)
+                text("""UPDATE monitor_job
+                SET next_run_at=coalesce(:clock,now())+make_interval(secs => :secs)
                 WHERE id=:id"""),
-                dict(id=mid, secs=float(seconds)),
+                dict(id=mid, secs=float(seconds), clock=as_of),
             )
 
 

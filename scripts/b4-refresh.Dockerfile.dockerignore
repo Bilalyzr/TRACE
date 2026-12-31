@@ -1,0 +1,12 @@
+**
+!libs/*/src/**
+!libs/*/pyproject.toml
+!apps/api/src/**
+!apps/api/tests/**
+!apps/worker-core/src/**
+!apps/worker-enclave/src/**
+!config/**
+**/__pycache__
+**/.env*
+**/*.pem
+**/*.key

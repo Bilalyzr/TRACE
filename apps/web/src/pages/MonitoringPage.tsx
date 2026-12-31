@@ -20,13 +20,16 @@ export function MonitoringPage() {
   const location = useLocation();
   const focusId = (location.state as { id?: string } | null)?.id;
 
+  const [severity, setSeverity] = useState('');
+  const [openOnly, setOpenOnly] = useState(false);
   const {
     data: alerts = [],
     isError,
     isLoading,
   } = useQuery({
-    queryKey: ['alerts'],
-    queryFn: () => traceApi.listAlerts(user?.accessToken),
+    queryKey: ['alerts', user?.id, severity, openOnly],
+    queryFn: () => traceApi.listAlerts(user?.accessToken, severity, openOnly),
+    refetchInterval: demo ? false : 30000,
   });
 
   const ackMutation = useMutation({
@@ -35,8 +38,6 @@ export function MonitoringPage() {
   });
 
   const { can } = usePermissions();
-  const [severity, setSeverity] = useState('');
-  const [openOnly, setOpenOnly] = useState(false);
   const filtered = alerts.filter(
     (a) => (!severity || a.severity === severity) && (!openOnly || !a.acknowledged),
   );
@@ -129,9 +130,9 @@ export function MonitoringPage() {
 
       <Card className="pad actions justify-between">
         <div className="actions">
-          <select aria-label={t('desk.type')} onChange={(e) => setSeverity(e.target.value)}>
+          <select value={severity} aria-label={t('desk.type')} onChange={(e) => setSeverity(e.target.value)}>
             <option value="">{t('desk.all')}</option>
-            {Array.from(new Set(alerts.map((a) => a.severity))).map((v) => (
+            {['critical', 'high', 'medium', 'low'].map((v) => (
               <option key={v} value={v}>
                 {t('desk.' + v)}
               </option>
@@ -204,7 +205,9 @@ export function MonitoringPage() {
                   key={dim}
                   className="rounded-md border border-[var(--line)] bg-[var(--canvas)] p-3 text-xs"
                 >
-                  <div className="micro-label mb-2 text-[var(--ink)]">{dim}</div>
+                  <div className="micro-label mb-2 text-[var(--ink)]">
+                    {[dim, val.transition, val.source, val.timestamp].filter(Boolean).join(' · ')}
+                  </div>
                   <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_auto_1fr]">
                     <div className="tone-chip critical font-forensic p-2 text-[11px]">
                       <span className="block text-[10px] opacity-75">{t('monitoring.before')}</span>

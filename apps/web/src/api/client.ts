@@ -141,7 +141,7 @@ export const traceApi = {
       domain: summary.canonical_value.replace(/^https?:\/\//, '').split('/')[0],
       website_type_ai: 'other_cyber_fraud',
       fraud_type_ai: 'other_cyber_fraud',
-      website_type_verified: summary.verification_status === 'confirmed' ? 'other_cyber_fraud' : null,
+      fraud_type_verified: summary.verification_status === 'confirmed' ? 'other_cyber_fraud' : null,
       registry_status: summary.registry_status,
       blacklist_status: summary.registry_status,
       blacklist_source: 'internal_ccw',
@@ -312,8 +312,8 @@ export const traceApi = {
         ...existing,
         human_verification_status: payload.decision,
         verified_by: payload.actor,
-        website_type_verified:
-          payload.decision === 'confirmed' ? payload.final_category : existing.website_type_verified,
+        fraud_type_verified:
+          payload.decision === 'confirmed' ? payload.final_category : existing.fraud_type_verified,
         reviewer_remarks: payload.remarks,
       };
     }
@@ -491,6 +491,20 @@ export const traceApi = {
     return batch;
   },
 
+  demoDraft(indicatorId: string, viewer: string) {
+    if (!USE_MOCK) return null;
+    const key = 'trace.demo.notice.' + indicatorId;
+    const id = localStorage.getItem(key);
+    const author = localStorage.getItem(key + '.author');
+    if (!id || !author) return null;
+    return {
+      action_id: id,
+      generated_by_me: viewer === author,
+      status: 'draft' as const,
+      documents: MOCK_NOTICE_DOCS.map((d) => ({ ...d, version: 'v1-draft' })),
+    };
+  },
+
   async draftNotice(
     indicatorId: string,
     payload: {
@@ -522,7 +536,10 @@ export const traceApi = {
       }),
     });
     if (live) return live;
-    const actionId = `act-${indicatorId}-${Date.now().toString().slice(-4)}`;
+    const actionId = crypto.randomUUID();
+    const key = 'trace.demo.notice.' + indicatorId;
+    localStorage.setItem(key + '.author', payload.actor);
+    localStorage.setItem(key, actionId);
     const record = {
       action_id: actionId,
       status: 'draft' as const,
@@ -568,11 +585,19 @@ export const traceApi = {
       body: JSON.stringify({ version, final_remarks: reason }),
     });
     if (live) return live;
+    const key = Object.keys(localStorage).find(
+      (k) => k.startsWith('trace.demo.notice.') && localStorage.getItem(k) === actionId,
+    );
+    if (!key || localStorage.getItem(key + '.author') === approverId) {
+      throw Error('Independent approval required');
+    }
+    localStorage.removeItem(key);
+    localStorage.removeItem(key + '.author');
     const record = {
       action_id: actionId,
       status: 'final' as const,
       approved_by: approverId,
-      documents: MOCK_NOTICE_DOCS.map((d) => ({ ...d, version: 'v2-final' })),
+      documents: MOCK_NOTICE_DOCS.map((d) => ({ ...d, version: 'v1-draft' })),
     };
     noticeStatusStore = { ...noticeStatusStore, [actionId]: record };
     auditStore = [
@@ -591,8 +616,12 @@ export const traceApi = {
     return record;
   },
 
-  async listAlerts(token?: string): Promise<AlertItem[]> {
-    const live = await tryFetch<{ items: AlertItem[] }>('/v1/alerts', {
+  async listAlerts(token?: string, severity = '', openOnly = false): Promise<AlertItem[]> {
+    const params = new URLSearchParams();
+    if (severity) params.set('severity', severity);
+    if (openOnly) params.set('unacked_only', 'true');
+    const url = params.size ? '/v1/alerts?' + params.toString() : '/v1/alerts';
+    const live = await tryFetch<{ items: AlertItem[] }>(url, {
       headers: makeHeaders(token),
     });
     if (live) {
@@ -600,7 +629,17 @@ export const traceApi = {
         AlertItem & {
           acknowledged_by?: string;
           details?: Partial<AlertItem> & {
-            diff?: Record<string, { before?: unknown; after?: unknown; old?: unknown; new?: unknown }>;
+            diff?: Record<string, {
+              before?: unknown;
+              after?: unknown;
+              old?: unknown;
+              new?: unknown;
+              old_value?: unknown;
+              new_value?: unknown;
+              source?: string;
+              timestamp?: string;
+              transition?: string;
+            }>;
           };
         }
       >;
@@ -614,8 +653,11 @@ export const traceApi = {
             Object.entries(a.details?.diff ?? {}).map(([key, diff]) => [
               key,
               {
-                before: JSON.stringify('before' in diff ? diff.before : diff.old),
-                after: JSON.stringify('after' in diff ? diff.after : diff.new),
+                before: JSON.stringify(diff.before ?? diff.old_value ?? diff.old),
+                after: JSON.stringify(diff.after ?? diff.new_value ?? diff.new),
+                source: diff.source,
+                timestamp: diff.timestamp,
+                transition: diff.transition,
               },
             ]),
           ),

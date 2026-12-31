@@ -72,10 +72,13 @@ export function NoticeDrafterPage() {
     action_id: string;
     status: 'draft' | 'final';
     approved_by?: string;
+    generated_by_me?: boolean;
     documents: NoticeDocumentItem[];
   };
 
-  const [local, setDraft] = useState<Saved | null>(null);
+  const [local, setDraft] = useState<Saved | null>(() =>
+    demo && user ? traceApi.demoDraft(selected, user.id) : null,
+  );
   const [offset, setOffset] = useState(0);
   const [reason, setReason] = useState('');
   const cache = useQueryClient();
@@ -130,6 +133,7 @@ export function NoticeDrafterPage() {
     rec?.verified_by ?? null,
     Boolean(rec?.is_whitelisted),
     approved,
+    draft?.generated_by_me,
   );
 
   const [bsa, setBsa] = useState(true);
@@ -167,7 +171,7 @@ export function NoticeDrafterPage() {
   const reasonMissing = !demo && reason.trim().length < 5;
   const facts = noteSchema.safeParse(justification);
   const known: Record<string, unknown> = {
-    verified_category: rec?.website_type_verified,
+    verified_category: rec?.fraud_type_verified,
     evidence_hashes: rec?.evidence_artefact_count,
     url: rec?.url,
     final_url: rec?.final_url,
@@ -221,7 +225,7 @@ export function NoticeDrafterPage() {
       },
       user?.accessToken,
     );
-    if (demo) setDraft(res);
+    if (demo) setDraft({ ...res, generated_by_me: true });
     else open(res.action_id);
   };
 

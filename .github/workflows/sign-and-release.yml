@@ -7,27 +7,86 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  id-token: write
 
 jobs:
   build-and-sign:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: trace-api
+            dockerfile: apps/api/Dockerfile
+          - name: trace-worker-enclave
+            dockerfile: apps/worker-enclave/Dockerfile
+          - name: trace-web
+            dockerfile: apps/web/Dockerfile
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute release image metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+      - name: Build and push ${{ matrix.name }} release image
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
-      - name: Build TRACE API image
-        env:
-          IMAGE_REPO: ghcr.io/${{ github.repository }}
-          IMAGE_TAG: ${{ github.ref_name }}
-        run: docker build -f apps/api/Dockerfile -t "${IMAGE_REPO}/trace-api:${IMAGE_TAG}" .
-      - name: Build TRACE Web image
-        run: echo "Configure production nginx Dockerfile for web image publishing"
       - name: Sign image keyless with Cosign
-        if: env.CI == 'true'
         env:
-          IMAGE_REPO: ghcr.io/${{ github.repository }}
-          IMAGE_TAG: ${{ github.ref_name }}
+          IMAGE_NAME: ${{ matrix.name }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          echo "Signing ${IMAGE_REPO}/trace-api:${IMAGE_TAG}"
-          cosign sign --yes "${IMAGE_REPO}/trace-api:${IMAGE_TAG}"
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REF="ghcr.io/${REPO_LOWER}/${IMAGE_NAME}@${IMAGE_DIGEST}"
+          echo "Signing ${IMAGE_REF}"
+          cosign sign --yes "${IMAGE_REF}"
+          echo "Signed \`${IMAGE_REF}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  publish-helm-and-release:
+    needs: [build-and-sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+      - name: Package and push release Helm chart
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          CHART_VERSION="${GITHUB_REF_NAME#v}"
+          printf '%s' "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          mkdir -p dist-charts
+          helm package deploy/helm/trace --version "${CHART_VERSION}" --app-version "${CHART_VERSION}" --destination dist-charts
+          helm push dist-charts/trace-*.tgz "oci://ghcr.io/${REPO_LOWER}/charts"
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist-charts/trace-*.tgz
+          generate_release_notes: true

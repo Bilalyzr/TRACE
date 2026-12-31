@@ -27,7 +27,9 @@ class _StaticJWKSCache(JWKSCache):
         return self._key
 
 
-def _token(priv: Any, *, user_id: str, role: str, unit: str = "cyber-chennai") -> str:
+def _token(
+    priv: Any, *, user_id: str, role: str, unit: str = "cyber-chennai", district: str = "chennai"
+) -> str:
     now = int(time.time())
     return jwt.encode(
         {
@@ -40,7 +42,7 @@ def _token(priv: Any, *, user_id: str, role: str, unit: str = "cyber-chennai") -
             "auth_time": now - 10,
             "realm_access": {"roles": [role]},
             "unit": unit,
-            "district": "chennai",
+            "district": district,
         },
         priv,
         algorithm="RS256",

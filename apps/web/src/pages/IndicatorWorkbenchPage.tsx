@@ -1,10 +1,11 @@
+import { SectionC } from '@/components/SectionC';
 import { EvidenceViewer } from '@/components/EvidenceViewer';
 import { WorkflowProgress } from '@/components/WorkflowProgress';
 import { Meter, State } from '@/components/Shared';
 import { jsonFile } from '@/lib/download';
 import { demo } from '@/lib/mode';
 import { noteSchema } from '@/lib/validation';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Lock, ShieldAlert, X } from 'lucide-react';
@@ -23,7 +24,7 @@ import { defang, shortHash } from '@/lib/utils';
 
 export function IndicatorWorkbenchPage() {
   const { indicatorId = 'ind-apex-a' } = useParams();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
@@ -54,6 +55,11 @@ export function IndicatorWorkbenchPage() {
     queryFn: () => traceApi.getIndicator(indicatorId, user?.accessToken),
   });
 
+  const categories = useMemo(
+    () => [...new Set([...ALL_CLASSIFICATION_CATEGORIES, ...(rec?.review_categories ?? [])])],
+    [rec?.review_categories],
+  );
+
   const { data: explain } = useQuery({
     queryKey: ['explain', rec?.assessment_id ?? indicatorId],
     queryFn: () => traceApi.getExplainFlags(rec?.assessment_id ?? indicatorId, user?.accessToken),
@@ -67,14 +73,14 @@ export function IndicatorWorkbenchPage() {
 
   useEffect(() => {
     const rawCat =
-      rec?.website_type_verified || rec?.fraud_type_ai || rec?.website_type_ai || '';
+      rec?.fraud_type_verified || rec?.fraud_type_ai || '';
     if (rawCat) {
       setCategory(
-        ALL_CLASSIFICATION_CATEGORIES.includes(rawCat) ? rawCat : 'other_cyber_fraud',
+        categories.includes(rawCat) ? rawCat : 'other_cyber_fraud',
       );
     }
     setRemarks(rec?.reviewer_remarks ?? '');
-  }, [rec]);
+  }, [rec, categories]);
 
   const canVerify = hasPermission(user, 'assessment:verify');
 
@@ -216,6 +222,8 @@ export function IndicatorWorkbenchPage() {
         </div>
       </div>
 
+      <SectionC record={rec} tamil={i18n.language.startsWith("ta")} />
+
       {savedBanner && (
         <div data-testid="verification-saved-banner" role="status" className="message safe">
           {savedBanner}
@@ -295,7 +303,7 @@ export function IndicatorWorkbenchPage() {
                   <div className="rounded-md border border-[var(--line)] bg-[var(--canvas)] p-4">
                     <div className="micro-label mb-2">{t('workbench.mobileView')}</div>
                     <div className="dots flex min-h-[160px] flex-col items-center justify-center p-4 text-center">
-                      <code className="font-forensic text-xs">{defang(rec.final_url)}</code>
+                      <code className="font-forensic text-xs">{rec.final_url ? defang(rec.final_url) : t('desk.insufficientEvidence')}</code>
                       <span className="meta mt-2">{t('desk.unavailable')}</span>
                     </div>
                   </div>
@@ -309,7 +317,7 @@ export function IndicatorWorkbenchPage() {
                 <div>
                   <span className="micro-label">Redirect Hop & HTTP Status</span>
                   <div className="font-forensic mt-1 text-[var(--ink)]">
-                    {defang(rec.url)} → {defang(rec.final_url)}
+                    {defang(rec.url)} → {rec.final_url ? defang(rec.final_url) : t('desk.insufficientEvidence')}
                     {rec.http_status != null ? ` (HTTP ${rec.http_status})` : ''}
                   </div>
                   {rec.title && (
@@ -634,10 +642,10 @@ export function IndicatorWorkbenchPage() {
                   {defang(rec.domain)} · {rec.registry_status ?? '—'}
                 </span>
               </div>
-              {rec.website_type_verified && (
+              {rec.fraud_type_verified && (
                 <div>
                   <span className="text-[var(--slate)]">Verified Category:</span>{' '}
-                  <span className="font-forensic font-medium">{rec.website_type_verified}</span>
+                  <span className="font-forensic font-medium">{rec.fraud_type_verified}</span>
                 </div>
               )}
               {rec.website_red_flags?.length > 0 && (
@@ -666,7 +674,7 @@ export function IndicatorWorkbenchPage() {
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
               >
-                {ALL_CLASSIFICATION_CATEGORIES.map((c) => (
+                {categories.map((c) => (
                   <option key={c} value={c}>
                     {c.replaceAll('_', ' ')}
                   </option>
@@ -731,7 +739,7 @@ export function IndicatorWorkbenchPage() {
                 !canVerify ||
                 !rec.assessment_id ||
                 verifyMutation.isPending ||
-                !ALL_CLASSIFICATION_CATEGORIES.includes(category)
+                !categories.includes(category)
               }
               onClick={() => verifyMutation.mutate()}
             >

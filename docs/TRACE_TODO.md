@@ -6,9 +6,10 @@ Use [Part 2](../TRACE_HACKATHON_REQUIREMENTS.md) for requirements and Part 1 for
 
 - [x] Require a source for affirmative gateway findings in the Section C projection. Preserve legacy P08 records and display unresolved authorization for review.
 - [x] Recheck notice recommendations against verification, evidence trust, freshness and workflow blockers in detail and exports.
-- [ ] PA-01, RV-01, NO-02 — Replay legacy findings and a material change after confirmation. Prove stale material creates zero new documents.
+- [ ] PA-01, RV-01 — Complete legacy finding and review replay coverage.
+- [x] NO-02 — Material change after confirmation returned 403 with unchanged action and document counts.
 - [ ] CA-03 — Verify trusted, missing, quarantined, damaged and cross-district evidence through the viewer and download routes.
-- [ ] IN-02, CA-02, CF-01 — Check synthetic privacy markers against local browser, proxy, enrichment and inference logs. Require zero sensitive submissions.
+- [x] IN-02, CA-02, CF-01 — Four private markers absent from browser, guarded proxy, origin, signed enrichment and local inference logs. [Synthetic qualification](TRACE_RELEASE_QUALIFICATION.md#connector-and-privacy-qualification) includes positive controls and encoded marker checks.
 - [ ] B4 — Obtain independent audit-chain reconciliation and recovery evidence. Preserve original history and distinguish the disposable drill from operational sign-off.
 
 ## P1 — Joined workflow
@@ -21,25 +22,34 @@ Use [Part 2](../TRACE_HACKATHON_REQUIREMENTS.md) for requirements and Part 1 for
 - [ ] CA-01/02, EN-01, TI-01 — Run the registered collector on the local range. Check ten failures, redirects, signed artifacts, five intelligence states and fresh versus historical values.
 - [ ] PA-01/02, RS-01/02 — Run all mode families, 16 positive/control pairs and 11 payment fields. Require 50% raw, 60% weighted, High and an unavailable control.
 - [x] Keep missing website type and export category empty. Display insufficient evidence for missing weighted inputs while preserving a valid zero.
-- [ ] OUT-01 — Compare all 24 fields for exact SYN-001 before and after review, unavailable and stale. Check database, API, both UI languages, CSV and parsed XLSX. Preserve original URL and distinguish human fraud review from website type.
-- [ ] NO-01/02 — Prove zero artifacts before verification and valid bilingual DOCX/PDF after eligible review. Check independent approval and zero delivery.
-- [ ] MO-01/02 — Define coverage for pending and deferred domains. Advance a controlled clock through all 11 changes, restart and replay. Require one alert per significant change, none for noise, and matching filtered exports.
+- [x] OUT-01 — Checked all 24 fields for SYN-001 pending, confirmed and stale, plus a separate unavailable case. Verified stored inputs, API, CSV and parsed XLSX, with English and Tamil Chromium checks against the same fixtures. Migration 0011 preserves submitted URLs. Human fraud review is separate from website type. See [results and commands](TRACE_RELEASE_QUALIFICATION.md#out-01-supplemental-validation).
+- [x] NO-01/02 — Blocked requests left action, document and evidence file counts unchanged. Parsed English and Tamil DOCX/PDF drafts, verified hashes and annex, denied corrupt files and self-approval, and confirmed independent approval without external delivery. See [validation](TRACE_RELEASE_QUALIFICATION.md#notice-validation).
+- [x] MO-01/02 — Validated pending and deferred monitoring, all 11 synthetic changes, scheduler restart and replay, separate outage and recovery, noise suppression, alert persistence and matching filtered CSV/XLSX. The registered-worker browser flow also passed for payment rotation. See [validation and scope](TRACE_RELEASE_QUALIFICATION.md#monitoring-validation).
 
 ## P2 — Application acceptance
 
-- [ ] DS-01, CF-01 — Verify dashboard totals, G1/G3, empty and failure states, dynamic configuration, denial and rollback in English and Tamil.
-- [ ] GR-02 — Validate persisted edge provenance, commodity-host suppression and scoped hypothesis decisions in the browser.
-- [x] E2E-01/02 worker and browser integration — Playwright passed one combined scenario in 3.7 minutes using Keycloak, OPA, Temporal, NATS and the registered core and enclave workers.
-  - Both rows in one CSV upload reached review. The unavailable capture returned F01_UNAVAILABLE with no risk percentage. Pending notices returned 409 with zero action and document rows. Tamil supervisor review of the successful capture completed the workflow and the English draft response listed DOCX and PDF.
+- [x] DS-01, CF-01 — Synthetic dashboard and configuration workflows passed. See [qualification results](TRACE_RELEASE_QUALIFICATION.md#dashboard-and-dynamic-configuration) for bilingual browser checks, G1/G3, denial, rollback and historical score isolation. Cross-service privacy remains tracked separately.
+- [x] CF-01 release image — Rebuilt local qualification image with ten connector registrations. Verified API publish and rollback through a shared volume and read-only enclave process without a metadata mount. [Evidence and deployment limits](TRACE_RELEASE_QUALIFICATION.md#connector-and-privacy-qualification).
+- [x] GR-02 — Verified all 13 persisted relationship types, source and endpoint evidence, commodity-host suppression, historical availability, approval and rejection after reload, and district boundaries. See [graph validation](TRACE_RELEASE_QUALIFICATION.md#graph-validation).
+- [x] Production API and enclave candidate builds — [Two packaged-service browser tests passed](TRACE_RELEASE_QUALIFICATION.md#packaged-api-and-enclave-candidates) in 2.8 minutes. No application source or SDK mounts. The API published, disabled and restored the internal connector setting on the enclave's read-only volume.
+- [x] E2E-01/02 worker and browser integration — Playwright passed the combined scenario using Keycloak, OPA, Temporal, NATS and the registered core and enclave workers.
+  - All three rows in one CSV upload reached review. The unavailable capture returned F01_UNAVAILABLE with no risk percentage. Pending notices returned 409 with zero action and document rows. Tamil supervisor review preserved the original assessment and capture. Both English draft downloads matched their recorded hashes.
   - The scheduler produced one matching payment alert linking two captures. The browser displayed both values and retained the change on reload. Reassessment was pending or a new capture awaited review.
-  - Run `.venv\Scripts\python.exe -X utf8 -B scripts/registered_lab.py` from the repository root with Docker running, cached service images, web dependencies, Playwright Chromium and port 4187 free.
-  - Use disposable PostgreSQL, a test realm, a synthetic range with fixed DNS enrichment and single-node Ceph RGW. The browser uploads two rows. The only scenario controls after intake are the range payment change and advancing the monitor due time.
-  - Keep the complete release check open until graph provenance, OUT-01, bilingual draft parsing and sanitized release evidence are recorded. This lab does not certify production images or site infrastructure.
+  - Use the [joined lab commands](TRACE_RELEASE_QUALIFICATION.md#joined-graph-and-release-evidence) with the B6 candidate, cached service images, web dependencies, Playwright Chromium and port 4187 free. Without the production flag the lab uses development mounts.
+  - [x] Joined graph provenance and [sanitized release evidence](registered_release_evidence.json) — matched the worker-generated shared payment edge across PostgreSQL, API and UI. Verified both original manifests and the replacement manifest. The stale edge disappeared from storage and the API after rotation.
 - [ ] B6 — Measure the 10,000-row workload and ten-worker soak on representative Linux. Require indicator detail p95 below 500 ms in both languages.
+  - [x] [Local synthetic qualification](TRACE_RELEASE_QUALIFICATION.md#b6-synthetic-performance-qualification) — 10,000 rows in 50.972 s on the final run. Verified 9,900 accepted, 50 rejected, 50 duplicates and idempotent replay.
+  - [x] Ten distinct JetStream workers completed 50 signed captures in five paced waves. Capture p95 was 11.946 s, maximum 15.060 s.
+  - [x] Four pooled API processes, 20 Locust users and 858 successful reads. English p95 was 157.25 ms and Tamil p95 was 152.54 ms. Both localized browser workflows passed.
+  - [ ] Repeat on representative Linux with the final signed image under combined sustained load. Investigate the unpaced HTTP 4xx outcome and verify timeout recovery before site acceptance.
 
 ## P3 — Site acceptance
 
 - [ ] B1 — Verify isolated Linux runtime, signed release images and offline supply-chain checks.
+  - [x] [Synthetic B1 qualification](TRACE_RELEASE_QUALIFICATION.md#b1-synthetic-linux-qualification) — both packaged candidates passed non-root runc isolation probes. Both exported OCI manifests passed Cosign verification and rejected a wrong key.
+  - [x] Offline fixture — verified the signed two-image bundle with networking disabled. Wrong-key and modified archives were rejected before extraction. All 15 release-control tests passed.
+  - [ ] Re-run `scripts/b1_lab.py` without `--synthetic` on a Linux host with approved runsc. The local daemon lacks that handler and strict mode correctly blocked.
+  - [ ] Collect approved tool and provider mirror evidence, run the district and state acceptance workflow, and verify the full clean release with independently managed keys. Lab signatures are ephemeral.
 - [ ] B2 — Verify target object lock, retention, legal hold, replication and recovery using synthetic evidence.
 - [ ] B3 — Pin approved local model hashes and evaluate actual multilingual inference with external egress disabled.
 - [ ] B4/B5 — Demonstrate RPO ≤900 s, RTO ≤14,400 s and multi-node failover across all six planned services.

@@ -2,7 +2,7 @@ import { demo } from '@/lib/mode';
 import { defang } from '@/lib/utils';
 import { save, jsonFile } from '@/lib/download';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import cytoscape from 'cytoscape';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -146,12 +146,21 @@ export function GraphExplorerPage() {
   const [failed, setFailed] = useState(false);
 
   const { data, isError } = useQuery({
-    queryKey: ['graph', seedId, depth],
+    queryKey: ['graph', user?.id, seedId, depth],
     enabled: !!seedId,
     queryFn: () => traceApi.getGraph(seedId, user?.accessToken, depth),
   });
 
   const hypotheses = data?.hypotheses ?? [];
+  const visibleEdges = useMemo(
+    () => (data?.edges ?? []).filter(
+      ({ data: edge }) =>
+        !strength || edge.strength === strength ||
+        (strength === 'weak' && edge.strength === 'similarity'),
+    ),
+    [data, strength],
+  );
+  const labels = new Map(data?.nodes.map(({ data: node }) => [node.id, defang(node.label)]));
 
   useEffect(() => {
     if (!containerRef.current || !data) return;
@@ -182,12 +191,7 @@ export function GraphExplorerPage() {
             },
           };
         }),
-        ...data.edges.filter(
-          (e) =>
-            !strength ||
-            e.data.strength === strength ||
-            (strength === 'weak' && e.data.strength === 'similarity'),
-        ),
+        ...visibleEdges,
       ],
       layout: {
         name: layout,
@@ -294,7 +298,7 @@ export function GraphExplorerPage() {
       graph.current = null;
       cy.destroy();
     };
-  }, [data, layout, strength, showLabels]);
+  }, [data, layout, visibleEdges, showLabels]);
 
   // Accessible, keyboard-navigable index of the graph nodes (the canvas itself
   // is not screen-reader accessible).
@@ -505,6 +509,24 @@ export function GraphExplorerPage() {
         </div>
       </Card>
 
+      {!demo && data && (
+        <details className="card pad" data-testid="graph-provenance">
+          <summary className="cursor-pointer">{t('graph.evidence')} ({visibleEdges.length})</summary>
+          {visibleEdges.map(({ data: edge }) => (
+            <details key={edge.id} data-testid={'relation-' + edge.id} className="border-t py-2">
+              <summary className="cursor-pointer break-all text-sm">
+                {edge.edge_type} · {edge.strength} · {String(edge.evidence_ref?.source || t('desk.unavailable'))}
+                <span className="block font-forensic text-xs">
+                  {labels.get(edge.source)} ↔ {labels.get(edge.target)}
+                </span>
+              </summary>
+              <pre className="whitespace-pre-wrap break-all text-xs">
+                {defang(JSON.stringify(edge.evidence_ref ?? {}, null, 2))}
+              </pre>
+            </details>
+          ))}
+        </details>
+      )}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Card className="relative overflow-hidden p-2 xl:col-span-2">
           <div ref={containerRef} data-testid="cytoscape-canvas" className="dots" />
@@ -593,6 +615,7 @@ export function GraphExplorerPage() {
               {hypotheses.map((h) => (
                 <div
                   key={h.id}
+                  data-testid={'hypothesis-' + h.id}
                   className="space-y-2 rounded-md border border-[var(--line)] bg-[var(--canvas)] p-3 text-xs"
                 >
                   <div className="font-forensic font-medium text-[var(--ink)]">
@@ -648,6 +671,7 @@ export function GraphExplorerPage() {
                       <Button
                         size="sm"
                         variant="danger"
+                        data-testid={`reject-hyp-${h.id}`}
                         disabled={
                           busy ||
                           h.status !== 'pending' ||

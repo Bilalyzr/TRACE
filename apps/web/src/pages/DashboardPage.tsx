@@ -111,7 +111,7 @@ export function DashboardPage() {
           value: g1Minutes != null ? String(g1Minutes) : '',
           unit: t('dashboard.kpiUnitMin'),
           sub: `${k.total_indicators} ${t('dashboard.totalIndicators').toLowerCase()}`,
-          progress: g1Minutes != null ? Math.min(100, Math.round((g1Minutes / 500) * 100)) : 0,
+          progress: g1Minutes != null ? Math.max(0, Math.min(100, Math.round((g1Minutes / 500) * 100))) : 0,
           fill: 'var(--brand-primary)',
           attention: '',
           testId: !demo ? 'time-saved' : undefined,
@@ -225,7 +225,7 @@ export function DashboardPage() {
   allIndicators.forEach((ind) => {
     const det = detailById.get(ind.id);
     const cat =
-      det?.website_type_verified || det?.fraud_type_ai || det?.website_type_ai || ind.indicator_type;
+      det?.fraud_type_verified || det?.fraud_type_ai || det?.website_type_ai || ind.indicator_type;
     categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + Math.max(1, ind.complaint_count));
   });
   const topCategories = Array.from(categoryCounts.entries())
@@ -382,13 +382,13 @@ export function DashboardPage() {
                         const detail = detailById.get(r.id);
                         const payPct = detail ? detail.payment_risk_percentage : null;
                         const cat =
-                          detail?.website_type_verified ||
+                          detail?.fraud_type_verified ||
                           detail?.fraud_type_ai ||
                           detail?.website_type_ai ||
                           r.indicator_type;
                         const defanged = defang(r.canonical_value);
                         return (
-                          <tr key={r.id}>
+                          <tr key={r.id} data-testid={`priority-${r.id}`}>
                             <td className="max-w-[195px]">
                               <Link
                                 title={defanged}
@@ -456,7 +456,7 @@ export function DashboardPage() {
                   <div className="row">
                     <Bell size={14} className="text-[var(--navy)]" />
                     <h2>{t('desk.inbox')}</h2>
-                    <span className="font-forensic pill">{inbox.length}</span>
+                    <span className="font-forensic pill">{alerts.error || alerts.isLoading ? '—' : inbox.length}</span>
                   </div>
                   <Link className="textlink" to="/monitoring">
                     {t('desk.all')} <ArrowRight size={13} />

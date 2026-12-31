@@ -80,11 +80,13 @@ export interface IndicatorConsolidated {
   indicator_id: string;
   complaint_ids: string[];
   url: string;
-  final_url: string;
+  final_url: string | null;
   domain: string;
   website_type_ai: string | null;
   fraud_type_ai?: string | null;
-  website_type_verified: string | null;
+  website_type_verified?: string | null;
+  review_categories?: string[];
+  fraud_type_verified?: string | null;
   registry_status?: string;
   blacklist_status: string;
   blacklist_source: string | null;
@@ -216,7 +218,10 @@ export interface AlertItem {
   indicator_id: string;
   severity: 'critical' | 'high' | 'medium' | 'low';
   title: string;
-  diff_summary: Record<string, { before: string; after: string }>;
+  diff_summary: Record<
+    string,
+    { before: string; after: string; source?: string; timestamp?: string; transition?: string }
+  >;
   triage_summary: string;
   recommended_action: string;
   acknowledged: boolean;

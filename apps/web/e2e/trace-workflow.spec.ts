@@ -60,7 +60,7 @@ for (const lang of ['en', 'ta'] as const) {
     }
     await page.getByTestId('login-persona-legal_reviewer').click();
     await page.goto('/notices?indicator=ind-sbi-fake');
-    await page.getByTestId('generate-notice-btn').click();
+    // Review the supervisor's saved draft without regenerating it.
     await expect(page.getByTestId('approve-notice-btn')).toBeEnabled();
     await page.getByTestId('approve-notice-btn').click();
     await expect(page.getByTestId('notice-status-badge')).toContainText(

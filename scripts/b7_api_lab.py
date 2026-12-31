@@ -21,6 +21,11 @@ def docker(*args):
 
 
 def main():
+    benchmark = "--benchmark" in sys.argv or "--latency" in sys.argv
+    dashboard = "--dashboard" in sys.argv
+    monitoring = "--monitoring" in sys.argv
+    run_notices = "--notices" in sys.argv or monitoring or dashboard or benchmark
+    release_notices = "--release-notices" in sys.argv or "--out01" in sys.argv or run_notices
     with ExitStack() as stack:
         network = docker("network", "create", "b7-" + secrets.token_hex(6))
         stack.callback(docker, "network", "rm", network)
@@ -44,7 +49,7 @@ def main():
             "POSTGRES_DB=trace_b7_test",
             "pgvector/pgvector:pg16",
         )
-        _, opa = start(
+        opa_id, opa = start(
             8181,
             "--network-alias",
             "opa",
@@ -56,6 +61,14 @@ def main():
             "--addr=0.0.0.0:8181",
             "/policies/authz.rego",
         )
+        if run_notices:
+            # Only the migration host needs published ports. Keep pytest on a
+            # separate internal bridge with no external delivery route.
+            network = docker("network", "create", "--internal", "notices-" + secrets.token_hex(6))
+            stack.callback(docker, "network", "rm", network)
+            for alias, cid in (("db", pg), ("opa", opa_id)):
+                docker("network", "connect", "--alias", alias, network, cid)
+                stack.callback(docker, "network", "disconnect", network, cid)
         url = f"postgresql+asyncpg://postgres:{password}@127.0.0.1:{port}/trace_b7_test"
         os.environ.update(
             TRACE_DATABASE_URL=url,
@@ -141,7 +154,14 @@ def main():
                 raise RuntimeError("Temporal startup failed")
             asyncio.run(workflow_run(url, int(broker), int(tport), migrated=True))
             return
-        if "--live" in sys.argv or "--joined-live" in sys.argv:
+        if "--dashboard-live" in sys.argv:
+            os.environ["TRACE_DASHBOARD_LAB"] = "1"
+        if "--graph-live" in sys.argv:
+            os.environ["TRACE_GRAPH_LAB"] = "1"
+        if any(
+            flag in sys.argv
+            for flag in ("--live", "--joined-live", "--graph-live", "--dashboard-live")
+        ):
             from b7_live import run
 
             run(stack, start, docker, joined="--joined-live" in sys.argv)
@@ -165,7 +185,39 @@ def main():
             "TRACE_TSA_URL",
             "TRACE_OPENBAO_TOKEN",
         ]
-        if "--release" in sys.argv or "--release-notices" in sys.argv:
+        image = "trace-b4-release:local" if release_notices else "trace-api:latest"
+        if benchmark:
+            image = "trace-api:b6-candidate"
+        if dashboard:
+            image = os.environ.get("TRACE_DASHBOARD_IMAGE", "trace-b4-release:local")
+            volume = docker("volume", "create", "cf01-" + secrets.token_hex(6))
+            stack.callback(docker, "volume", "rm", volume)
+            mount = volume + ":/var/lib/trace/connectors"
+            probe = docker(
+                "run",
+                "-d",
+                "--pull=never",
+                "--network",
+                network,
+                "--network-alias",
+                "feed-reader",
+                "--user",
+                "1000:1000",
+                "-v",
+                mount + ":ro",
+                "-e",
+                "TRACE_ENABLE_MOCK_CONNECTORS=1",
+                "-e",
+                "TRACE_CONNECTORS_CONFIG_PATH=/var/lib/trace/connectors/feed.json",
+                "-v",
+                str(ROOT / "scripts/feed_reader.py") + ":/reader.py:ro",
+                "--entrypoint",
+                "python",
+                image,
+                "/reader.py",
+            )
+            stack.callback(docker, "rm", "-fv", probe)
+        if "--release" in sys.argv or release_notices:
             env["TRACE_AUDIT_DATABASE_URL"] = (
                 f"postgresql+asyncpg://trace_audit_writer:"
                 f"{os.environ['TRACE_AUDIT_WRITER_PASSWORD']}@db:5432/trace_b7_test"
@@ -383,27 +435,77 @@ def main():
                 "--network",
                 network,
                 *[opt for key in keys for opt in ("-e", key)],
-                "-v",
-                str(ROOT / "apps/api/src") + ":/workspace/apps/api/src:ro",
-                "-v",
-                str(ROOT / "apps/api/tests") + ":/workspace/apps/api/tests:ro",
-                "-v",
-                str(ROOT / "apps/worker-core/src") + ":/workspace/apps/worker-core/src:ro",
-                "-v",
-                str(ROOT / "libs/trace_evidence/src") + ":/workspace/libs/trace_evidence/src:ro",
+                *(
+                    ["-v", str(ROOT / "apps/api/tests") + ":/workspace/apps/api/tests:ro"]
+                    if benchmark
+                    else [
+                        "-v",
+                        mount,
+                        "--user",
+                        "1000:1000",
+                        "-e",
+                        "TRACE_CF01_SHARED_LAB=1",
+                        "-e",
+                        "HOME=/home/trace",
+                    ]
+                    if dashboard
+                    else [
+                        "-v",
+                        str(ROOT / "apps/api/src") + ":/workspace/apps/api/src:ro",
+                        "-v",
+                        str(ROOT / "apps/api/tests") + ":/workspace/apps/api/tests:ro",
+                        "-v",
+                        str(ROOT / "apps/worker-core/src") + ":/workspace/apps/worker-core/src:ro",
+                        "-v",
+                        str(ROOT / "apps/worker-enclave/src")
+                        + ":/workspace/apps/worker-enclave/src:ro",
+                        "-v",
+                        str(ROOT / "libs") + ":/workspace/libs:ro",
+                        "-v",
+                        str(ROOT / "apps/worker-core/tests")
+                        + ":/workspace/apps/worker-core/tests:ro",
+                    ]
+                ),
                 "--entrypoint",
                 "pytest",
-                "trace-b4-release:local" if "--release-notices" in sys.argv else "trace-api:latest",
-                *(["--rootdir=/workspace/apps/api"] if "--release-notices" in sys.argv else []),
+                image,
+                *(["--rootdir=/workspace/apps/api"] if release_notices else []),
                 "-o",
                 "addopts=",
                 "-q",
                 "--tb=short",
                 *(
-                    ["/workspace/apps/api/tests/test_phase7_verification_notices_exports.py"]
-                    if "--release-notices" in sys.argv
+                    ["-s", "/workspace/apps/api/tests/test_phase2_benchmark.py"]
+                    if benchmark
+                    else [
+                        "/workspace/apps/api/tests/test_phase7_verification_notices_exports.py",
+                        "/workspace/apps/api/tests/test_phase11_safety_gates.py::test_p05_privacy_markers_and_query_url_contract_isolation",
+                        "/workspace/apps/api/tests/test_phase13_capture_enrichment_payment.py::test_ws_b_connector_config_propagation_mock_guard_and_ti_states",
+                        "/workspace/apps/api/tests/test_phase16_monitoring_config_dashboard.py::test_cf01_five_dynamic_extensions_and_historical_isolation",
+                    ]
+                    if dashboard
+                    else [
+                        "/workspace/apps/worker-core/tests/test_phase16_monitoring_acceptance.py",
+                        "/workspace/apps/api/tests/test_phase16_monitoring_config_dashboard.py"
+                        "::test_mo01_mo02_schedule_restart_exports_and_phase14_sql",
+                        "/workspace/apps/api/tests/test_phase16_monitoring_config_dashboard.py"
+                        "::test_scheduled_change_matrix",
+                    ]
+                    if monitoring
+                    else [
+                        "/workspace/apps/api/tests/test_phase17_joined_e2e_api.py",
+                        "/workspace/apps/api/tests/test_phase7_verification_notices_exports.py",
+                        "/workspace/apps/api/tests/test_phase11_safety_gates.py",
+                        "/workspace/apps/api/tests/test_phase13b_pending_items.py"
+                        "::test_live_rs01_explain_replay_and_ai_vs_human_separation",
+                    ]
+                    if "--out01" in sys.argv or run_notices
+                    else ["/workspace/apps/api/tests/test_phase7_verification_notices_exports.py"]
+                    if release_notices
                     else [
                         "tests/test_b74_graph_review.py",
+                        "tests/test_phase13b_pending_items.py::test_gr02_all_13_edge_types_carry_evidence_and_commodity_suppressed",
+                        "tests/test_phase13b_pending_items.py::test_live_gr02_historical_intel_explicit_and_scope",
                         "tests/test_phase6_graph_monitoring_api.py",
                     ]
                     if "--graph" in sys.argv
@@ -421,6 +523,10 @@ def main():
             env=env,
             check=True,
         )
+        if "--latency" in sys.argv:
+            from b6_latency import run_latency
+
+            run_latency(stack, docker, pg, network, image, {key: env[key] for key in keys})
 
 
 if __name__ == "__main__":

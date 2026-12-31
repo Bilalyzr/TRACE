@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trace_api.audit import AuditService
@@ -66,6 +66,7 @@ async def get_rulesets(
     )
     active_yaml = default_ruleset_path().read_text(encoding="utf-8")
     active = load_ruleset()
+    packaged = {"version": active.version, "yaml_content": active_yaml}
     if history:
         cand_yaml = (history[0].payload or {}).get("yaml_content")
         if isinstance(cand_yaml, str) and cand_yaml.strip():
@@ -79,6 +80,7 @@ async def get_rulesets(
                     "Falling back to default ruleset YAML; latest ConfigVersion failed to parse"
                 )
     return {
+        "packaged_ruleset": packaged,
         "default_ruleset": {
             "ruleset": active.ruleset,
             "version": active.version,
@@ -162,6 +164,20 @@ async def publish_ruleset(
             detail=f"Invalid ruleset YAML: {exc}",
         ) from exc
 
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('config:rulesets'))"))
+    if (
+        len(parsed.version) > 64
+        or parsed.version == load_ruleset().version
+        or await session.scalar(
+            select(ConfigVersion.id)
+            .where(
+                ConfigVersion.config_type.in_(("ruleset", "rulesets")),
+                ConfigVersion.version_tag == parsed.version,
+            )
+            .limit(1)
+        )
+    ):
+        raise HTTPException(409, "Use a new ruleset version of at most 64 characters")
     digest = hashlib.sha256(payload.yaml_content.encode("utf-8")).hexdigest()
     rec = ConfigVersion(
         id=uuid4(),

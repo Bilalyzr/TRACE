@@ -121,6 +121,20 @@ async def test_graph_review_scope_revision_refresh_and_suppression() -> None:
                 "decision": "approved",
                 "rationale": "Shared favicon reviewed",
             }
+            outside = {
+                "Authorization": "Bearer "
+                + _token(
+                    private,
+                    user_id="other-supervisor",
+                    role="supervisor",
+                    unit=unit,
+                    district="madurai",
+                )
+            }
+            assert (await c.get(url, headers=outside)).status_code == 403
+            assert (await c.post(path, json=payload, headers=outside)).status_code == 404
+            assert h["evidence_ref"]["source"] == "kit:favicon_mmh3"
+            assert set(h["evidence_ids"]) == set(signals[0].evidence_ids + signals[1].evidence_ids)
             assert (await c.post(path, json=payload, headers=headers("analyst"))).status_code == 403
             assert (
                 await c.post(path, json=payload, headers=headers("supervisor", "other"))

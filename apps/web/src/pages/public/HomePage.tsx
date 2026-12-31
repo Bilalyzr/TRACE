@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   CheckCircle2,
+  ChevronRight,
   FileCheck2,
   Lock,
   Network,
@@ -11,14 +12,13 @@ import { motion } from 'motion/react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/auth';
-import { HeroGraph } from '@/components/HeroGraph';
 import { Card } from '@/components/ui';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
-const container = { hidden: {}, show: { transition: { staggerChildren: 0.07, delayChildren: 0.05 } } };
+const container = { hidden: {}, show: { transition: { staggerChildren: 0.06, delayChildren: 0.04 } } };
 const rise = {
-  hidden: { opacity: 0, y: 14 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.55, ease: EASE } },
+  hidden: { opacity: 0, y: 12 },
+  show: { opacity: 1, y: 0, transition: { duration: 0.48, ease: EASE } },
 };
 
 export function HomePage() {
@@ -51,12 +51,13 @@ export function HomePage() {
       <section className="hero-v2">
         <div className="hero-v2-bg" aria-hidden />
         <div className="public-container hero-v2-inner">
-          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
+          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12">
+            {/* Editorial pitch & pilot metrics */}
             <motion.div
               variants={container}
               initial="hidden"
               animate="show"
-              className="relative z-[2] lg:col-span-6"
+              className="relative z-[2] lg:col-span-7"
             >
               <motion.span variants={rise} className="eyebrow-chip">
                 <span className="dot" aria-hidden />
@@ -65,20 +66,20 @@ export function HomePage() {
 
               <motion.h1
                 variants={rise}
-                className="font-display mt-5 text-[36px] font-bold leading-[1.05] tracking-[-0.03em] text-white sm:text-[52px]"
+                className="font-display mt-5 max-w-2xl text-[34px] font-bold leading-[1.06] tracking-[-0.025em] text-white sm:text-[48px]"
               >
                 {t('public.hero.title')}
               </motion.h1>
 
               <motion.p
                 variants={rise}
-                className="mt-5 max-w-xl text-[15px] leading-relaxed text-[var(--nav-text-muted)]"
+                className="mt-5 max-w-xl text-[15.5px] leading-relaxed text-[#cbd5e1]"
               >
                 {t('public.hero.desc')}
               </motion.p>
 
-              <motion.div variants={rise} className="mt-7 flex flex-wrap items-center gap-3">
-                <Link to={authLink} className="btn cyan h-11 px-6 text-[13.5px]">
+              <motion.div variants={rise} className="mt-8 flex flex-wrap items-center gap-3">
+                <Link to={authLink} className="btn-hero-primary h-11 px-6 text-[13.5px]">
                   <span>{authLabel}</span>
                   <ArrowRight size={16} />
                 </Link>
@@ -87,8 +88,10 @@ export function HomePage() {
                 </Link>
               </motion.div>
 
-              {/* inline stat row — three pilot goals */}
-              <motion.div variants={rise} className="mt-9 grid max-w-lg grid-cols-3 gap-5">
+              <motion.div
+                variants={rise}
+                className="mt-10 grid max-w-xl grid-cols-3 gap-6 border-t border-white/10 pt-6"
+              >
                 {goals.slice(0, 3).map((g) => (
                   <div key={g.key} className="hero-stat">
                     <div className="hero-stat-value">{g.value}</div>
@@ -98,37 +101,87 @@ export function HomePage() {
               </motion.div>
             </motion.div>
 
-            {/* bespoke live network constellation */}
+            {/* Static Forensic Dossier Preview card */}
             <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.9, ease: EASE, delay: 0.1 }}
-              className="relative z-[1] lg:col-span-6"
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55, ease: EASE, delay: 0.12 }}
+              className="relative z-[2] lg:col-span-5"
             >
-              <div className="hero-graph-wrap">
-                <HeroGraph />
-                <span className="hero-graph-badge">
-                  <span className="hero-graph-pulse" aria-hidden />
-                  {t('public.hero.previewUrl')}
-                </span>
-                <span className="hero-graph-corner tl">NODE MAP</span>
-                <span className="hero-graph-corner br">{t('public.hero.previewOverall')} · 84%</span>
-              </div>
+              <aside className="hero-dossier" aria-label={t('public.hero.previewLabel')}>
+                <div className="hero-dossier-head">
+                  <span className="hero-dossier-title">
+                    <ShieldCheck size={14} className="shrink-0 text-[#7dd3fc]" />
+                    <span>{t('public.hero.previewLabel')}</span>
+                  </span>
+                  <span className="hero-dossier-pill">{t('public.hero.previewBadge')}</span>
+                </div>
+
+                <div className="hero-dossier-target">
+                  <div className="hero-dossier-url">{t('public.hero.previewUrl')}</div>
+                  <div className="hero-dossier-cat">{t('public.hero.previewCategory')}</div>
+                </div>
+
+                <div className="hero-dossier-scores">
+                  <div className="hero-score-box">
+                    <div className="hero-score-row">
+                      <span className="hero-score-lbl">{t('public.hero.previewPay')}</span>
+                      <span className="hero-score-val text-[#fbbf24]">82%</span>
+                    </div>
+                    <div className="hero-score-track">
+                      <div className="hero-score-fill is-amber" style={{ width: '82%' }} />
+                    </div>
+                  </div>
+                  <div className="hero-score-box">
+                    <div className="hero-score-row">
+                      <span className="hero-score-lbl">{t('public.hero.previewOverall')}</span>
+                      <span className="hero-score-val text-[#fb7185]">86%</span>
+                    </div>
+                    <div className="hero-score-track">
+                      <div className="hero-score-fill is-rose" style={{ width: '86%' }} />
+                    </div>
+                  </div>
+                </div>
+
+                <dl className="hero-dossier-ledger">
+                  <div className="hero-ledger-row">
+                    <dt>{t('public.hero.previewCapture')}</dt>
+                    <dd>{t('public.hero.previewCaptureVal')}</dd>
+                  </div>
+                  <div className="hero-ledger-row">
+                    <dt>{t('public.hero.previewWorm')}</dt>
+                    <dd className="font-forensic text-[#e2e8f0]">9f82c4…e10b</dd>
+                  </div>
+                  <div className="hero-ledger-row">
+                    <dt>{t('public.hero.previewFourEyes')}</dt>
+                    <dd>{t('public.hero.previewFourEyesVal')}</dd>
+                  </div>
+                </dl>
+
+                <div className="hero-dossier-foot">
+                  <Lock size={12} className="shrink-0 text-[#7dd3fc]" />
+                  <span>{t('public.hero.previewFooter')}</span>
+                </div>
+              </aside>
             </motion.div>
           </div>
 
-          {/* ─── numbered pipeline band ─── */}
+          {/* ─── 6-stage deterministic pipeline rail ─── */}
           <motion.div
-            initial={{ opacity: 0, y: 16 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, ease: EASE, delay: 0.35 }}
-            className="pipeline-band"
+            transition={{ duration: 0.5, ease: EASE, delay: 0.22 }}
+            className="pipeline-rail"
           >
             {pipeline.map((label, i) => (
-              <div key={label} className="pipe-step">
-                <span className="pipe-num">{String(i + 1).padStart(2, '0')}</span>
-                <span className="pipe-label">{label}</span>
-                {i < pipeline.length - 1 && <span className="pipe-arrow" aria-hidden />}
+              <div key={label} className="pipe-card">
+                <div className="pipe-card-top">
+                  <span className="pipe-num">{String(i + 1).padStart(2, '0')}</span>
+                  {i < pipeline.length - 1 && (
+                    <ChevronRight size={13} className="hidden text-[#64748b] lg:block" aria-hidden />
+                  )}
+                </div>
+                <div className="pipe-label">{label}</div>
               </div>
             ))}
           </motion.div>

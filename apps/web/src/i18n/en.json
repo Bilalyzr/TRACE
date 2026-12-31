@@ -316,7 +316,7 @@
       "noAuth": "Sign in required.",
       "role": "Only Supervisor or Legal Reviewer can approve notices.",
       "unverified": "Indicator must be human-verified as Confirmed before notice approval.",
-      "fourEyes": "Four-eyes rule (REQ-RBAC-3): Approver must differ from the verifying officer.",
+      "fourEyes": "The approving officer must be independent of both the verifier and the drafter.",
       "whitelist": "Whitelisted domain conflict requires explicit supervisor override."
     }
   },
@@ -332,7 +332,7 @@
     "after": "After"
   },
   "config": {
-    "rulesetActivation": "Published rulesets are candidates. Runtime activation and rollback remain controlled by release deployment.",
+    "rulesetActivation": "New assessments use the latest published rules. Restoring an earlier ruleset creates a new version and preserves prior assessments.",
     "title": "Configuration & Ruleset Admin Console",
     "subtitle": "YAML ruleset editor with Dry-Run Impact Preview, template validation, and connector toggles.",
     "tabRuleset": "YAML Ruleset",
@@ -562,11 +562,17 @@
       "ctaLogin": "Officer Login",
       "ctaProcess": "See How It Works",
       "previewLabel": "FORENSIC DOSSIER PREVIEW",
+      "previewBadge": "SEC. 79(3)(b)",
       "previewUrl": "hxxps://apex-trading-pro[.]in/invest",
+      "previewCategory": "FRD-01 · Investment Fraud",
       "previewPay": "PAY RISK",
       "previewOverall": "OVERALL",
+      "previewCapture": "Enclave Capture",
+      "previewCaptureVal": "GET-only · ClamAV Clean",
       "previewWorm": "WORM SHA-256",
-      "previewFourEyes": "4-Eyes Lock"
+      "previewFourEyes": "4-Eyes Lock",
+      "previewFourEyesVal": "approver ≠ verifier",
+      "previewFooter": "Ed25519 Manifest · Zero Core Egress"
     },
     "goals": {
       "g1Title": "Analyst Effort Saved",

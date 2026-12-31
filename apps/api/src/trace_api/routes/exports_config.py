@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import openpyxl
 import stix2
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from pymisp import MISPEvent
@@ -52,7 +53,7 @@ from trace_api.documents import (
 from trace_api.documents.templates import build_sec79_english_template
 from trace_api.routes.verification_notices import _state as notice_state
 from trace_domain import UserPrincipal, VerificationStatus
-from trace_scoring import dry_run_ruleset, parse_ruleset_yaml
+from trace_scoring import default_ruleset_path, dry_run_ruleset, load_ruleset, parse_ruleset_yaml
 
 router = APIRouter(prefix="/v1", tags=["exports-config-kpi"])
 
@@ -136,6 +137,7 @@ async def export_indicators_and_ti(
 
     latest_ass: dict[Any, Assessment] = {}
     latest_ver: dict[Any, Verification] = {}
+    input_urls: dict[Any, str] = {}
     complaint_refs: dict[Any, list[str]] = {}
     bl_obs_map: dict[Any, Observation | None] = {}
     blacklist_sources: dict[Any, str] = {}
@@ -185,6 +187,7 @@ async def export_indicators_and_ti(
         comp_q = (
             select(
                 Mention.indicator_id,
+                Mention.input_url,
                 func.coalesce(func.nullif(Complaint.ncrp_id, ""), Complaint.external_ref),
             )
             .join(Complaint, Mention.complaint_id == Complaint.id)
@@ -199,8 +202,10 @@ async def export_indicators_and_ti(
                 Complaint.unit == user.unit,
                 Complaint.district == user.district,
             )
-        comp_rows = (await session.execute(comp_q)).all()
-        for iid, ext_ref in comp_rows:
+        comp_rows = (await session.execute(comp_q.order_by(Mention.created_at, Mention.id))).all()
+        for iid, input_url, ext_ref in comp_rows:
+            if input_url:
+                input_urls.setdefault(iid, input_url)
             if ext_ref:
                 refs = complaint_refs.setdefault(iid, [])
                 if ext_ref not in refs:
@@ -274,6 +279,7 @@ async def export_indicators_and_ti(
         proj = build_section_c_projection(
             indicator=ind,
             complaint_ids=complaint_refs.get(ind.id, []),
+            input_url=input_urls.get(ind.id),
             assessment=ass,
             verification=ver,
             binding=binding,
@@ -415,11 +421,13 @@ async def export_indicators_and_ti(
         "complaint_ids",
         "indicator_type",
         "canonical_value",
+        "url",
         "final_url",
         "domain",
         "website_type_ai",
         "fraud_type_ai",
         "website_type_verified",
+        "fraud_type_verified",
         "fraud_category",
         "registry_status",
         "blacklist_status",
@@ -579,7 +587,13 @@ async def get_unit_kpis(
         )
 
     inds = (await session.scalars(scoped(Indicator))).all()
-    ass_rows = (await session.scalars(scoped(Assessment))).all()
+    ass_rows = (
+        await session.scalars(
+            scoped(Assessment)
+            .distinct(Assessment.indicator_id)
+            .order_by(Assessment.indicator_id, Assessment.created_at.desc(), Assessment.id.desc())
+        )
+    ).all()
     clusters = (await session.scalars(scoped(Cluster))).all()
     actions = (await session.scalars(scoped(Action))).all()
     art_query = (
@@ -796,6 +810,15 @@ async def update_config_kind(
                 detail=str(exc),
             ) from exc
 
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "config:" + kind}
+    )
+    if await session.scalar(
+        select(ConfigVersion.id)
+        .where(ConfigVersion.config_type == kind, ConfigVersion.version_tag == body.version_tag)
+        .limit(1)
+    ):
+        raise HTTPException(409, "Configuration version already exists")
     canonical_json = json.dumps(body.payload, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
     rec = ConfigVersion(
@@ -915,35 +938,69 @@ async def rollback_config_kind(
     if not await opa.check_allow(action=required_action, user=user, resource={}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
-    if kind == "rulesets":
-        raise HTTPException(409, "Ruleset rollback requires coordinated runtime activation")
-
-    target = (
-        (
-            await session.execute(
-                select(ConfigVersion)
-                .where(
-                    ConfigVersion.config_type == kind,
-                    ConfigVersion.version_tag == body.target_version_tag,
-                )
-                .order_by(ConfigVersion.published_at.desc())
-            )
-        )
-        .scalars()
-        .first()
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "config:" + kind}
     )
-    if target is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Target config version not found"
-        )
+    rules = kind == "rulesets"
+    kinds = ("ruleset", "rulesets") if rules else (kind,)
+    history = (
+        select(ConfigVersion)
+        .where(ConfigVersion.config_type.in_(kinds))
+        .order_by(ConfigVersion.published_at.desc())
+    )
+    target = await session.scalar(
+        history.where(ConfigVersion.version_tag == body.target_version_tag).limit(1)
+    )
+    rb_tag = f"{body.target_version_tag[:38]}-rollback-{uuid4().hex[:12]}"
+    if rules:
+        latest = await session.scalar(history.limit(1))
+        if latest is None or latest.version_tag == body.target_version_tag:
+            raise HTTPException(409, "Select an earlier ruleset")
+        if target:
+            source = target.payload.get("yaml_content", "")
+            if hashlib.sha256(source.encode()).hexdigest() != target.sha256:
+                raise HTTPException(409, "Stored ruleset digest mismatch")
+        elif body.target_version_tag == load_ruleset().version:
+            source = default_ruleset_path().read_text(encoding="utf8")
+        else:
+            raise HTTPException(404, "Target ruleset not found")
+        try:
+            data = yaml.safe_load(source)
+            if str(data["version"]) != body.target_version_tag:
+                raise ValueError("Version mismatch")
+            data["version"] = rb_tag
+            restored = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+            parsed = parse_ruleset_yaml(restored)
+        except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
+            raise HTTPException(409, "Invalid stored ruleset") from exc
+        content = {"yaml_content": restored, "ruleset": parsed.ruleset}
+        digest = hashlib.sha256(restored.encode()).hexdigest()
+    else:
+        if target is None:
+            raise HTTPException(404, "Target config version not found")
+        content = target.payload
+        digest = hashlib.sha256(
+            json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if digest != target.sha256:
+            raise HTTPException(409, "Stored configuration digest mismatch")
+        if kind == "connectors":
+            from trace_connectors import parse_connectors_config
 
-    rb_tag = f"{target.version_tag}-rollback-{datetime.now(UTC):%Y%m%d%H%M%S}"
+            try:
+                parse_connectors_config(
+                    content,
+                    allow_mocks=get_settings().environment != "prod"
+                    and os.environ.get("TRACE_ENABLE_MOCK_CONNECTORS") == "1",
+                )
+            except ValueError as exc:
+                raise HTTPException(422, "Connector no longer allowed") from exc
     rec = ConfigVersion(
         id=uuid4(),
-        config_type=kind,
+        config_type="ruleset" if rules else kind,
         version_tag=rb_tag,
-        sha256=target.sha256,
-        payload=target.payload,
+        sha256=digest,
+        payload=content,
         published_by=user.user_id,
     )
     session.add(rec)
@@ -963,7 +1020,7 @@ async def rollback_config_kind(
             get_settings().environment != "prod"
             and os.environ.get("TRACE_ENABLE_MOCK_CONNECTORS") == "1"
         )
-        write_connectors_runtime_config(target.payload, allow_mocks=allow_mocks)
+        write_connectors_runtime_config(content, allow_mocks=allow_mocks)
 
     async with get_audit_sessionmaker()() as audit_sess:
         await AuditService.append_event(
@@ -971,13 +1028,13 @@ async def rollback_config_kind(
             actor=user.user_id,
             action="config:rollback",
             object_ref=f"config:{kind}@{rb_tag}",
-            details={"rolled_back_to": target.version_tag, "sha256": target.sha256},
+            details={"rolled_back_to": body.target_version_tag, "sha256": digest},
         )
     return {
         "kind": kind,
         "version_tag": rb_tag,
-        "rolled_back_to": target.version_tag,
-        "sha256": target.sha256,
+        "rolled_back_to": body.target_version_tag,
+        "sha256": digest,
     }
 
 

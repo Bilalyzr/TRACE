@@ -9,6 +9,7 @@ import os
 import re
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 from uuid import UUID, uuid5
@@ -362,6 +363,176 @@ async def persist_graph(
     return UUID(graph.indicator_cluster_map[str(ind.id)])
 
 
+async def ensure_monitor(session: AsyncSession, ind: Indicator, level: str, now: datetime) -> None:
+    """Schedule observed sites during review without undoing an explicit disable."""
+    if ind.indicator_type not in ("domain", "url") or ind.is_whitelisted:
+        return
+    tier, cron, seconds = tier_schedule_for_level(level)
+    await session.execute(
+        text("""
+        INSERT INTO monitor_job (id,indicator_id,tier,cadence_cron,enabled,next_run_at)
+        VALUES (:mid,:iid,:tier,:cron,true,:due)
+        ON CONFLICT (id) DO NOTHING
+    """),
+        dict(
+            mid=uuid5(ind.id, "monitor"),
+            iid=ind.id,
+            tier=tier,
+            cron=cron,
+            due=now + timedelta(seconds=seconds),
+        ),
+    )
+
+
+async def persist_monitor_observation(
+    session: AsyncSession,
+    ind: Indicator,
+    monitor_id: UUID,
+    oid: UUID,
+    capture_uuid: UUID,
+    mon_snap: MonitorSnapshot,
+) -> None:
+    """Persist a change and its reassessment in the capture transaction."""
+    monitor = await session.get(MonitorJob, monitor_id, with_for_update=True)
+    if monitor is None:
+        raise ValueError("Missing monitor")
+    if monitor.indicator_id != ind.id or mon_snap.indicator_id != str(ind.id):
+        raise ValueError("Mismatched monitor indicator")
+    if not monitor.enabled:
+        return
+    previous = (
+        (
+            await session.execute(
+                text("""SELECT o.snapshot,o.capture_id FROM workflow_operation o
+       JOIN capture c ON c.id=o.capture_id AND c.indicator_id=o.indicator_id
+       WHERE o.indicator_id=:iid AND o.snapshot IS NOT NULL
+       ORDER BY c.captured_at DESC,o.created_at DESC LIMIT 1"""),
+                dict(iid=ind.id),
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if previous and isinstance(previous.snapshot, dict) and "domain" in previous.snapshot:
+        prev_snap = MonitorSnapshot.model_validate(previous.snapshot)
+        if previous.capture_id == capture_uuid or prev_snap.captured_at >= mon_snap.captured_at:
+            return
+        diff_outcome = compute_monitor_diff(
+            prev_snap,
+            mon_snap,
+            actioned=(ind.registry_status == RegistryStatus.PREVIOUSLY_ACTIONED.value),
+        )
+        if diff_outcome.changed_dimensions:
+            top_sev = "medium"
+            if any(a.severity == "critical" for a in diff_outcome.mandated_alerts):
+                top_sev = "critical"
+            elif (
+                any(a.severity == "high" for a in diff_outcome.mandated_alerts)
+                or "payment_identifiers" in diff_outcome.changed_dimensions
+            ):
+                top_sev = "high"
+            # The monitor row lock serializes concurrent retries across workers.
+            duplicate = await session.scalar(
+                select(Alert.id)
+                .where(
+                    Alert.monitor_job_id == monitor.id,
+                    Alert.details["capture"].as_string() == str(capture_uuid),
+                )
+                .limit(1)
+            )
+            if duplicate:
+                return
+            primary_dim = diff_outcome.changed_dimensions[0]
+            primary_diff = diff_outcome.diff.get(primary_dim, {})
+            session.add(
+                Alert(
+                    id=oid,
+                    monitor_job_id=monitor.id,
+                    indicator_id=ind.id,
+                    title=(
+                        diff_outcome.mandated_alerts[0].title
+                        if diff_outcome.mandated_alerts
+                        else "Monitored evidence changed"
+                    ),
+                    severity=top_sev,
+                    created_at=mon_snap.captured_at,
+                    details=dict(
+                        changed_dimensions=list(diff_outcome.changed_dimensions),
+                        unavailable_dimensions=list(diff_outcome.unavailable_dimensions),
+                        suppressed_dimensions=list(diff_outcome.suppressed_dimensions),
+                        old_value=primary_diff.get("old_value"),
+                        new_value=primary_diff.get("new_value"),
+                        source=primary_diff.get("source"),
+                        timestamp=primary_diff.get("timestamp"),
+                        diff=diff_outcome.diff,
+                        previous_capture=str(previous.capture_id),
+                        capture=str(capture_uuid),
+                        pending_reassessment=True,
+                        reassessment_required_since=mon_snap.captured_at.isoformat(),
+                    ),
+                )
+            )
+            existing_reassess = await session.scalar(
+                text(
+                    """SELECT 1 FROM workflow_operation
+                    WHERE indicator_id=:iid AND monitor_id IS NULL
+                    AND state IN ('queued','running','review','signalling','finalizing')
+                    LIMIT 1"""
+                ),
+                dict(iid=ind.id),
+            )
+            if not existing_reassess:
+                await session.execute(
+                    text(
+                        """INSERT INTO workflow_operation
+                        (id,logical_key,indicator_id,provenance,profile)
+                        VALUES (
+                            gen_random_uuid(),:lkey,:iid,'monitor_reassess','in-mobile'
+                        )
+                        ON CONFLICT (logical_key) DO NOTHING"""
+                    ),
+                    dict(lkey=f"reassess:{oid}", iid=ind.id),
+                )
+    elif previous and isinstance(previous.snapshot, dict):
+        delta = {
+            k: {"old": previous.snapshot.get(k), "new": v}
+            for k, v in mon_snap.model_dump(mode="json").items()
+            if previous.snapshot.get(k) != v
+        }
+        if delta:
+            session.add(
+                Alert(
+                    id=oid,
+                    monitor_job_id=monitor.id,
+                    indicator_id=ind.id,
+                    title="Monitored evidence changed",
+                    severity="high" if "payment_ids" in delta else "medium",
+                    details=dict(
+                        diff=delta,
+                        previous_capture=str(previous.capture_id),
+                        capture=str(capture_uuid),
+                    ),
+                )
+            )
+    monitor.last_run_at = mon_snap.captured_at
+    monitor.next_run_at = monitor.last_run_at + timedelta(
+        seconds=tier_schedule_for_level(monitor.tier)[2]
+    )
+
+
+async def active_scoring_engine(session: AsyncSession) -> RiskScoringEngine:
+    """Resolve a fresh, immutable ruleset for this capture."""
+    row = await session.scalar(
+        select(ConfigVersion)
+        .where(ConfigVersion.config_type.in_(("ruleset", "rulesets")))
+        .order_by(ConfigVersion.published_at.desc(), ConfigVersion.id.desc())
+        .limit(1)
+    )
+    if row is None:
+        return RiskScoringEngine()
+    return RiskScoringEngine(parse_ruleset_yaml(row.payload["yaml_content"]))
+
+
 class DurableActivities:
     def __init__(
         self,
@@ -463,20 +634,8 @@ class DurableActivities:
             raise ValueError("Missing manifest on successful capture")
 
         # Stateless per-capture calculation. Authoritative records live in PostgreSQL.
-        dyn_engine = RiskScoringEngine()
         async with self.sessions() as session:
-            cfg_row = (
-                await session.execute(
-                    select(ConfigVersion)
-                    .where(ConfigVersion.config_type.in_(("ruleset", "rulesets")))
-                    .order_by(ConfigVersion.published_at.desc())
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            if cfg_row is not None and isinstance(cfg_row.payload, dict):
-                yaml_txt = cfg_row.payload.get("yaml_content")
-                if isinstance(yaml_txt, str) and yaml_txt.strip():
-                    dyn_engine = RiskScoringEngine(parse_ruleset_yaml(yaml_txt))
+            dyn_engine = await active_scoring_engine(session)
         calc = CoreWorkflowActivities(
             enclave_bridge=self.bridge,
             classification_llm=self.llm_client,
@@ -714,12 +873,29 @@ class DurableActivities:
                 if manifest is not None
                 else datetime.now(UTC)
             ),
+            unavailable_dimensions=[
+                name
+                for name, value in (
+                    ("ip", enr.ips),
+                    ("dns", enr.dns_records),
+                    ("hosting", enr.hosting_provider),
+                    ("registrar", enr.registrar),
+                    ("certificate", enr.tls_fingerprint),
+                    ("content", dom_sha),
+                )
+                if not value
+            ],
             ips=sorted(enr.ips),
             dns_records=enr.dns_records,
             hosting_provider=enr.hosting_provider,
             registrar=enr.registrar,
             tls_fingerprint=enr.tls_fingerprint,
             content_sha256=dom_sha,
+            normalized_content_sha256=(
+                sha256(" ".join(cap.dom_html.split()).encode()).hexdigest()
+                if cap.dom_html and dom_sha
+                else None
+            ),
             payment_gateways=list(pay.scoring_context.get("gateways", [])),
             payment_ids=sorted(
                 set(pay.vpas + pay.bank_accounts + pay.crypto_addresses + pay.merchant_ids)
@@ -823,148 +999,12 @@ class DurableActivities:
             state = "review"
             if op.monitor_id:
                 state = "completed"
-                monitor = await session.get(MonitorJob, op.monitor_id, with_for_update=True)
-                if monitor is None:
-                    raise ValueError("Missing monitor")
-                previous = (
-                    (
-                        await session.execute(
-                            text("""SELECT snapshot,capture_id FROM workflow_operation
-                   WHERE indicator_id=:iid AND snapshot IS NOT NULL
-                   ORDER BY created_at DESC LIMIT 1"""),
-                            dict(iid=ind.id),
-                        )
-                    )
-                    .mappings()
-                    .first()
-                )
-                if (
-                    previous
-                    and isinstance(previous.snapshot, dict)
-                    and "domain" in previous.snapshot
-                ):
-                    prev_snap = MonitorSnapshot.model_validate(previous.snapshot)
-                    diff_outcome = compute_monitor_diff(
-                        prev_snap,
-                        mon_snap,
-                        actioned=(ind.registry_status == RegistryStatus.PREVIOUSLY_ACTIONED.value),
-                    )
-                    if diff_outcome.changed_dimensions:
-                        top_sev = "medium"
-                        if any(a.severity == "critical" for a in diff_outcome.mandated_alerts):
-                            top_sev = "critical"
-                        elif (
-                            any(a.severity == "high" for a in diff_outcome.mandated_alerts)
-                            or "payment_identifiers" in diff_outcome.changed_dimensions
-                        ):
-                            top_sev = "high"
-                        # Deduplicate replayed observations (identical diffs -> 0 duplicates).
-                        latest_alert = (
-                            (
-                                await session.execute(
-                                    select(Alert)
-                                    .where(
-                                        Alert.monitor_job_id == monitor.id,
-                                        Alert.indicator_id == ind.id,
-                                    )
-                                    .order_by(Alert.created_at.desc())
-                                    .limit(1)
-                                )
-                            )
-                            .scalars()
-                            .first()
-                        )
-                        is_dup_alert = False
-                        if latest_alert is not None and isinstance(latest_alert.details, dict):
-                            prev_cap_ref = latest_alert.details.get("previous_capture")
-                            prev_diff_ref = latest_alert.details.get("diff")
-                            if prev_cap_ref == str(previous.capture_id) and (
-                                latest_alert.details.get("capture") == str(capture_uuid)
-                                or prev_diff_ref == diff_outcome.diff
-                            ):
-                                is_dup_alert = True
-                        if not is_dup_alert:
-                            primary_dim = diff_outcome.changed_dimensions[0]
-                            primary_diff = diff_outcome.diff.get(primary_dim, {})
-                            session.add(
-                                Alert(
-                                    id=oid,
-                                    monitor_job_id=monitor.id,
-                                    indicator_id=ind.id,
-                                    title=(
-                                        diff_outcome.mandated_alerts[0].title
-                                        if diff_outcome.mandated_alerts
-                                        else "Monitored evidence changed"
-                                    ),
-                                    severity=top_sev,
-                                    details=dict(
-                                        changed_dimensions=list(diff_outcome.changed_dimensions),
-                                        unavailable_dimensions=list(
-                                            diff_outcome.unavailable_dimensions
-                                        ),
-                                        suppressed_dimensions=list(
-                                            diff_outcome.suppressed_dimensions
-                                        ),
-                                        old_value=primary_diff.get("old_value"),
-                                        new_value=primary_diff.get("new_value"),
-                                        source=primary_diff.get("source"),
-                                        timestamp=primary_diff.get("timestamp"),
-                                        diff=diff_outcome.diff,
-                                        previous_capture=str(previous.capture_id),
-                                        capture=str(capture_uuid),
-                                        pending_reassessment=True,
-                                        reassessment_required_since=datetime.now(UTC).isoformat(),
-                                    ),
-                                )
-                            )
-                        existing_reassess = await session.scalar(
-                            text(
-                                """SELECT 1 FROM workflow_operation
-                                WHERE indicator_id=:iid AND monitor_id IS NULL
-                                AND state IN ('queued','running','review','signalling','finalizing')
-                                LIMIT 1"""
-                            ),
-                            dict(iid=ind.id),
-                        )
-                        if not existing_reassess:
-                            await session.execute(
-                                text(
-                                    """INSERT INTO workflow_operation
-                                    (id,logical_key,indicator_id,provenance,profile)
-                                    VALUES (
-                                        gen_random_uuid(),:lkey,:iid,'monitor_reassess','in-mobile'
-                                    )
-                                    ON CONFLICT (logical_key) DO NOTHING"""
-                                ),
-                                dict(lkey=f"reassess:{oid}", iid=ind.id),
-                            )
-                elif previous and isinstance(previous.snapshot, dict):
-                    delta = {
-                        k: {"old": previous.snapshot.get(k), "new": v}
-                        for k, v in snapshot.items()
-                        if previous.snapshot.get(k) != v
-                    }
-                    if delta:
-                        session.add(
-                            Alert(
-                                id=oid,
-                                monitor_job_id=monitor.id,
-                                indicator_id=ind.id,
-                                title="Monitored evidence changed",
-                                severity="high" if "payment_ids" in delta else "medium",
-                                details=dict(
-                                    diff=delta,
-                                    previous_capture=str(previous.capture_id),
-                                    capture=str(capture_uuid),
-                                ),
-                            )
-                        )
-                monitor.last_run_at = datetime.now(UTC)
-                monitor.next_run_at = monitor.last_run_at + timedelta(
-                    seconds=tier_schedule_for_level(monitor.tier)[2]
+                await persist_monitor_observation(
+                    session, ind, op.monitor_id, oid, capture_uuid, mon_snap
                 )
             else:
                 assessment_id = oid
+                await ensure_monitor(session, ind, score.final_level, datetime.now(UTC))
                 rationale = {
                     **asdict(score),
                     "classification": asdict(classification),
@@ -1061,7 +1101,7 @@ class DurableActivities:
                         next_run_at=datetime.now(UTC) + timedelta(seconds=seconds),
                     )
                 )
-            elif signal.decision == "benign_false_positive":
+            elif signal.decision in ("benign_false_positive", "rejected"):
                 await session.execute(
                     update(MonitorJob)
                     .where(MonitorJob.indicator_id == op.indicator_id)

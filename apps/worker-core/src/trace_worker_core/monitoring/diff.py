@@ -51,6 +51,7 @@ class MonitorSnapshot(BaseModel):
     registrar: str = ""
     tls_fingerprint: str = ""
     content_sha256: str = ""
+    normalized_content_sha256: str | None = None
     payment_gateways: list[str] = Field(default_factory=list)
     payment_ids: list[str] = Field(default_factory=list)
     related_domains: list[str] = Field(default_factory=list)
@@ -122,6 +123,14 @@ def compute_monitor_diff(
     suppressed: list[str] = []
     alerts: list[MandatedAlert] = []
     unavail_set = {d.strip().lower() for d in curr.unavailable_dimensions if d.strip()}
+    unavail_set.update(d.strip().lower() for d in prev.unavailable_dimensions)
+    # An outage is not evidence of removed payment IDs, links or page content.
+    if not prev.available or not curr.available:
+        unavail_set.update(
+            ("content", "payment_gateway", "payment_identifiers", "new_related_domains")
+        )
+    if prev.blacklist_status.lower() == "unknown":
+        unavail_set.add("blacklist_status")
     ts_z = _utc_z(curr.captured_at)
 
     def _source(dim: str) -> str:
@@ -163,7 +172,9 @@ def compute_monitor_diff(
     _diff_list("ip", prev.ips, curr.ips)
     if "dns" in unavail_set:
         unavailable.append("dns")
-    elif prev.dns_records != curr.dns_records:
+    elif {k: _sorted_set(v) for k, v in prev.dns_records.items()} != {
+        k: _sorted_set(v) for k, v in curr.dns_records.items()
+    }:
         changed.append("dns")
         diff["dns"] = {
             "before": prev.dns_records,
@@ -180,6 +191,9 @@ def compute_monitor_diff(
         unavailable.append("content")
     elif prev.content_sha256 != curr.content_sha256:
         if (
+            curr.normalized_content_sha256
+            and curr.normalized_content_sha256 == prev.normalized_content_sha256
+        ) or (
             curr.content_change_ratio is not None
             and curr.content_change_ratio < content_change_threshold
         ):
