@@ -11,6 +11,21 @@ from contextlib import ExitStack
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+_ALLOWED_LAB_IMAGES = {
+    "trace-b4-release:local": "trace-b4-release:local",
+    "trace-b4-release:recheck": "trace-b4-release:recheck",
+    "trace-b4-release:cf01": "trace-b4-release:cf01",
+    "trace-api:latest": "trace-api:latest",
+    "trace-api:production-candidate": "trace-api:production-candidate",
+    "trace-api:b6-candidate": "trace-api:b6-candidate",
+}
+
+
+def resolve_lab_image(default: str = "trace-b4-release:local") -> str:
+    raw = os.environ.get("TRACE_DASHBOARD_IMAGE", default)
+    if raw not in _ALLOWED_LAB_IMAGES:
+        raise ValueError(f"Unsupported TRACE_DASHBOARD_IMAGE: {raw}")
+    return _ALLOWED_LAB_IMAGES[raw]
 
 
 def docker(*args):
@@ -18,6 +33,15 @@ def docker(*args):
     if not binary:
         raise RuntimeError("Docker required")
     return subprocess.check_output([binary, *args], text=True, timeout=60).strip()  # noqa: S603
+
+
+def docker_logs(container: str) -> str:
+    binary = shutil.which("docker")
+    if not binary:
+        raise RuntimeError("Docker required")
+    return subprocess.check_output(  # noqa: S603
+        [binary, "logs", container], stderr=subprocess.STDOUT, timeout=15, text=True
+    )
 
 
 def main():
@@ -189,7 +213,7 @@ def main():
         if benchmark:
             image = "trace-api:b6-candidate"
         if dashboard:
-            image = os.environ.get("TRACE_DASHBOARD_IMAGE", "trace-b4-release:local")
+            image = resolve_lab_image()
             volume = docker("volume", "create", "cf01-" + secrets.token_hex(6))
             stack.callback(docker, "volume", "rm", volume)
             mount = volume + ":/var/lib/trace/connectors"

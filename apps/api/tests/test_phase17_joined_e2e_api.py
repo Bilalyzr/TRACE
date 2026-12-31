@@ -224,6 +224,26 @@ async def test_e2e01_joined_api_en_ta_full_lifecycle(
     batch_id: UUID | None = None
     ind_id: UUID | None = None
     try:
+        async with sessions.begin() as pre_clean:
+            await pre_clean.execute(
+                text(
+                    "DELETE FROM enclave_job WHERE operation_id IN "
+                    "(SELECT id FROM workflow_operation WHERE indicator_id IN "
+                    "(SELECT id FROM indicator WHERE canonical_value = :url))"
+                ),
+                {"url": target_url},
+            )
+            await pre_clean.execute(
+                text(
+                    "DELETE FROM workflow_operation WHERE indicator_id IN "
+                    "(SELECT id FROM indicator WHERE canonical_value = :url)"
+                ),
+                {"url": target_url},
+            )
+            await pre_clean.execute(
+                text("DELETE FROM indicator WHERE canonical_value = :url"),
+                {"url": target_url},
+            )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
@@ -807,6 +827,26 @@ async def test_e2e02_joined_api_unavailable_blocked_notice(
     batch_id: UUID | None = None
     ind_id: UUID | None = None
     try:
+        async with sessions.begin() as pre_clean:
+            await pre_clean.execute(
+                text(
+                    "DELETE FROM enclave_job WHERE operation_id IN "
+                    "(SELECT id FROM workflow_operation WHERE indicator_id IN "
+                    "(SELECT id FROM indicator WHERE canonical_value = :url))"
+                ),
+                {"url": target_url},
+            )
+            await pre_clean.execute(
+                text(
+                    "DELETE FROM workflow_operation WHERE indicator_id IN "
+                    "(SELECT id FROM indicator WHERE canonical_value = :url)"
+                ),
+                {"url": target_url},
+            )
+            await pre_clean.execute(
+                text("DELETE FROM indicator WHERE canonical_value = :url"),
+                {"url": target_url},
+            )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:

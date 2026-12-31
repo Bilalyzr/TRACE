@@ -143,6 +143,7 @@ def test_cf01_config_admin_publish_201_and_unauthorized_403(monkeypatch: Any) ->
             return False
 
     mock_session = AsyncMock(spec=AsyncSession)
+    mock_session.scalar = AsyncMock(return_value=None)
     mock_session.add = MagicMock()
 
     @asynccontextmanager

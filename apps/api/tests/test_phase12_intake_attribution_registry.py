@@ -457,6 +457,14 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
             ],
             [f"P12-CH-BAD-{tag}", "", "http://trace-fixture.test/bad", "", "chennai"],
         ]
+        extra_ind_canons.extend(
+            [
+                "http://trace-fixture.test/job",
+                "http://trace-unavailable.test/offer",
+                "reported@demo",
+                f"narr{tag}@okicici",
+            ]
+        )
         ch_xlsx = _build_xlsx(ch_rows, sheet_name="P12CH")
 
         # Seed Chennai-only indicator (Madurai has NO linked complaint -> must return 403)
@@ -754,6 +762,13 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
             )
             await sess.execute(
                 text("DELETE FROM indicator WHERE id = ANY(:iids)"), {"iids": seeded_ind_ids}
+            )
+            await sess.execute(
+                text(
+                    "DELETE FROM workflow_operation WHERE indicator_id IN "
+                    "(SELECT id FROM indicator WHERE canonical_value = ANY(:canons))"
+                ),
+                {"canons": extra_ind_canons},
             )
             await sess.execute(
                 text("DELETE FROM indicator WHERE canonical_value = ANY(:canons)"),

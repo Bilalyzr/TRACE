@@ -2,10 +2,7 @@
 
 import asyncio
 import json
-import os
 import secrets
-import shutil
-import subprocess
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -145,7 +142,7 @@ async def exercise(root):
 
 
 def run():
-    from b7_api_lab import ROOT, docker
+    from b7_api_lab import ROOT, docker, docker_logs, resolve_lab_image
 
     for marker in MARKERS:
         try:
@@ -194,7 +191,7 @@ def run():
             str(ROOT / "scripts/feed_reader.py") + ":/feed_reader.py:ro",
             "--entrypoint",
             "python",
-            os.environ.get("TRACE_DASHBOARD_IMAGE", "trace-b4-release:local"),
+            resolve_lab_image(),
             "/privacy_lab.py",
             "exercise",
         )
@@ -202,12 +199,7 @@ def run():
         status = docker("wait", runner)
         # Inspect both streams before exposing any results. Keep raw traffic ephemeral.
         for container in (runner, proxy):
-            log = subprocess.check_output(  # noqa: S603
-                [shutil.which("docker") or "docker", "logs", container],
-                stderr=subprocess.STDOUT,
-                timeout=15,
-                text=True,
-            )
+            log = docker_logs(container)
             check(log)
             if container == runner:
                 result = log

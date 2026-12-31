@@ -32,7 +32,7 @@ def run_latency(stack, docker, pg, network, image, env):
     if len(ids) != 100:
         raise RuntimeError("Insufficient benchmark corpus")
     folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
     public.update(kid="b6", alg="RS256", use="sig")
     (folder / "jwks.json").write_text(json.dumps({"keys": [public]}))
