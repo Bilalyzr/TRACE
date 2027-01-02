@@ -10,6 +10,7 @@ services:
       TRACE_OIDC_VERIFY_AUDIENCE: "true"
       TRACE_OIDC_JWKS_URL: http://keycloak:8080/realms/trace/protocol/openid-connect/certs
       TRACE_LLM_BACKEND: vllm
+      TRACE_LLM_MODEL: '{{ .Values.global.model }}'
       TRACE_LLM_BASE_URL: http://qwen:8000
       TRACE_OPA_URL: http://opa:8181/v1/data/trace/authz
       TRACE_OPA_AGENT_TOOLS_URL: http://opa:8181/v1/data/trace/agents/allow_tool

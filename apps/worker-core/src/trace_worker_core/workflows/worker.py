@@ -17,12 +17,58 @@ TASK_QUEUE = "trace-core-queue"
 logger = logging.getLogger("trace.worker_core")
 
 
+def inference_client():
+    import hashlib
+    import re
+
+    from trace_agents import ConstrainedLLMClient, load_model_manifest
+
+    url = os.environ.get("TRACE_LLM_BASE_URL", "").strip()
+    if not url:
+        return None
+    name = os.environ.get("TRACE_LLM_MODEL", "Qwen3-14B").strip()
+    if (url, name) == ("http://llama-server-mock:8081", "qwen3-8b-mock"):
+        return ConstrainedLLMClient(base_url=url, model_name=name, model_hash="synthetic-mock")
+    backend = os.environ.get("TRACE_LLM_BACKEND", "vllm").strip().lower()
+    if url.rstrip("/") not in {"http://qwen:8000", "http://llama-server:8081"}:
+        raise RuntimeError("Expected a private TRACE inference service")
+    entries = [m for m in load_model_manifest() if m.id == name]
+    if len(entries) != 1 or backend not in ("vllm", "llamacpp"):
+        raise RuntimeError("Unknown or ambiguous inference configuration")
+    model = entries[0]
+    if (
+        model.runtime != backend
+        or "extraction_attribution" not in model.task_assignment
+        or not re.fullmatch(r"[0-9a-f]{64}", model.weights_sha256)
+        or model.weights_sha256 == hashlib.sha256(b"").hexdigest()
+        or not re.fullmatch(r"[0-9a-f]{40}", model.revision)
+        or any(
+            v.strip().lower() in ("", "pending", "unknown", "pending-hardware-profile")
+            for v in (
+                model.name,
+                model.version,
+                model.quantization,
+                model.license,
+                model.tokenizer,
+                model.reviewer,
+                model.weight_format,
+            )
+        )
+    ):
+        raise RuntimeError("Unapproved inference model")
+    return ConstrainedLLMClient(
+        base_url=url,
+        backend="vllm" if backend == "vllm" else "llamacpp",
+        model_name=name,
+        model_hash=model.weights_sha256,
+    )
+
+
 async def run_temporal_worker() -> None:
     import nats
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from trace_api.db.session import get_app_sessionmaker
 
-    from trace_agents import ConstrainedLLMClient, load_model_manifest
     from trace_evidence import WORMStore
     from trace_worker_core.dispatch import dispatch_loop
     from trace_worker_core.durable_activities import DurableActivities
@@ -44,41 +90,14 @@ async def run_temporal_worker() -> None:
     store = WORMStore()
     if not store.remote:
         raise RuntimeError("Production worker requires RGW Object Lock")
-    config = await asyncio.to_thread(
-        store.remote.client.get_object_lock_configuration, Bucket=store.remote.bucket
-    )
-    if config["ObjectLockConfiguration"]["Rule"]["DefaultRetention"]["Mode"] != "COMPLIANCE":
-        raise RuntimeError("Compliance retention required")
+    await asyncio.to_thread(store.remote.verify_policy)
+    llm_client = inference_client()
     sessions = get_app_sessionmaker()
     client = await Client.connect(
         os.environ["TRACE_TEMPORAL_ADDR"],
         namespace=os.getenv("TRACE_TEMPORAL_NAMESPACE", "default"),
     )
     nc = await nats.connect(os.environ["TRACE_NATS_URL"])
-    llm_url = os.environ.get("TRACE_LLM_BASE_URL", "").strip()
-    llm_client: ConstrainedLLMClient | None = None
-    if llm_url:
-        from typing import Literal
-
-        model_name = os.environ.get("TRACE_LLM_MODEL", "Qwen3-14B").strip()
-        raw_backend = os.environ.get("TRACE_LLM_BACKEND", "vllm").strip().lower()
-        backend: Literal["llamacpp", "vllm"] = "llamacpp" if raw_backend == "llamacpp" else "vllm"
-        manifest_entry = next(
-            (m for m in load_model_manifest() if model_name in (m.id, m.name)),
-            None,
-        )
-        pinned_hash = manifest_entry.weights_sha256 if manifest_entry else ""
-        if not pinned_hash:
-            logger.warning(
-                "Local LLM %s has no pinned weights_sha256 in models/manifest.yaml",
-                model_name,
-            )
-        llm_client = ConstrainedLLMClient(
-            base_url=llm_url,
-            backend=backend,
-            model_name=model_name,
-            model_hash=pinned_hash or "unpinned-pending",
-        )
     watch_task: asyncio.Task[None] | None = None
     watch_stop = asyncio.Event()
     if is_watch_folder_enabled():
@@ -104,8 +123,13 @@ async def run_temporal_worker() -> None:
         bridge = DurableBridge(sessions, nc.jetstream(), key, trusted, store)
         await bridge.subscribe()
         acts = DurableActivities(sessions, bridge, llm_client=llm_client)
+        # Queue excess work in Temporal before the signed bridge deadline starts.
+        limit = os.getenv("TRACE_MAX_CONCURRENT_ACTIVITIES")
+        if limit is not None and int(limit) < 1:
+            raise ValueError("TRACE_MAX_CONCURRENT_ACTIVITIES must be positive")
         worker = Worker(
             client,
+            max_concurrent_activities=int(limit) if limit is not None else None,
             task_queue=TASK_QUEUE,
             workflows=[IndicatorWorkflow],
             activities=[

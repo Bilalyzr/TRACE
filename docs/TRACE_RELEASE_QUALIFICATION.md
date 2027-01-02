@@ -1,5 +1,201 @@
 # TRACE Release Qualification Report (Phase 17)
 
+## P1 payment and risk scoring
+
+Working tree over `66de49f` on Windows. Passive analysis used synthetic text,
+HTML and generated QR bytes. No payments were initiated.
+
+| Check | Result |
+| --- | --- |
+| PA-01 modes | UPI, UPI QR, bank transfer, IMPS/NEFT/RTGS, cards, net banking, gateway, wallets, crypto, gift cards/vouchers, payment links, QR payments, international and other. The QR decoder recovered a non-routable fixture identifier. |
+| PA-01 flags | All 16 positives triggered their configured rule with an explanation. All 16 controls left the corresponding rule untriggered. Missing authorization source required verification. |
+| PA-02 | Detail, CSV, parsed XLSX and a fixture-backed workbench table covered all 11 B(h) fields. Missing evidence produced an unknown result and blank exported percentage. |
+| RS-01 | One of two applicable rules triggered, giving 50% raw and 3/5 weighted (60%, High). An authorized weight-change test moved 50% to 71.43%. Separate version replay preserved the original score, level and input digest. |
+| RS-02 | Deterministic recommendations distinguished job and loan offers, a whitelisted benign page, conflicting claims and insufficient information. A failed capture remained unavailable. The joined API kept the AI recommendation separate from human review. |
+
+The two-rule P01 scoring fixture is separate from the joined P02 fixture
+where anonymous transfer is false. The English and Tamil joined tests simulate
+worker completion. The workbench test uses synthetic API responses. These
+results do not establish live model accuracy or deployment readiness.
+
+Reproduce from the project Python environment with Docker available for the lab.
+
+```powershell
+python -m pytest -o addopts= -q apps/api/tests/test_phase13_capture_enrichment_payment.py apps/api/tests/test_phase13b_pending_items.py libs/trace_scoring/tests/test_scoring_and_properties.py apps/api/tests/test_phase14_ai_graph_scoring.py -k 'test_rs02_fallback or test_p14_classifier or test_p14_scoring or test_ws_c or test_rs01_rs02 or test_payment_mode or test_scoring_and_properties'
+python scripts/b7_api_lab.py --payment-risk
+Set-Location apps/web
+node node_modules/typescript/bin/tsc --noEmit
+node node_modules/vitest/vitest.mjs run --maxWorkers=2
+```
+
+Results were 33 selected Python tests passed, 7 disposable PostgreSQL/OPA API
+tests passed and 43 web tests passed. TypeScript passed.
+
+## P1 capture and intelligence
+
+Working tree over `66de49f` on Windows with disposable Docker services.
+The source-mounted worker lab uses a local synthetic origin, guarded proxy,
+Keycloak, PostgreSQL, OPA, Temporal, JetStream and single-host Ceph RGW.
+This is functional qualification with synthetic fixtures. Production image
+and site capacity verification remain separate.
+
+Run the registered batch from PowerShell using the project Python environment.
+
+```powershell
+$env:TRACE_PRODUCTION_IMAGES = '0'
+$env:TRACE_LAB_CA = '1'
+python scripts/registered_lab.py
+```
+
+One Chromium test passed in 2.9 minutes including startup. A single CSV
+created 11 operations that reached review. Each signed capture passed the
+verification and manifest APIs. The successful case followed a 302 from
+`/sites/syn001-job` to a 200 at `/sites/syn001-job-info` with desktop and
+mobile screenshots, DOM and HAR. All ten failure cases had a null risk
+percentage, unavailable evidence for assessment and HTTP 409 on a draft attempt.
+
+| Case | Observed code | Observed detail |
+| --- | --- | --- |
+| 01 | F01_UNAVAILABLE | page_unavailable |
+| 02 | F02_LOGIN_REQUIRED | login_required |
+| 03 | F02_LOGIN_REQUIRED | private_profile |
+| 04 | F08_HTTP_4XX_FORBIDDEN | account_suspended |
+| 05 | F08_HTTP_4XX_FORBIDDEN | access_denied |
+| 06 | F06_CAPTCHA_BOT_PROTECTION | captcha_bot_protection |
+| 07 | F07_GEO_BLOCKED | geo_blocked |
+| 08 | F04_TIMEOUT | timeout |
+| 09 | F03_DNS_NXDOMAIN | domain_expired |
+| 10 | F03_DNS_NXDOMAIN | dns_failure |
+
+Case 08 used a delayed local response. Case 10 injected a Playwright
+name-resolution failure for one exact local fixture URL. The first unbounded
+batch timed out on six collection requests. A serial upload experiment stopped
+at the second upload. The passing batch used `TRACE_MAX_CONCURRENT_ACTIVITIES=1`
+on the core worker to match one serial enclave consumer. The default remains
+unchanged. Size this limit and retest throughput for each deployment.
+
+- `python scripts/b7_api_lab.py --capture-intel` passed five tests with the
+  unrelated payment matrix deselected. The failure classifier checks the ten
+  codes and details in `eval/fixtures/syn001_manifest.yaml`. The DNS detail
+  now matches `dns_failure` while the code remains `F03_DNS_NXDOMAIN`.
+- Offline connectors exercise confirmed blacklisted, reported, suspected,
+  not found and unknown. Database fixtures independently check the five
+  status/source pairs in detail, CSV and parsed XLSX. Unknown has no source.
+  These checks do not depend on external reputation feeds.
+- A newer archive response with conflicting IP, ASN, registrar and TLS issuer
+  retained the historical IP separately. Current DNS, MX, hosting, registration,
+  domain age, TLS fields, sources and timestamp were checked in detail.
+  Both exports retained the current IP and ASN. Graph checks cover missing,
+  empty and populated history and denial outside the district.
+
+## P1 joined intake and registry
+
+Working tree over `66de49f` on Windows. The disposable Docker lab uses PostgreSQL,
+OPA and synthetic complaints. No live collection or external model calls are needed.
+
+- `python scripts/b7_api_lab.py --intake` passed 10 tests in 174.11 seconds.
+  In `apps/api/tests/test_phase12_intake_attribution_registry.py` six API cases
+  cover English, Tamil and mixed narratives with CSV and XLSX each going first.
+  The initial import accepted two complaints, counted one duplicate and rejected
+  row 4. Replaying in the other format accepted zero, counted three duplicates
+  and rejected the same malformed row.
+- Extraction checks compare source slices with extracted values. The API cases
+  verify a persisted narrative payment span, masked victim mentions, absence of
+  the victim email from the registry, and distinct complaint counts following
+  attribution and correction. Attribution uses a deterministic synthetic model.
+- The six registry states are seeded to exercise filtering. The shared email
+  reaches previously reported through actual ingestion. The second district sees
+  one linked complaint and cannot access the first district's private indicator.
+  Statewide scope sees three distinct complaints. This checks visibility and
+  counts, without asserting every lifecycle transition.
+- `python scripts/b7_api_lab.py --intake-live` passed both Chromium cases
+  with local Keycloak and the production web build. English started with CSV
+  and Tamil with XLSX. Both downloaded rejection reports identified row 4 and
+  the missing narrative without the victim email. The first batch queued four
+  distinct operations matching two URLs and two domains. Replay queued none.
+  This exercise ends at enqueue. Collector completion is a separate P1 gate.
+- Earlier browser runs exposed incorrect test assumptions about permitted
+  synthetic hosts, saved column mappings and URL/domain fan-out. The final
+  fixtures use the existing allowed hosts and follow the API confirmation flag.
+  TypeScript, Ruff and 43 Vitest regressions passed.
+
+## B4 synthetic reconciliation
+
+[Recorded drill output](b4_synthetic_reconciliation.json) covers the working tree
+over `66de49f` on Windows with isolated Docker services, local volumes, synthetic
+JWTs and real OPA. The first run stopped on an unwritable evidence volume.
+The successful run initialized the new mount for the non-root API account.
+
+- `python scripts/b4_recovery_drill.py --cadence-seconds 0.25` passed on
+  `0012_review_snapshot`. Full and differential pgBackRest backups, archived
+  WAL and an encrypted restic snapshot restored 20/20 acknowledged complaints
+  while excluding the later change. RPO was 16.194 s against 900 s and RTO was
+  34.801 s against 14,400 s. The restored database accepted a new write.
+- A separate host implementation read the source and restored events in
+  read-only transactions. Both original rows matched in count, chain tip and
+  full-row SHA-256. After validation the chain held 11 events with the original
+  prefix intact. The writer could not update, delete or truncate history.
+  The application detected a rolled-back mutation on the disposable restore.
+- Six role checks, authorized synthetic PII decryption, historical evidence
+  signature, approval history and all six downloaded document digests passed.
+- `python -m pytest -o addopts= -q tests/security/test_b4_contracts.py tests/security/test_b4_reconciliation.py`
+  passed 18 tests including altered IDs, sequence changes, truncation and broken links.
+
+The source anchor came from the same disposable exercise. Independent site
+records, human review of the pilot discrepancy, off-host recovery and operator
+sign-off remain outstanding. Earlier drill reports are retained separately.
+
+## CA-03 evidence viewer and downloads
+
+Working tree over `66de49f` on Windows. Run
+`python scripts/b7_api_lab.py --evidence-live` with the project virtual environment.
+All five Chromium cases in `apps/web/live/evidence.spec.ts` passed against the
+production web build, local API, disposable PostgreSQL, Keycloak, OPA and a
+temporary local evidence store. The lab signs synthetic desktop and mobile PNG
+manifests with an ephemeral key. No third-party collection or site data is needed.
+
+| Fixture | Manifest | Verification | Viewer and desktop download |
+| --- | --- | --- | --- |
+| Trusted | 200 | Valid | Rendered at 60 px natural width. Saved PNG matched the fixture SHA-256 and filename. Response used no-store and nosniff. |
+| Missing desktop object | 409 | Invalid | No preview or download control. Direct read returned 409. |
+| Quarantined screenshots | 200 | Valid bytes | Both screenshots withheld. Direct read returned 404. |
+| Same-length damaged desktop object | 409 | Invalid | No preview or download control. Direct read returned 409. |
+| Other district | 403 | 403 | Indicator returned 403. No preview or download control. Direct read returned 403. |
+
+The quarantine case separates integrity from release permission. A valid signature
+does not grant download access. Denied reads returned JSON errors without file bytes.
+After a successful trusted download, Playwright injected a connection reset on
+one subsequent read. The viewer cleared the cached preview and verification badge
+and disabled the download button. TypeScript and all 43 Vitest checks passed.
+These results cover local storage. Remote object storage and deployment sign-off
+are separate checks.
+
+## PA-01 and RV-01 legacy review replay
+
+Tested the working tree over `66de49f` with synthetic records on Windows and
+disposable Docker services. Apply migration `0012_review_snapshot` before
+starting the updated API. Older rows retain their recorded decision, actor and
+time. Their original selections cannot be reconstructed from current scores.
+Duplicate detection covers new snapshots for the same assessment and reviewer,
+including reordered flag and evidence lists. A record without a workflow may
+still receive a distinct follow-up decision.
+
+- `python scripts/b7_api_lab.py --out01` passed 15 tests with 7 warnings using disposable PostgreSQL and OPA.
+  Phase 11 checks unresolved P08 in detail and CSV, rejected unsourced confirmation
+  (422), duplicate submission (409), denied out-of-scope access (403), and hidden
+  history for analysts. Phase 15 checks persisted review decisions and the
+  latest flag choices and evidence reference.
+- In `apps/web`, `node node_modules/typescript/bin/tsc --noEmit` passed and
+  `node node_modules/vitest/vitest.mjs run --maxWorkers=2` passed 43 tests
+  across 11 files, including bilingual history and the P08 source guard.
+- `python scripts/b7_api_lab.py --dashboard-live` passed DS-01 in Chromium
+  with local Keycloak. Both English and Tamil showed the confirmed decision
+  and unavailable legacy details. The initial CF-01 configuration preview
+  failed before publication. After adding an explicit preview response assertion,
+  a fresh run passed both DS-01 and CF-01, including publish and rollback.
+  The initial failure remains unexplained.
+- The broader payment matrix, release image rebuild and site rollout remain separate.
+
 ## Joined graph and release evidence
 
 **Passed locally.** The [sanitized evidence record](registered_release_evidence.json) identifies the base revision, browser spec digest, running container images, checks and six SHA-256 values. The run used the working tree over `f35283e`, the B6 API image for both API and core worker, and the production-candidate enclave. This record is an unsigned test summary. The B1 signature exercise used a different API build.
@@ -20,6 +216,19 @@ $env:TRACE_B6_IMAGE='1'
 .\.venv\Scripts\python.exe -X utf8 -B scripts/b7_api_lab.py --graph
 .\.venv\Scripts\python.exe -X utf8 -B -m pytest -o addopts= -q tests/security/test_registered_evidence.py
 ```
+
+## B4 offline comparison
+
+Windows working tree over `66de49f`, isolated synthetic fixtures only. Run from the repository root with the virtual environment active.
+
+```powershell
+python -B -m pytest -o addopts= -q tests/security/test_b4_reconciliation.py tests/security/test_b4_contracts.py tests/security/test_registered_evidence.py
+python -B -m scripts.b4_compare retained.jsonl restored.jsonl after.jsonl
+```
+
+The selected suites passed 37 tests in 6.62 seconds. The second line illustrates usage with separately provided exports. No site history was accessed. Use one UTF-8 JSON object per line from the same UTC, read-only query used by `scripts/b4_recovery_drill.py::audit_snapshot`, ordered by sequence number. Preserve every column. Keep raw exports outside Git and confirm the retained copy's independent provenance before comparing.
+
+The first input is the separately retained history at the restore cutoff. The second is the recovered history before validation writes. The third follows a controlled audit append. The tool verifies each chain, matches every original row and tip, requires an exact initial restore and requires the final export to extend that prefix. A mismatch exits unsuccessfully. Successful output includes counts and hashes only, plus the comparison result. Separate files alone cannot establish independent custody, attribute the append to an operator, or substitute for reviewer and site-owner approval.
 
 ## B6 synthetic performance qualification
 
@@ -60,6 +269,73 @@ The final corpus upload took 50.972 s. All three setup tests passed, including c
 Both dashboard Playwright scenarios passed. The browser lab used its own two-case fixture, Keycloak and the working-tree API. Clicking through to the localized complaint ID and matching record took 325/207 ms in English and 266/162 ms in Tamil for pending/confirmed records. These are smoke checks, not percentile estimates.
 
 The initial load tests overlapped with other lab activity. The HTTP service now excludes the pytest-only NullPool setting and checks that pooling is enabled before timing. Compose defaults to four API processes, configurable via TRACE_API_WORKERS. Only parsed static whitelist content is cached. Changes to the file invalidate the parsed value and database decisions remain live.
+
+### B6 combined local run
+
+Working tree over `66de49f` on Docker Desktop Linux/amd64. Local image IDs were `sha256:deb4aede8af389dc7809162b62b6206ebc7fc968576e7e3ad4573826cf01537f` (API) and `sha256:2f39ec63338843f66bde15b4b0078c8aff18e204dcebac6a22ea61cb6df1183d` (enclave). Both use cached dependencies with source overlays. Neither has release signatures.
+
+With the same cached dependencies and active virtual environment, run from the repository root.
+
+```powershell
+docker build --network=none --pull=false --target enclave -t trace-worker-enclave:b6-local -f scripts/b6-candidate.Dockerfile .
+docker build --network=none --pull=false --target api -t trace-api:b6-local -f scripts/b6-candidate.Dockerfile .
+$env:B6_WAVES='5'
+python -X utf8 -B scripts/b7_api_lab.py --b6-combined
+python -X utf8 -B scripts/b6_soak.py --recovery
+```
+
+All three benchmark tests passed. The confirmed synthetic upload took 21.856 s, with 9,900 accepted, 50 rejected, 50 duplicates and zero added on replay. The corpus was loaded before timing HTTP reads. Separate internal Docker networks shared host resources during the 420-second Locust run and the five capture waves. The recovery lab also overlapped this run. The four worker control tests passed on retry in a fresh directory after Windows denied a sandbox file rename.
+
+The recovery lab used one enclave signer. The slow synthetic page produced signed F04_TIMEOUT, then a new job succeeded. A bounded burst to the internal health endpoint reached the unchanged proxy limit and returned HTTP 429 with "Rate limit exceeded". The next signed browser result carried F08_HTTP_4XX_FORBIDDEN and `http_429`. After 61 seconds the same worker returned HTTP 200 with artifacts and a manifest hash. This reproduces a possible cause of the earlier unpaced F08. Its original status is unknown. These checks use fresh jobs and do not demonstrate automatic retry.
+
+All 50 signed captures completed in 299.48 s across ten workers (2–8 jobs each). Capture p95 reached 22.514 s and maximum 22.793 s against the 90 s ceiling. Twenty users made 6,389 successful detail reads with zero failures. English had 3,195 reads at 155.69 ms p95 and Tamil had 3,194 at 152.60 ms p95. Both passed the 500 ms threshold. Maximum latency reached 2,105 ms. These measurements cover API language headers only. The capture driver finished during the HTTP run. A subsequent overlap assertion in the harness was linted but has not been rerun under load. Site acceptance remains open.
+
+### B6 hackathon rehearsal
+
+The repeat run on Docker Desktop used the same two local image digests and commands listed above. The new overlap assertion passed. All 19 release and worker controls and all three benchmark tests passed. The 10,000-row upload took 18.625 s with 9,900 accepted, 50 rejected, 50 duplicates and no additions on replay.
+
+Ten workers completed all 50 signed captures in 296.06 s (3–8 per worker, p95 10.861 s, maximum 13.436 s). The 420-second run with 20 simulated analysts produced 3,184 English and 3,183 Tamil API reads with no failures. English p95 was 115.91 ms and Tamil p95 was 116.95 ms. These timings measure language headers on the detail API, excluding browser rendering. The separate recovery run passed both signed timeout and HTTP 429 cases with successful follow-up captures.
+
+Present these as synthetic demo results. Worker signatures authenticate job results. Release image signatures remain unverified. Site acceptance requires a representative Linux runner and replacing the local candidate selections in `scripts/b7_api_lab.py` and `scripts/b6_soak.py` with verified final digest references before repeating the tests.
+
+## B2 local multisite recovery
+
+**Local read recovery passed. Site promotion remains open.** The [sanitized results](b2_synthetic_recovery.json) record an unattended run of `python -B scripts/b2_lab.py` over working tree base `66de49f`. Two disposable Ceph Squid 19.2.7 clusters used separate disk-backed Docker volumes, TLS and a private network on one host. The command exited 0. A previous 19.2.7 run stopped during cold startup before the recovery probe. Its cause remains unknown. Startup diagnostics now cover both restarts. This is a local replication and read-recovery test. It cannot establish site independence or production readiness.
+
+| Check | Result |
+| --- | --- |
+| Source Object Lock | Versioning enabled. An upload without retention headers received at least the one-day COMPLIANCE default. |
+| Legal hold vs retention | Deletion of an expired version was denied while held and succeeded after release. The original unheld version still denied deletion while retained and remained readable. |
+| Native replication | Both versions of one key arrived with distinct IDs and SHA-256 digests. One was held for a two-day retention period, the other unheld with one-day retention. Elapsed time from writing the pair to observing both was 103.6 s in the final run. |
+| Cold read recovery | Stopped the primary, restarted the standby from disk, and verified 2/2 original version URIs, bytes, hold states and deadlines. A cross-version digest failed as expected. |
+| Default policy | Both endpoints passed the worker policy check after the read-only transition and restart. The standby passed again after a second restart with the source offline. |
+
+The 19.2.3 negative control recovered both versions but failed both standby policy checks even with an extra 65 seconds before transition. Its bucket instance export omitted `obj_lock`. Compare `RGWBucketInfo::dump` and `decode_json` in [19.2.3](https://github.com/ceph/ceph/blob/v19.2.3/src/rgw/rgw_common.cc) and [19.2.7](https://github.com/ceph/ceph/blob/v19.2.7/src/rgw/rgw_common.cc). With 19.2.7 both metadata exports contained the same one-day COMPLIANCE rule. The lab configures only the source. Existing deployments need separate checks for previously synchronized buckets before any promotion.
+
+The worker now checks versioning and the required minimum before startup. Hold changes require a confirmed retention deadline before submission. Deploying the worker changes requires rebuilding the application images and granting the worker read access to versioning and lock configuration. The persistent demo images were left unchanged.
+
+Run `python -B -m pytest -o addopts= -q libs/trace_evidence/tests tests/security apps/worker-core/tests/test_b6_controls.py`. The final synthetic suite passed 115 tests in 45.38 s, including delayed and missing replica rules. Follow the [operator runbook](runbooks/phase10.md#b2-local-multisite-exercise) for the remaining evidence.
+
+## B1 local release recheck
+
+Working tree over `66de49f`. **Partial. Production promotion remains on hold.** This run used the packaged B6 local pair from the combined rehearsal. No live complaint, site registry, operator signing key or cluster was used.
+
+| Check | Observed result |
+| --- | --- |
+| Strict runtime | `python -B scripts/b1_lab.py` exited 1 as expected because Docker Desktop has no runsc handler. |
+| Local runtime | `python -B scripts/b1_lab.py --synthetic --demo-images` passed both Linux/amd64 runc isolation probes. The demo flag requires synthetic mode. |
+| Ephemeral registry | Cosign 2.4.3 verified both manifests and rejected the unrelated key for each. Skopeo 1.18.0 exported the two OCI images. Synthetic signing omitted transparency-log publication. |
+| Offline install verification | With container networking disabled, the archive signature, checksums, image inventory, digests and platforms passed. Wrong key, appended bytes, arm64 target and reuse of an existing destination were rejected. The original verified inventory remained intact. No images were installed at a site. |
+| Linux deployment checks | WSL Ubuntu, Helm 3.17.3, OPA 17/17, 62 state and 63 district resources validated. OpenTofu fresh-cache init and validation passed. Offline Ansible lint had zero failures or warnings. Both local NATS message flows passed and three unauthorized publishes were denied. |
+| Security regression | `python -B -m pytest -o addopts= -q tests/security` passed 76 tests in 36.72 s. Ruff and shell syntax checks passed. |
+
+The synthetic registry digests were `sha256:aa7518a5854c46ae3faca0aabb450a37f4ceea585d6f4ab464a89bcfb2452079` for API and `sha256:3b4d20349998547126a75555e004b905bac6a30f694fe58d9f8ddc818eab1070` for enclave. These are converted OCI digests. Temporary keys and registry resources were discarded. This record is an unsigned summary.
+
+The first deployment check detected a stale chart copy of the notice override policy. The proxy copy also lacked destination checks. Both were synchronized with the reviewed source paths. The renderer now checks the actual policy, proxy, NATS and Keycloak ConfigMaps for missing, additional or changed entries. Both profiles passed on rerun. The release builder invokes these checks before bundling.
+
+The unpacked Linux amd64 AWS 5.100.0 provider matched `h1:zef23ac/YWw9O2FepFWRs+my9iWWUkniL4dT4LnCKjU=` under lock SHA-256 `1feac5eca0d6eb17e78880673e47954dd6ee3210e1a0ef5c761ac9342b0f346d`. A different cached ZIP failed the lock check and was excluded. No lock pin was changed. OpenTofu reported an unauthenticated local installation. Hash agreement and cached tool checks do not establish independent provenance. The WSL host did not demonstrate a physical air gap.
+
+Use `bash scripts/validate_mirror.sh "$PROVIDER_MIRROR"` and `python3 scripts/test_broker_acl.py` on the prepared Linux runner. The protected workflow now requires the mirror directory and builds its own filesystem-only configuration. It records provider metadata and tool hashes without host paths. The local checks did not run the protected CI workflow, server-side dry-runs, full clean release build or independent signing. These still need the approved runner, tool inventory, model pins, keys and two site contexts.
 
 ## B1 synthetic Linux qualification
 
@@ -197,7 +473,7 @@ Working tree based on `f35283e`, with migration `0011_mention_input_url`. The [f
 
 > **Verdict: `CONDITIONAL GO` — Prototype / Hackathon Demo Ready; Site Infrastructure Pending for Production**
 >
-> - **District/State Production Go-Live**: **NO-GO (HOLD)** until target-site Linux `runsc` enclave isolation (`B1`), Ceph RGW Object Lock (`B2`), hashed local GPU model archives (`B3`), pilot DB audit-chain repair apply & state DR drill (`B4`), multi-node HA failover (`B5`), bare-metal Locust `p95 < 500ms` soak (`B6`), and live Keycloak+Temporal+NATS+Playwright UI qualification without `scripts/b76_worker.py` (`B7.6`) are completed and signed off by site owners.
+> - **District/State Production Go-Live**: **NO-GO (HOLD)** until target-site Linux `runsc` enclave isolation (`B1`), Ceph RGW Object Lock (`B2`), hashed local GPU model archives (`B3`), independent pilot audit reconciliation & state DR drill (`B4`), multi-node HA failover (`B5`), bare-metal Locust `p95 < 500ms` soak (`B6`), and live Keycloak+Temporal+NATS+Playwright UI qualification without `scripts/b76_worker.py` (`B7.6`) are completed and signed off by site owners.
 > - **Functional & Compliance Candidate**: **GO** — `125/126` Section 6.1–6.12 acceptance items `VERIFIED` (only `6.12.8` air-gapped live GPU inference `PENDING`), `E2E-01` (EN & TA) and `E2E-02` joined API/DB/OPA/LibreOffice runs `PASS`, `mypy --strict libs` (55 files) & `mypy libs apps scam-range` (178 files) clean, `ruff` clean (`259` files), `libs/` coverage `86.78%` (`>= 80%`), `OPA 17/17`, `check-licenses 154/154` (0 disallowed), and `eval/run_eval.py` offline 2,000-sample gate `PASS`.
 
 ---
@@ -212,7 +488,7 @@ Working tree based on `f35283e`, with migration `0011_mention_input_url`. The [f
 | **B2** | state | **Open** | Requires production Ceph RGW S3 Object Lock policy and multi-site replication. |
 | **B3** | district | **Open** | `eval/run_eval.py` (`offline_deterministic_eval`) `PASS` (`2000` samples). `models/manifest.yaml` keeps `Qwen3-14B`, `Qwen2.5-VL-7B-Instruct`, and `Qwen3-32B` with `weights_sha256: null` fail-closed pending packaged GPU weights. |
 | **B3** | state | **Open** | Requires target GPU host with hashed `Qwen3-32B` / `Qwen2.5-VL-7B-Instruct` archives and live `--llm-base-url` evaluation. |
-| **B4** | district | **Partial** | Disposable drill `PASS` (`RPO=6.228s <= 900s`, `RTO=23.96s <= 14400s`, `3/3` SHA-256, `pgcrypto` decrypt, `D-F05` 31-row copy repaired `valid=true`, `trace_audit_writer` UPDATE denied). Pilot DB `scripts/repair_audit_chain.py APPLY=1` remains an operator step. |
+| **B4** | district | **Partial** | Disposable drill `PASS` (`RPO=6.228s <= 900s`, `RTO=23.96s <= 14400s`, `3/3` SHA-256, `pgcrypto` decrypt, `D-F05` 31-row copy repaired `valid=true`, `trace_audit_writer` UPDATE denied). Preserve the original history for independent review.
 | **B4** | state | **Open** | Requires operator-approved backup/restore drill and audit-chain verification on target state production cluster. |
 | **B5** | state | **Open** | Single-node Windows host cannot validate multi-node HA failover across PostgreSQL, Temporal, NATS JetStream, Valkey, Keycloak, and OpenBao. |
 | **B6** | district | **Partial** | 10k XLSX ingest `< 120s` `PASS` (`177.39s` full pytest incl. XLSX gen + duplicate re-upload + lookalikes), extraction `0.971 ms`/complaint (`< 50 ms`), `E2E-01` EN/TA & `E2E-02` `PASS`. Steady-state `GET /v1/indicators/{id}` `p95` = `1622.5 ms` (EN) / `1008.7 ms` (TA) on WSL2 bind-mount (`> 500 ms` NFR); bare-metal Locust pending. |
@@ -309,7 +585,7 @@ Full item-by-item checkboxes reside in [TRACE_COMPLETION_TRACKER.md](TRACE_COMPL
 1. **B1 (`runsc` & Supply Chain)**: Deploy Linux enclave with gVisor (`--runtime=runsc`), run full `bandit`/`semgrep`/`gitleaks`/`trivy`/`syft`/`grype` + Cosign signing on release tags, and verify air-gapped image verification.
 2. **B2 (Ceph RGW Object Lock)**: Provision WORM S3 Object Lock buckets and confirm retention/legal-hold compliance policy + replication.
 3. **B3 (Local GPU Models)**: Package approved `Qwen3-14B`, `Qwen2.5-VL-7B-Instruct`, and `Qwen3-32B` weights via `scripts/package_model.sh`, record real SHA-256 hashes & reviewer sign-off in `models/manifest.yaml`, and execute `eval/run_eval.py --llm-base-url ...` with external egress disabled (`6.12.8`).
-4. **B4 (Pilot Repair & State DR)**: Operator runs `scripts/repair_audit_chain.py` with `APPLY=1` on the pilot DB (post-snapshot) and completes a state production backup/restore drill.
+4. **B4 (Pilot reconciliation and state recovery)** requires independent review of preserved source records against separately retained evidence, documentation of any discrepancies and a signed target-site restore exercise.
 5. **B5 (State HA)**: Execute multi-node failover tests across PostgreSQL, Temporal, NATS JetStream, Valkey, Keycloak, and OpenBao on independent failure domains.
 6. **B6 (Bare-Metal Load)**: Run `tests/load/locustfile.py` against bare-metal Linux (confirm `GET /v1/indicators/{id}` `p95 < 500 ms`; optimize whitelist YAML caching if still elevated) and 10-worker enclave capture soak.
 7. **B7.6 (Live Multi-Container UI)**: Execute `apps/web/live/b76.spec.ts` against live Keycloak + Temporal + NATS + production `worker-core` & `worker-enclave` (removing `scripts/b76_worker.py` shortcut).

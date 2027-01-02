@@ -1,4 +1,11 @@
-# Fast, isolated performance comparison on the existing production dependency set.
-FROM trace-api:production-candidate
-COPY apps/api/src/trace_api/services/ingest_service.py /workspace/apps/api/src/trace_api/services/
-COPY apps/api/src/trace_api/routes/verification_notices.py /workspace/apps/api/src/trace_api/routes/
+# Include working-tree sources on the cached production dependency sets.
+FROM trace-worker-enclave:production-candidate AS enclave
+COPY libs /workspace/libs
+COPY apps/worker-enclave/src /workspace/apps/worker-enclave/src
+
+FROM trace-api:production-candidate AS api
+COPY libs /workspace/libs
+COPY apps/api/src /workspace/apps/api/src
+COPY apps/api/db /workspace/apps/api/db
+COPY apps/worker-core/src /workspace/apps/worker-core/src
+COPY config /workspace/config

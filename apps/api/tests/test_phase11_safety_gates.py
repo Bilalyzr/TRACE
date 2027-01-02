@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import time
 from datetime import UTC, datetime, timedelta
@@ -480,7 +481,16 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
                     verification_status="pending",
                     unit="cyber-chennai",
                     district="chennai",
-                    rationale=base_rationale,
+                    rationale={
+                        **base_rationale,
+                        "overall": {
+                            **base_rationale["overall"],
+                            "flags": [
+                                {**flag, "id": "P08"} if flag["id"] == "P01" else flag
+                                for flag in base_rationale["overall"]["flags"]
+                            ],
+                        },
+                    },
                 ),
                 Assessment(
                     id=uuid4(),
@@ -632,6 +642,8 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
         ) as client:
             # 1. Verify all 7 evidence trust states
             ok_rec = (await client.get(f"/v1/indicators/{ind_ok}", headers=analyst_h)).json()
+            assert ok_rec["illegal_unauthorised_gateway"] == "Requires Verification"
+            assert "P08" in ok_rec["payment_red_flags"]
             assert ok_rec["evidence_status"] == EvidenceStatus.AVAILABLE_VERIFIED.value, ok_rec.get(
                 "evidence_integrity_error"
             )
@@ -665,6 +677,9 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
             csv_resp = await client.get("/v1/exports?format=csv", headers=analyst_h)
             assert csv_resp.status_code == 200
             rows = list(csv.DictReader(io.StringIO(csv_resp.text)))
+            legacy_csv = next(r for r in rows if r["indicator_id"] == str(ind_ok))
+            assert legacy_csv["illegal_unauthorised_gateway"] == "Requires Verification"
+            assert not legacy_csv["gateway_unauthorised_source"]
             early_csv = next(r for r in rows if r["indicator_id"] == str(ind_early))
             assert early_csv["action_recommended"] == "verify"
             ord_csv = next(r for r in rows if r["indicator_id"] == str(ind_ord))
@@ -727,6 +742,16 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
             assert overlap_flag.status_code == 422
 
             # Valid verification preserves AI C05/C06 separately from modified category
+            unsupported = await client.post(
+                "/v1/verifications",
+                headers=sup_h,
+                json={
+                    "assessment_id": str(ass_ok),
+                    "decision": "confirmed",
+                    "confirmed_flags": ["P08"],
+                },
+            )
+            assert unsupported.status_code == 422
             good_ver = await client.post(
                 "/v1/verifications",
                 json={
@@ -740,11 +765,31 @@ async def test_p11_evidence_trust_binding_stale_block_and_review_integrity(
                 headers=sup_h,
             )
             assert good_ver.status_code == 200, good_ver.text
+            review = json.loads(good_ver.request.content)
+            for headers, code in ((analyst_h, 403), (other_h, 403), (sup_h, 409)):
+                replay = await client.post("/v1/verifications", headers=headers, json=review)
+                assert replay.status_code == code, replay.text
+            path = f"/v1/assessments/{ass_ok}/explain"
+            assert (await client.get(path, headers=other_h)).status_code == 403
+            assert (await client.get(path, headers=analyst_h)).json()["review_history"] == []
+            history = (await client.get(path, headers=sup_h)).json()["review_history"]
+            assert len(history) == 1
+            item = history[0]
+            assert item["reviewer"] == "usr-p11-sup" and item["verified_at"]
+            assert item["verification_id"] == good_ver.json()["verification_id"]
+            assert item["capture_id"] == str(cap_ok.id)
+            assert item["decision"] == "confirmed" and item["remarks"] == review["remarks"]
+            assert item["snapshot"]["legacy_p08"] is True
+            assert item["snapshot"]["prior_triggered_flags"] == ["P08"]
+            assert item["snapshot"]["confirmed_flags"] == ["P01"]
+            assert item["snapshot"]["supporting_evidence_ids"] == [art_ok.sha256]
+            assert "request_sha256" not in item["snapshot"]
             ok_after = (await client.get(f"/v1/indicators/{ind_ok}", headers=analyst_h)).json()
             assert ok_after["website_type_ai"] == "Job/recruitment site"
             assert ok_after["fraud_type_ai"] == "Suspected fake job/recruitment"
             assert ok_after["fraud_type_verified"] == "upi_qr_payment_scam"
             assert ok_after["reviewer_remarks"] == "Synthetic evidence reviewed"
+            assert ok_after["illegal_unauthorised_gateway"] == "Requires Verification"
 
             # Verify FK capture_id persisted on verification row
             async with sm() as check_sess:

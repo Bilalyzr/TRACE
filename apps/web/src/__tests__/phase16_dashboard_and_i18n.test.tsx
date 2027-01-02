@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,7 +40,7 @@ vi.mock('@/api/client', async () => {
       listIndicators: mocks.listIndicators,
       listAlerts: mocks.listAlerts,
       getIndicator: mocks.getIndicator,
-      explainAssessment: mocks.explainAssessment,
+      getExplainFlags: mocks.explainAssessment,
       getTimeline: mocks.getTimeline,
     },
   };
@@ -235,5 +235,26 @@ describe('Phase 16 Dashboard DS-01, EN/TA parity & Section C UI parity (6.9.3)',
     expect(screen.getAllByText('Synthetic evidence reviewed').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/60%/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByTestId('section-c')).toHaveTextContent('2027-01-01T10:00:00Z');
+    await screen.findByText('2027.01.01-oracle', { exact: false });
+    const tab = screen.getByRole('tab', { name: i18n.t('workbench.paymentRiskTable') });
+    fireEvent.keyDown(tab, { key: 'Enter' });
+    const panel = await screen.findByRole('tabpanel', { name: i18n.t('workbench.paymentRiskTable') });
+    const expected = {
+      paymentModes: 'upi_qr',
+      paymentGatewayStatus: 'Not Identified',
+      gatewayDomain: '—',
+      beneficiaryInfo: 'Visible',
+      anonymousTransfer: i18n.t('common.yes'),
+      suspiciousPaymentFlag: 'Yes',
+      illegalGateway: 'No',
+      redFlags: '1',
+      paymentRiskPct: '60%',
+      paymentExplanations: 'P01: Anonymous transfer enabled',
+      paymentVerification: i18n.t('desk.confirmed'),
+    };
+    for (const [key, value] of Object.entries(expected)) {
+      const label = within(panel).getByRole('cell', { name: i18n.t('workbench.' + key) });
+      expect(label.nextElementSibling).toHaveTextContent(value);
+    }
   });
 });

@@ -217,7 +217,8 @@ def evaluate_payment_semantics(
     #   Unidentified / unverified mismatch activity   -> "Requires Verification"
     #   Recognized authorized gateway (or none seen)  -> "No" (or "Unknown" if no evidence)
     p08_flag = next((f for f in all_flags if f.get("id") == "P08"), None)
-    unauth_source = str(pay_snap.get("gateway_unauthorised_source") or "").strip() or None
+    source = pay_snap.get("gateway_unauthorised_source")
+    unauth_source = (source.strip() or None) if isinstance(source, str) else None
     raw_status = str(
         pay_snap.get("gateway_unauthorised_status")
         or pay_snap.get("illegal_unauthorised_gateway")
@@ -657,11 +658,19 @@ def build_section_c_projection(
     dom_obs_merged: dict[str, Any] = {}
     dom_records: dict[str, Any] = {}
     dom_sources: list[str] = []
+    current_dns_at = None
     for do in dom_observations:  # oldest -> newest so latest wins
         p = dict(do.payload or {})
         raw_det = p.get("details")
         det: dict[str, Any] = raw_det if isinstance(raw_det, dict) else {}
         merged_p = {**det, **{k: v for k, v in p.items() if k != "details"}}
+        if do.observation_type == "historical_dns":
+            # A later history lookup must not refresh or replace current infrastructure.
+            history = merged_p.get("historical_ips") or merged_p.get("historical_dns_ip")
+            if isinstance(history, list) and history:
+                dom_obs_merged["historical_ips"] = history
+            continue
+        current_dns_at = do.observed_at
         dom_obs_merged.update({k: v for k, v in merged_p.items() if v not in (None, "", [], {})})
         if isinstance(p.get("records"), dict):
             for rk, rv in p["records"].items():
@@ -765,7 +774,7 @@ def build_section_c_projection(
         else None
     )
     human_ver_status = assessment.verification_status if assessment is not None else "pending"
-    domain_intel_ts = format_utc_z(dom_observations[-1].observed_at) if dom_observations else None
+    domain_intel_ts = format_utc_z(current_dns_at) if current_dns_at else None
 
     return {
         "indicator_id": str(indicator.id),

@@ -51,7 +51,7 @@ from trace_evidence import (
     build_and_sign_manifest,
     sign_nats_envelope,
 )
-from trace_scoring import RiskLevel, RiskScoringEngine, parse_ruleset_yaml
+from trace_scoring import RiskLevel, RiskScoringEngine, load_ruleset, parse_ruleset_yaml
 
 _MANIFEST_PATH = Path(__file__).resolve().parents[3] / "eval" / "fixtures" / "syn001_manifest.yaml"
 
@@ -157,10 +157,18 @@ def test_ws_a_all_10_failure_fixtures_never_produce_clean_finding() -> None:
                 "error_text": "net::ERR_NAME_NOT_RESOLVED",
             },
             FailureCode.F03_DNS_NXDOMAIN,
-            "dns_nxdomain",
+            "dns_failure",
         ),
     ]
-    for label, kwargs, exp_code, exp_detail in scenarios:
+    path = Path(__file__).resolve().parents[3] / "eval/fixtures/syn001_manifest.yaml"
+    cases = yaml.safe_load(path.read_text(encoding="utf-8"))["ca02_failure_fixtures"]
+    assert len(cases) == len(scenarios) == 10
+    for case, (label, kwargs, exp_code, exp_detail) in zip(cases, scenarios, strict=True):
+        assert case["produces_clean_finding"] is False
+        assert case["http_status"] == kwargs["http_status"]
+        assert case["expected_failure_code"] == exp_code.value
+        assert case["expected_detail"] == exp_detail
+        kwargs["url"] = case["url"]
         code, detail = classify_failure_detail(**kwargs)
         assert code == exp_code, f"{label}: expected {exp_code}, got {code}"
         assert detail == exp_detail, f"{label}: expected {exp_detail}, got {detail}"
@@ -350,7 +358,7 @@ async def test_ws_c_all_16_payment_flags_positive_and_control_pairs() -> None:
     from scam_range.assets import generate_upi_qr_png
 
     # P01 + P13: anonymous/personal QR vs named corporate merchant QR
-    anon_qr = generate_upi_qr_png("upi://pay?pa=anon@okicici")
+    anon_qr = generate_upi_qr_png("upi://pay?pa=synthetic@fixture.invalid")
     corp_qr = generate_upi_qr_png("upi://pay?pa=acmecorp@okicici&pn=Acme+Corp+Pvt+Ltd&mc=5411")
     p01_pos = analyze_payment(site_url="https://a.example.in", images=[anon_qr])
     p01_neg = analyze_payment(
@@ -359,6 +367,8 @@ async def test_ws_c_all_16_payment_flags_positive_and_control_pairs() -> None:
         dom_html='<script src="https://checkout.razorpay.com/v1/checkout.js"></script>',
     )
     assert "P01" in p01_pos.red_flags_triggered and "P13" in p01_pos.red_flags_triggered
+    assert p01_pos.upi_qrs[0].pa == "synthetic@fixture.invalid"
+    assert {"upi", "upi_qr", "qr"} <= set(p01_pos.modes)
     assert "P01" not in p01_neg.red_flags_triggered and "P13" not in p01_neg.red_flags_triggered
 
     # P02: personal savings account vs corporate account
@@ -446,6 +456,15 @@ async def test_ws_c_all_16_payment_flags_positive_and_control_pairs() -> None:
         confirmed_unauthorised_gateway_source="internal_ccw_pg_registry",
     )
     assert "P08" in p08_pos.red_flags_triggered
+    assert "P07" not in p08_pos.red_flags_triggered
+    unsourced = analyze_payment(
+        site_url="https://f.example.in",
+        dom_html='<script src="https://checkout.razorpay.com/v1/checkout.js"></script>',
+        confirmed_unauthorised_gateway=True,
+        confirmed_unauthorised_gateway_source="  ",
+    )
+    assert "P08" not in unsourced.red_flags_triggered
+    assert unsourced.scoring_context["gateway_unauthorised_status"] == "Requires Verification"
     assert p08_pos.scoring_context["gateway_unauthorised_status"] == "Yes"
 
     p09_pos = analyze_payment(
@@ -536,6 +555,29 @@ async def test_ws_c_all_16_payment_flags_positive_and_control_pairs() -> None:
     assert "P16" in p16_pos.red_flags_triggered
     assert "P16" not in p16_neg.red_flags_triggered
 
+    # The configured applicability gates must agree with the passive analyzer.
+    pairs = {
+        "P01": (p01_pos, p01_neg), "P02": (p02_pos, p02_neg),
+        "P03": (out_p03_pos, out_p03_neg), "P04": (out_p03_pos, out_p03_neg),
+        "P05": (p05_pos, p05_neg), "P06": (p06_pos, p06_neg),
+        "P07": (p07_pos, p09_neg), "P08": (p08_pos, unsourced),
+        "P09": (p09_pos, p09_neg), "P10": (p09_pos, p09_neg),
+        "P11": (p11_pos, p11_neg), "P12": (p12_pos, p12_neg),
+        "P13": (p01_pos, p01_neg), "P14": (p14_pos, p14_neg),
+        "P15": (p15_pos, p15_neg), "P16": (p16_pos, p16_neg),
+    }
+    engine = RiskScoringEngine(load_ruleset())
+    for rule, pair in pairs.items():
+        for expected, sample in zip((True, False), pair, strict=True):
+            context = {"payment": sample.scoring_context, "content": {
+                "claimed_entity_known": rule in ("P03", "P04"), "category_known": rule == "P14",
+            }}
+            assessment = engine.score(context)
+            flag = next(f for f in assessment.payment.flags if f.id == rule)
+            assert flag.triggered is expected, (rule, expected, flag)
+            if expected:
+                assert flag.applicable and flag.explanation.strip()
+
     # PA-02 oracle check: P01 (w=3, triggered) + P02 (w=2, untriggered) -> 60%, count=1, High
     oracle_yaml = """
 ruleset: syn001-oracle-v1
@@ -572,11 +614,49 @@ rules:
         }
     )
     assert scored.payment.percentage == 60.0
+    assert scored.payment.raw_percentage == 50.0
+    assert scored.payment.triggered_count == 1
+    assert scored.payment.applicable_count == 2
     assert scored.final_level == RiskLevel.HIGH
     assert [f.id for f in scored.payment.flags if f.triggered] == ["P01"]
     empty_scored = eng.score({"payment": {"info_found": False}})
     assert empty_scored.payment.insufficient_evidence is True
     assert empty_scored.final_level == RiskLevel.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("mode", "text_value", "html"),
+    [
+        ("upi", "Pay via UPI", ""),
+        ("bank_transfer", "Bank account transfer", ""),
+        *[("imps_neft_rtgs", rail, "") for rail in ("IMPS", "NEFT", "RTGS")],
+        ("card", "Debit card", ""),
+        ("card", "Credit card", ""),
+        ("net_banking", "Net banking", ""),
+        ("gateway", "", '<script src="https://checkout.razorpay.com/v1/checkout.js"></script>'),
+        ("wallets", "Digital wallet", ""),
+        ("crypto", "Cryptocurrency", ""),
+        ("crypto", "Virtual digital assets", ""),
+        ("gift_cards", "Pay by gift card", ""),
+        ("gift_cards", "Pay with vouchers", ""),
+        ("payment_links", "Pay at https://checkout.example.in/pay/fixture", ""),
+        ("qr", "Scan QR code to pay", ""),
+        ("international", "International wire transfer", ""),
+        ("other", "Pay now", ""),
+    ],
+)
+def test_payment_mode_families(mode: str, text_value: str, html: str) -> None:
+    result = analyze_payment(
+        site_url="https://fixture.invalid", visible_text=text_value, dom_html=html
+    )
+    assert mode in result.modes
+    assert result.scoring_context["info_found"]
+
+
+def test_payment_mode_unavailable() -> None:
+    result = analyze_payment(site_url="https://fixture.invalid", visible_text="Opening hours")
+    assert not result.modes and not result.red_flags_triggered
+    assert not result.scoring_context["info_found"]
 
 
 # ---------------------------------------------------------------------------
@@ -645,7 +725,10 @@ async def test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields(
     ind_empty = uuid4()
     cap_pos = uuid4()
     ass_pos = uuid4()
-    created_ids = [ind_pos, ind_empty]
+    positive_states = {
+        uuid4(): state for state in ("confirmed_blacklisted", "reported", "suspected")
+    }
+    created_ids = [ind_pos, ind_empty, *positive_states]
     cfg_tok = _tok(
         rsa_priv, sub=f"p13-cfg-{tag}", role="config_admin", unit="hq", district="statewide"
     )
@@ -677,7 +760,27 @@ async def test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields(
                     ),
                 ]
             )
+            for iid, state in positive_states.items():
+                sess.add(
+                    Indicator(
+                        id=iid,
+                        indicator_type="domain",
+                        canonical_value=f"{iid}.test",
+                        blacklist_status=state,
+                        unit="cyber-chennai",
+                        district="chennai",
+                    )
+                )
             await sess.flush()
+            for iid, state in positive_states.items():
+                sess.add(
+                    Observation(
+                        indicator_id=iid,
+                        source="fixture:classification",
+                        observation_type="threat_intel",
+                        payload={"blacklist_state": state, "source": f"Fixture {state}"},
+                    )
+                )
             sess.add(
                 Capture(
                     id=cap_pos,
@@ -728,7 +831,23 @@ async def test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields(
                                 "hosting_provider": "Fixture Host",
                                 "hosting_asn": "AS64512",
                                 "ips": ["192.0.2.10"],
+                                "nameservers": ["ns1.trace-fixture.test"],
+                                "mx_records": ["mail.trace-fixture.test"],
+                                "tls": {"issuer": "Lab CA", "not_after": "2027-05-01T00:00:00Z"},
                             }
+                        },
+                    ),
+                    Observation(
+                        indicator_id=ind_pos,
+                        source="fixture:archive",
+                        observation_type="historical_dns",
+                        observed_at=datetime(2027, 1, 1, 9, 59, tzinfo=UTC),
+                        payload={
+                            "historical_ips": ["192.0.2.99"],
+                            "ips": ["192.0.2.99"],
+                            "hosting_asn": "AS64513",
+                            "registrar": "Archived registrar",
+                            "tls": {"issuer": "Old CA"},
                         },
                     ),
                     Assessment(
@@ -844,6 +963,17 @@ async def test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields(
             assert rec["blacklist_status"] == "not_found"
             assert rec["blacklist_source"] == "Fixture intelligence feed"
             assert rec["domain_age_days"] == 30
+            assert rec["registrar"] == "Fixture Registrar Pvt Ltd"
+            assert rec["hosting_ips"] == ["192.0.2.10"]
+            assert rec["historical_dns_ip"] == ["192.0.2.99"]
+            assert rec["hosting_provider"] == "Fixture Host"
+            assert rec["hosting_asn"] == "AS64512"
+            assert rec["nameservers"] == ["ns1.trace-fixture.test"]
+            assert rec["mx_records"] == ["mail.trace-fixture.test"]
+            assert rec["tls_issuer"] == "Lab CA"
+            assert rec["tls_valid_until"] == "2027-05-01T00:00:00Z"
+            assert rec["domain_intel_timestamp"] == "2027-01-01T09:00:00Z"
+            assert rec["domain_intel_sources"] == ["ti:mock_domain_intel"]
             assert rec["payment_modes"] == ["upi"]
             assert rec["payment_gateway"] == "Not Identified"
             assert rec["gateway_domain"] is None
@@ -875,6 +1005,8 @@ async def test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields(
             assert pos_csv["domain_age_days"] == "30"
             assert pos_csv["blacklist_source"] == "Fixture intelligence feed"
             assert pos_csv["payment_red_flag_count"] == "1"
+            assert pos_csv["hosting_ips"] == "192.0.2.10"
+            assert pos_csv["hosting_asn"] == "AS64512"
             assert float(pos_csv["payment_risk_percentage"]) == 60.0
             assert "P01: Anonymous fund transfer" in pos_csv["payment_red_flag_explanations"]
             assert empty_csv["payment_risk_percentage"] == ""
@@ -892,7 +1024,42 @@ async def test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields(
                 for row in ws.iter_rows(min_row=2, values_only=True)
             ]
             pos_xlsx = next(r for r in xlsx_rows if r["indicator_id"] == str(ind_pos))
+            # B(h) requires the same eleven values in both export formats.
+            for exported in (pos_csv, pos_xlsx):
+                assert exported["payment_modes"] == "upi"
+                assert exported["payment_gateway"] == rec["payment_gateway"]
+                assert exported["gateway_domain"] in (None, "")
+                assert exported["beneficiary_information"] == rec["beneficiary_information"]
+                assert str(exported["anonymous_transfer"]).lower() == "false"
+                assert exported["suspicious_payment_indicator"] == "Yes"
+                assert exported["illegal_unauthorised_gateway"] == "Requires Verification"
+                assert int(exported["payment_red_flag_count"]) == 1
+                assert float(exported["payment_risk_percentage"]) == 60.0
+                assert "P01: Anonymous fund transfer" in exported["payment_red_flag_explanations"]
+                assert exported["human_verification_status"] == "pending"
+            empty_xlsx = next(r for r in xlsx_rows if r["indicator_id"] == str(ind_empty))
+            assert empty_xlsx["payment_risk_percentage"] is None
+            assert empty_xlsx["suspicious_payment_indicator"] == "Unknown"
+            for iid, state in {
+                **positive_states,
+                ind_pos: "not_found",
+                ind_empty: "unknown",
+            }.items():
+                detail = await client.get(f"/v1/indicators/{iid}", headers=ana_h)
+                assert detail.status_code == 200
+                expected_source = {"unknown": None, "not_found": "Fixture intelligence feed"}.get(
+                    state, f"Fixture {state}"
+                )
+                for record in (
+                    detail.json(),
+                    next(r for r in csv_rows if r["indicator_id"] == str(iid)),
+                    next(r for r in xlsx_rows if r["indicator_id"] == str(iid)),
+                ):
+                    assert record["blacklist_status"] == state
+                    assert (record["blacklist_source"] or None) == expected_source
             assert str(pos_xlsx["domain_age_days"]) == "30"
+            assert pos_xlsx["hosting_ips"] == "192.0.2.10"
+            assert pos_xlsx["hosting_asn"] == "AS64512"
             assert pos_xlsx["blacklist_source"] == "Fixture intelligence feed"
             assert str(pos_xlsx["payment_red_flag_count"]) == "1"
             assert "P01: Anonymous fund transfer" in str(pos_xlsx["payment_red_flag_explanations"])

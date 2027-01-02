@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -84,7 +83,8 @@ class ConstrainedLLMClient:
             if grammar:
                 payload["grammar"] = grammar
         elif self.backend == "vllm":
-            payload["guided_json"] = json.dumps(json_schema)
+            del payload["response_format"]
+            payload["guided_json"] = json_schema
         return payload
 
     async def generate_json(
@@ -106,12 +106,14 @@ class ConstrainedLLMClient:
             temperature=temperature,
         )
         t0 = time.perf_counter()
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=self.timeout_seconds, trust_env=False) as client:
             resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
             resp.raise_for_status()
             data = resp.json()
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
+        if len(self.model_hash) == 64 and data.get("model") != self.model_name:
+            raise ValueError("Inference response model does not match the approved model")
         choices = data.get("choices") or []
         content = ""
         if choices:

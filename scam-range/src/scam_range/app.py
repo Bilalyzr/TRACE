@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from pathlib import Path
@@ -198,6 +199,23 @@ def site_14_c() -> str:
         "Apex Gold Returns",
         "Zero-risk digital gold staking with daily payouts.",
     )
+
+
+@app.get("/sites/ca02-{case}")
+async def capture_failure(case: str) -> HTMLResponse:
+    if case == "08":
+        await asyncio.sleep(35)
+    status, body = {
+        "01": (404, "Not found"),
+        "02": (200, "Sign in to your account to continue"),
+        "03": (200, "This account is private."),
+        "04": (200, "Account Suspended"),
+        "05": (403, "Access denied"),
+        "06": (200, "Verify you are human"),
+        "07": (451, "Unavailable in your region"),
+        "09": (200, "This domain has expired."),
+    }.get(case, (503, "Unexpected fixture request"))
+    return HTMLResponse(f"<html><body>{body}</body></html>", status_code=status)
 
 
 @app.get("/sites/syn001-job")

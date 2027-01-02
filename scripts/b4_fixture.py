@@ -260,7 +260,7 @@ async def validate(client, key, expected):
         raise RuntimeError("Audit chain append or rollback failed")
     async with get_app_sessionmaker()() as session:
         revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0008_graph_review":
+        if revision != "0012_review_snapshot":
             raise RuntimeError("Unexpected restored schema revision")
     return {
         "roles": role_results,

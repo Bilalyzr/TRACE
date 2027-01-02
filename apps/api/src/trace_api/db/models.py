@@ -324,6 +324,9 @@ class Assessment(Base):
 
 class Verification(Base):
     __tablename__ = "verification"
+    review_snapshot: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
     assessment_id: Mapped[UUID] = mapped_column(

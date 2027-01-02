@@ -1,8 +1,10 @@
 """Isolated physical PostgreSQL backup, encrypted offsite restore and TRACE integrity drill."""
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -101,6 +103,59 @@ def sql(container, statement):
         DB,
         stdin=statement,
     )
+
+
+def reconcile(rows, anchor=None, *, appended=False):
+    """Independently check the event chain and anchor every stored column."""
+    previous = "0" * 64
+    last = 0
+    digest = hashlib.sha256()
+    if anchor is not None and (
+        type(anchor.get("count")) is not int
+        or anchor["count"] < 1
+        or any(not re.fullmatch("[0-9a-f]{64}", anchor.get(k, "")) for k in ("tip", "rows_sha256"))
+    ):
+        raise ValueError("Invalid audit anchor")
+    count = 0
+    for count, row in enumerate(rows, 1):
+        seq = row["seq_no"]
+        if type(seq) is not int or seq <= last or row["prev_hash"] != previous:
+            raise ValueError(f"Broken audit ordering or link at {seq}")
+        payload = {k: row[k] for k in ("actor", "action", "object_ref", "details")}
+        timestamp = datetime.fromisoformat(row["ts"])
+        if timestamp.tzinfo is None:
+            raise ValueError("Audit timestamp missing timezone")
+        payload["ts"] = timestamp.astimezone(UTC).isoformat(timespec="microseconds")
+        data = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        previous = hashlib.sha256((previous + data).encode()).hexdigest()
+        if previous != row["hash"]:
+            raise ValueError(f"Audit content mismatch at {seq}")
+        digest.update((json.dumps(row, sort_keys=True) + "\n").encode())
+        last = seq
+        if (
+            anchor
+            and count == anchor["count"]
+            and (digest.hexdigest() != anchor["rows_sha256"] or previous != anchor["tip"])
+        ):
+            raise ValueError("Original audit prefix changed")
+    if not count or (anchor and count < anchor["count"]):
+        raise ValueError("Empty or truncated audit history")
+    if anchor and (count > anchor["count"]) != appended:
+        raise ValueError("Unexpected audit length")
+    return {"count": count, "tip": previous, "rows_sha256": digest.hexdigest()}
+
+
+def audit_snapshot(container, anchor=None, *, appended=False):
+    raw = sql(
+        container,
+        """
+        BEGIN READ ONLY;
+        SET LOCAL TIME ZONE 'UTC';
+        SELECT row_to_json(e) FROM audit_event e ORDER BY seq_no;
+        COMMIT;
+    """,
+    )
+    return reconcile([json.loads(line) for line in raw.splitlines()], anchor, appended=appended)
 
 
 def pgbackrest(container, *args):
@@ -328,7 +383,27 @@ REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON TABLE audit_event FROM trace_app;
 """.lstrip(),
         )
         pgbackrest(writer, "backup", "--type=full", "--archive-timeout=60")
+        # Docker creates a root-owned volume. Only initialize its empty mount point.
+        docker(
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--user",
+            "0",
+            "-v",
+            evidence + ":/evidence",
+            "--entrypoint",
+            "chown",
+            "trace-api:latest",
+            "trace:trace",
+            "/evidence",
+        )
         fixture = json.loads(lab.api("seed", evidence))
+        anchor = audit_snapshot(writer)
+        if (anchor["count"], anchor["tip"]) != (fixture["audit_count"], fixture["audit_hash"]):
+            raise RuntimeError("Source audit verifiers disagree")
         os.environ["TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX"] = fixture["trusted_public_key"]
         os.environ["B4_EXPECTED"] = json.dumps(fixture)
         pgbackrest(writer, "backup", "--type=diff", "--archive-timeout=60")
@@ -450,7 +525,15 @@ REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON TABLE audit_event FROM trace_app;
         if sql(restored, "select count(*) from complaint where ncrp_id='B4-POST-TARGET';") != "0":
             raise RuntimeError("Point-in-time recovery included a post-target change")
         tc = max(acknowledged[ref] for ref in recovered_ids)
+        baseline = audit_snapshot(restored, anchor)
         validation = json.loads(lab.api("validate", recovered, restored=True))
+        final = audit_snapshot(restored, anchor, appended=True)
+        validation["independent_audit"] = {
+            "source": anchor,
+            "restored": baseline,
+            "after_validation": final,
+            "original_prefix_preserved": True,
+        }
         sql(
             restored,
             "INSERT INTO complaint(id,external_ref,ncrp_id,unit,district) "

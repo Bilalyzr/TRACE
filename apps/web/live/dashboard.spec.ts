@@ -30,6 +30,16 @@ test('DS-01 scoped bilingual dashboard and empty district', async ({ browser }) 
         key === 'B7_PENDING' ? 'DS-002' : 'B7-north',
       );
       console.log(`B6 ${lang} ${key} click to localized record: ${Date.now() - start} ms`);
+      if (key === 'B7_INDICATOR') {
+        const history = supervisor.locator('details').filter({
+          hasText: lang === 'ta' ? 'மதிப்பாய்வு வரலாறு' : 'Review history',
+        });
+        await history.locator('summary').click();
+        await expect(history.locator('article').first()).toContainText('confirmed');
+        await expect(history).toContainText(
+          lang === 'ta' ? 'பழைய மதிப்பாய்வு விவரங்கள் கிடைக்கவில்லை' : 'Legacy review details unavailable',
+        );
+      }
       await supervisor.goto('/dashboard');
     }
     await supervisor.getByRole('link', { name: /Synthetic payment change/ }).click();
@@ -54,7 +64,10 @@ test('CF-01 publish in English and restore in Tamil with fresh authorization', a
   await expect(editor).toHaveValue(/version:/);
   const original = await editor.inputValue();
   await editor.fill(original.replace(/^version:.*$/m, 'version: ds-fixture-v2'));
+  const preview = page.waitForResponse((r) => r.url().endsWith('/rulesets/dry-run') && r.request().method() === 'POST');
   await page.getByTestId('config-preview').click();
+  const resultPreview = await preview;
+  expect(resultPreview.ok(), await resultPreview.text()).toBeTruthy();
   for (const action of ['publish', 'rollback']) {
     if (action === 'rollback') await page.locator('button[lang="ta"]').click();
     await page

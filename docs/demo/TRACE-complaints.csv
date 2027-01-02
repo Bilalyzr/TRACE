@@ -1,0 +1,4 @@
+Complaint ID,Crime Additional Information,Suspect Details,Complainant Mobile
+SYN-001,Synthetic investment fraud,http://scam-range.test:8099/sites/14-cluster-a,+919999900001
+SYN-002,Synthetic unavailable page,http://scam-range.test:8099/sites/unavailable,+919999900002
+SYN-003,Synthetic related case,http://scam-range.test:8099/sites/14-cluster-b,+919999900003

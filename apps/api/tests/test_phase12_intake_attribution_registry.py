@@ -192,6 +192,9 @@ def test_in01_multilingual_18_types_and_narrative_only_payments(
     ):
         res = extract_indicators(langs[key])
         assert res.language == expected_lang
+        for item in res.indicators:
+            assert item.span_start is not None and item.span_end is not None
+            assert langs[key][item.span_start : item.span_end] == item.raw_value
         vals = {i.canonical_value for i in res.indicators}
         assert "http://trace-fixture.test/job" in vals
         assert "reported@demo" in vals
@@ -396,8 +399,12 @@ def _tok(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("isolated_database")
+@pytest.mark.parametrize("language", ["english", "tamil", "mixed"])
+@pytest.mark.parametrize("first", ["csv", "xlsx"])
 async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
     monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    first: str,
 ) -> None:
     """Live DB + OPA: UP-01/02, IN-01/02, GR-01 (6 statuses, distinct counts, ABAC)."""
     if os.environ.get("TRACE_RUN_INTEGRATION_TESTS") != "1":
@@ -443,7 +450,8 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
             ],
             [
                 f"P12-CH-SYN1-{tag}",
-                manifest["syn_001"]["languages"]["english_narrative"] + f" UPI narr{tag}@okicici",
+                manifest["syn_001"]["languages"][language + "_narrative"]
+                + f" UPI narr{tag}@okicici",
                 "http://trace-fixture.test/job, reported@demo",
                 "victim@demo",
                 "chennai",
@@ -465,7 +473,15 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
                 f"narr{tag}@okicici",
             ]
         )
-        ch_xlsx = _build_xlsx(ch_rows, sheet_name="P12CH")
+        ch_rows.append(ch_rows[1].copy())
+        uploads = {
+            "xlsx": (
+                "p12_ch.xlsx",
+                _build_xlsx(ch_rows, sheet_name="P12CH"),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            "csv": ("p12_ch.csv", _build_csv(ch_rows), "text/csv"),
+        }
 
         # Seed Chennai-only indicator (Madurai has NO linked complaint -> must return 403)
         ch_only_canon = f"https://p12-ch-only-{tag}.example.in/pay"
@@ -508,17 +524,11 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
-            # 1. Upload Chennai XLSX -> accepted=2, rejected=1, duplicate=0
+            # One duplicate within the first upload, then replay in the other format.
             r1 = await client.post(
                 "/v1/ingest/batches",
                 headers=chennai_h,
-                files={
-                    "file": (
-                        "p12_ch.xlsx",
-                        ch_xlsx,
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    )
-                },
+                files={"file": uploads[first]},
                 data={"confirm_schema": "true"},
             )
             assert r1.status_code == 200, r1.text
@@ -526,7 +536,7 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
             batch_ids.append(UUID(b1["batch_id"]))
             assert b1["accepted_count"] == 2
             assert b1["rejected_count"] == 1
-            assert b1["duplicate_count"] == 0
+            assert b1["duplicate_count"] == 1
 
             # Rejection report includes exact row number 4 & malformed ID
             rej = await client.get(
@@ -535,24 +545,19 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
             assert rej.status_code == 200
             assert f"P12-CH-BAD-{tag}" in rej.text and ",4," in rej.text
 
-            # Re-upload exact same XLSX -> accepted=0, duplicate=2
+            assert "narrative" in rej.text.lower()
             r2 = await client.post(
                 "/v1/ingest/batches",
                 headers=chennai_h,
-                files={
-                    "file": (
-                        "p12_ch.xlsx",
-                        ch_xlsx,
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    )
-                },
+                files={"file": uploads["csv" if first == "xlsx" else "xlsx"]},
                 data={"confirm_schema": "true"},
             )
             assert r2.status_code == 200
             b2 = r2.json()
             batch_ids.append(UUID(b2["batch_id"]))
             assert b2["accepted_count"] == 0
-            assert b2["duplicate_count"] == 2
+            assert b2["duplicate_count"] == 3
+            assert b2["rejected_count"] == 1
 
             # Verify Chennai complaints, mentions, victim segregation & distinct counts
             async with sm() as sess:
@@ -571,7 +576,9 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
                 comp_ids.extend(c.id for c in c_rows)
                 syn1_c = next(c for c in c_rows if "SYN1" in c.ncrp_id)
                 assert syn1_c.file_sha256 == b1["file_sha256"]
-                assert syn1_c.source_sheet == "P12CH"
+                assert syn1_c.source_sheet == ("P12CH" if first == "xlsx" else "csv")
+                assert syn1_c.language == language
+                assert "victim@demo" not in syn1_c.narrative_redacted
                 assert syn1_c.source_row_number == 2
 
                 # victim@demo must NEVER appear in indicator table
@@ -606,8 +613,12 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
                 m["is_victim_pii"] and m["context_snippet"] == "[VICTIM_PII_ENCRYPTED]"
                 for m in m_list
             )
-            assert any(m["mention_role"] == "platform_reference" for m in m_list)
+            if language == "english":
+                assert any(m["mention_role"] == "platform_reference" for m in m_list)
             narr_upi_m = next(m for m in m_list if f"narr{tag}@okicici" in m["context_snippet"])
+            token = f"narr{tag}@okicici"
+            start = ch_rows[1][1].index(token)
+            assert narr_upi_m["context_snippet"].endswith(f"@{start}:{start + len(token)}")
             assert narr_upi_m["mention_role"] == "unknown"
             assert narr_upi_m["needs_review"] is True
             assert narr_upi_m["indicator_id"] is None
@@ -663,11 +674,13 @@ async def test_phase12_live_intake_attribution_registry_and_cross_district_abac(
                 assert m_row is not None and m_row.indicator_id is None and m_row.is_victim_pii
 
             # 2. All 6 GR-01 registry statuses queryable
+            assert len(status_ids) == 6
             for st in RegistryStatus:
                 lst = await client.get(
                     f"/v1/indicators?registry_status={st.value}&q={tag}", headers=chennai_h
                 )
                 assert lst.status_code == 200
+                assert all(row["registry_status"] == st.value for row in lst.json())
                 assert any(row["id"] == str(status_ids[st.value]) for row in lst.json())
 
             # 3. Lookalike vs exact check (homoglyph & brand watchlist)

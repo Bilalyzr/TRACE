@@ -101,8 +101,85 @@ def check_state(index, context):
     )
 
 
+SOURCES = {
+    ("trace-core", "trace-policies"): ("policies/authz.rego", "policies/agent_tools.rego"),
+    ("trace-core", "trace-realm"): ("deploy/compose/keycloak/trace-realm.json",),
+    ("trace-core", "trace-nats"): ("deploy/compose/nats/nats-server.conf",),
+    ("trace-enclave", "trace-guard"): ("deploy/compose/mitmproxy/egress_guard.py",),
+}
+
+
+def check_config_maps(index):
+    root = Path(__file__).resolve().parents[1]
+    for (namespace, name), files in SOURCES.items():
+        config = index.get(("ConfigMap", namespace, name), {})
+        data = config.get("data", {})
+        require(not config.get("binaryData"), f"Unexpected binary configuration in {name}")
+        require(set(data) == {Path(f).name for f in files}, f"Unexpected files in {name}")
+        for file in files:
+            path = root / file
+            actual = data[path.name].replace("\r\n", "\n").rstrip("\n")
+            require(actual == path.read_text(encoding="utf-8").rstrip("\n"), f"Drift in {file}")
+
+
+def check_inference(index, profile):
+    def container(name):
+        return index["Deployment", "trace-core", name]["spec"]["template"]["spec"]["containers"][0]
+
+    model = "Qwen3-32B" if profile == "state" else "Qwen3-14B"
+    env = {v["name"]: v.get("value") for v in container("worker-core")["env"]}
+    require(
+        env.get("TRACE_LLM_MODEL") == model
+        and env.get("TRACE_LLM_BACKEND") == "vllm"
+        and env.get("TRACE_LLM_BASE_URL") == "http://qwen:8000",
+        "Worker model mismatch",
+    )
+    services = {"qwen": model, "qwen-vl": "Qwen2.5-VL-7B-Instruct", "tei": "bge-m3"}
+    if profile == "district" and not any(
+        ("Deployment", "trace-core", n) in index for n in services
+    ):
+        return
+    for name, expected in services.items():
+        c = container(name)
+        args = c["args"]
+        flag = "--model-id" if name == "tei" else "--model"
+        require(
+            args.count(flag) == 1 and args[args.index(flag) + 1] == "/models/" + expected,
+            "Nonlocal or wrong model",
+        )
+        if name != "tei":
+            require(
+                args.count("--served-model-name") == 1
+                and args[args.index("--served-model-name") + 1] == expected,
+                "Unexpected served alias",
+            )
+        settings = {e["name"]: e.get("value") for e in c["env"]}
+        require(
+            all(
+                settings.get(k) == "1"
+                for k in (
+                    "HF_HUB_OFFLINE",
+                    "TRANSFORMERS_OFFLINE",
+                    "HF_HUB_DISABLE_TELEMETRY",
+                    "VLLM_NO_USAGE_STATS",
+                    "HF_DATASETS_OFFLINE",
+                )
+            ),
+            "Offline inference flags missing",
+        )
+        require(
+            any(
+                m["mountPath"] == "/models" and m.get("readOnly") is True for m in c["volumeMounts"]
+            ),
+            "Writable or absent model mount",
+        )
+
+
 def validate(docs, profile, context=None):
+    require(profile in ("state", "district", "district-gpu"), "Unknown deployment profile")
     index = {(d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]): d for d in docs}
+    check_inference(index, profile)
+    check_config_maps(index)
     require(len(index) == len(docs), "Duplicate resource")
     core, dmz = "trace-core", "trace-enclave"
     require(any(k == "PostgresCluster" and ns == core for k, ns, _ in index), "Missing database")
@@ -147,7 +224,7 @@ def validate(docs, profile, context=None):
             require(pod["nodeSelector"]["trace.zone"] == "enclave", name)
     require(
         ("Deployment", core, "qwen") in index
-        if profile == "state"
+        if profile in ("state", "district-gpu")
         else ("Deployment", core, "qwen") not in index,
         "Incorrect inference profile",
     )

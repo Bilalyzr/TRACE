@@ -37,7 +37,7 @@ export async function signIn(page: Page, role: string, locale: 'en' | 'ta') {
   await page.goto('/login');
   await page.getByTestId('oidc-login').click();
   await login(page, role);
-  await page.waitForURL('http://127.0.0.1:4187/dashboard');
+  await page.waitForURL('/dashboard');
   await page.locator('button[lang="' + locale + '"]').click();
   await expect(page.locator('html')).toHaveAttribute('lang', locale);
 }

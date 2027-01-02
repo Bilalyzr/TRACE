@@ -218,14 +218,20 @@ async def seed(users):
     key = Ed25519PrivateKey.generate()
     os.environ["TRACE_ENCLAVE_TRUSTED_PUBLIC_KEYS_HEX"] = key.public_key().public_bytes_raw().hex()
     async with get_app_sessionmaker()() as db:
-        for district, role in (("north", "supervisor"), ("south", "analyst")):
+        lab = os.environ.get("TRACE_CA03_LAB") == "1"
+        cases = (
+            ["trusted", "missing", "quarantined", "damaged", "outside"]
+            if lab
+            else ["north", "south"]
+        )
+        for case in cases:
+            district = "south" if case in ("south", "outside") else "north"
+            role = "supervisor" if district == "north" else "analyst"
             uid = users["b7-" + role]
             scope = {"unit": "lab", "district": district}
-            url = f"https://b7-{district}.invalid.in/fixture"
+            url = f"https://b7-{case}.invalid.in/fixture"
             ind = Indicator(id=uuid4(), indicator_type="url", canonical_value=url, **scope)
-            c = Complaint(
-                id=uuid4(), external_ref="B7-" + district, ncrp_id="B7-" + district, **scope
-            )
+            c = Complaint(id=uuid4(), external_ref="B7-" + case, ncrp_id="B7-" + case, **scope)
             db.add_all([ind, c])
             await db.flush()
             cap = Capture(
@@ -253,8 +259,23 @@ async def seed(users):
             entries = []
             for profile, color in [("desktop", "blue"), ("in_mobile", "green")]:
                 buf = BytesIO()
-                Image.new("RGB", (60, 40), color).save(buf, format="PNG")
+                Image.new("RGB", (60 + cases.index(case) if lab else 60, 40), color).save(
+                    buf, format="PNG"
+                )
                 stored = store.write_bytes(buf.getvalue(), namespace="evidence", ext="png")
+                uri, key_ref = stored.storage_uri, stored.storage_key
+                if lab and profile == "desktop":
+                    os.environ["CA03_" + case] = json.dumps(
+                        [str(ind.id), str(cap.id), stored.sha256]
+                    )
+                    if case in ("missing", "damaged"):
+                        # Isolate failed replicas from the original signed files.
+                        replica = store.root / f"{cap.id}.png"
+                        if case == "damaged":
+                            with replica.open("xb") as out:
+                                out.write(buf.getvalue()[:-1] + b"!")
+                        uri = replica.as_uri()
+                        key_ref = replica.name
                 kind = f"screenshot_{profile}_full"
                 entries.append(
                     EvidenceArtifactEntry(
@@ -262,7 +283,7 @@ async def seed(users):
                         filename=profile + ".png",
                         sha256=stored.sha256,
                         size_bytes=stored.size_bytes,
-                        storage_key=stored.storage_key,
+                        storage_key=key_ref,
                     )
                 )
                 db.add(
@@ -270,9 +291,9 @@ async def seed(users):
                         capture_id=cap.id,
                         artifact_type=kind,
                         sha256=stored.sha256,
-                        storage_uri=stored.storage_uri,
+                        storage_uri=uri,
                         size_bytes=stored.size_bytes,
-                        quarantine_status="clean",
+                        quarantine_status="quarantined" if case == "quarantined" else "clean",
                     )
                 )
             signed = build_and_sign_manifest(
@@ -318,6 +339,8 @@ async def seed(users):
                 await seed_dashboard(db, ind, a, scope, uid)
                 break
             db.add(Verification(assessment_id=a.id, verifier_id=uid, decision="confirmed"))
+            if lab:
+                continue
             os.environ["B7_INDICATOR" if district == "north" else "B7_OTHER"] = str(ind.id)
             if district == "north" and os.environ.get("TRACE_GRAPH_LAB") == "1":
                 await seed_graph(db, ind, cap, scope)

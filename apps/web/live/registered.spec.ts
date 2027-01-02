@@ -1,8 +1,17 @@
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import { api, required, signIn } from './helpers';
+import { join } from 'node:path';
+
+async function demoScreen(page: Page, name: string) {
+  const folder = process.env.TRACE_REGISTERED_SHOTS;
+  if (!folder || process.env.TRACE_REGISTERED_DEMO !== '1') return;
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  await page.screenshot({ path: join(folder, name + '.png'), fullPage: true, animations: 'disabled' });
+}
 
 function sql(statement: string) {
   const db = required('TRACE_LAB_DB');
@@ -57,7 +66,109 @@ async function verifyCapture(page: Page, capture: string) {
   return manifest.body.manifest_sha256 as string;
 }
 
-test('E2E-01/02 registered capture, graph, review, draft and scheduled change', async ({
+if (process.env.TRACE_LAB_CA === '1') {
+  test('CA-01/02 registered redirect and failure evidence', async ({ browser }) => {
+    test.setTimeout(900000);
+    const cases = parse(
+      readFileSync('../../eval/fixtures/syn001_manifest.yaml', 'utf8'),
+    ).ca02_failure_fixtures;
+    expect(cases).toHaveLength(10);
+    let page = await browser.newPage();
+    await signIn(page, 'analyst_north', 'en');
+    let signedIn = Date.now();
+    const ensureSession = async () => {
+      if (Date.now() - signedIn < 180000) return;
+      await page.close();
+      page = await browser.newPage();
+      await signIn(page, 'analyst_north', 'en');
+      signedIn = Date.now();
+    };
+    const root = 'http://scam-range.test:8099/sites/';
+    const ids = ['SYN001-JOB', ...cases.map((c: { id: string }) => c.id)];
+    const submitCases = async (refs: string[]) => {
+      const csv = [
+        'Complaint ID,Crime Additional Information,Suspect Details',
+        ...refs.map((id) => id + ',Synthetic fixture,' + root + id.toLowerCase()),
+      ].join('\n');
+      await page.goto('/ingest');
+      await page.getByTestId('ingest-file-input').setInputFiles({
+        name: 'capture.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from(csv),
+      });
+      const submit = async (button: string) => {
+        const sent = page.waitForResponse(
+          (r) => r.url().endsWith('/v1/ingest/batches') && r.request().method() === 'POST',
+        );
+        await page.getByTestId(button).click();
+        const result = await sent;
+        expect(result.status()).toBe(200);
+        return result.json();
+      };
+      const preview = await submit('ingest-upload-btn');
+      const batch = preview.requires_schema_confirmation
+        ? await submit('confirm-mapping-btn')
+        : preview;
+      expect(batch.accepted_count).toBe(refs.length);
+      const record = await api(page, '/v1/ingest/batches/' + batch.batch_id);
+      expect(record.body.operations).toHaveLength(refs.length);
+      return record.body.operations;
+    };
+    const seen = new Set<string>();
+    const batchOps = await submitCases(ids);
+    for (const op of batchOps) {
+      await expect
+        .poll(
+          async () => {
+            await ensureSession();
+            const state = (await api(page, '/v1/operations/' + op.id)).body.state;
+            if (['failed', 'blocked'].includes(state)) throw Error('Operation ' + state);
+            return state;
+          },
+          { timeout: 600000, intervals: [3000] },
+        )
+        .toBe('review');
+      const rec = (await api(page, '/v1/indicators/' + op.indicator_id)).body;
+      const id = rec.complaint_ids[0];
+      expect(ids).toContain(id);
+      seen.add(id);
+      expect(op.indicator_id).toMatch(/^[0-9a-f-]{36}$/);
+      const capture = JSON.parse(
+        sql(`SELECT row_to_json(c) FROM capture c WHERE indicator_id='${op.indicator_id}'`),
+      );
+      console.log('CA fixture', id, capture.failure_code, capture.failure_detail);
+      expect(capture.target_url).toBe(root + id.toLowerCase());
+      await verifyCapture(page, capture.id);
+      if (id === 'SYN001-JOB') {
+        expect(capture.failure_code).toBeNull();
+        expect(capture.final_url).toBe(root + 'syn001-job-info');
+        expect(capture.redirect_chain).toMatchObject([
+          { url: root + 'syn001-job', status: 302 },
+          { url: root + 'syn001-job-info', status: 200 },
+        ]);
+        const index = await api(page, '/v1/evidence/' + capture.id + '/manifest');
+        const kinds = index.body.artifacts.map((a: { kind: string }) => a.kind);
+        expect(kinds).toEqual(
+          expect.arrayContaining([
+            'har',
+            'dom_html',
+            'screenshot_desktop_full',
+            'screenshot_in-mobile_full',
+          ]),
+        );
+      } else {
+        const expected = cases.find((c: { id: string }) => c.id === id);
+        expect.soft(capture.failure_code, id).toBe(expected.expected_failure_code);
+        expect.soft(capture.failure_detail, id).toBe(expected.expected_detail);
+        expect.soft(rec.failure_code, id).toBe(expected.expected_failure_code);
+        expect.soft(rec.red_flag_percentage, id).toBeNull();
+        expect.soft(rec.evidence_available, id).toBe(false);
+        expect.soft((await draft(page, op.indicator_id)).status, id).toBe(409);
+      }
+    }
+    expect(seen.size).toBe(11);
+  });
+} else test('E2E-01/02 registered capture, graph, review, draft and scheduled change', async ({
   browser,
 }) => {
   test.setTimeout(600000);
@@ -79,6 +190,7 @@ test('E2E-01/02 registered capture, graph, review, draft and scheduled change', 
   });
   await analyst.getByTestId('ingest-upload-btn').click();
   await expect(analyst.getByTestId('confirm-mapping-btn')).toBeVisible();
+  await demoScreen(analyst, 'intake');
   const uploaded = analyst.waitForResponse(
     (r) => r.url().endsWith('/v1/ingest/batches') && r.request().method() === 'POST',
   );
@@ -168,7 +280,7 @@ test('E2E-01/02 registered capture, graph, review, draft and scheduled change', 
   expect(JSON.stringify(shared)).not.toContain(unavailableId);
   const persisted = JSON.parse(
     sql(`SELECT evidence_ref FROM edge WHERE id='${edge.id}'
-    AND src_indicator_id='${edge.source}' AND dst_indicator_id='${edge.target}' AND edge_type='shared_vpa'`),
+  AND src_indicator_id='${edge.source}' AND dst_indicator_id='${edge.target}' AND edge_type='shared_vpa'`),
   );
   expect(persisted).toEqual(edge.evidence_ref);
   const originalHash = await verifyCapture(analyst, capture);
@@ -184,6 +296,7 @@ test('E2E-01/02 registered capture, graph, review, draft and scheduled change', 
   await expect(relation.locator('summary')).toContainText('payment_intel:vpa');
   await relation.locator('summary').click();
   for (const ref of captures.values()) await expect(relation.locator('pre')).toContainText(ref);
+  await demoScreen(officer, 'graph');
   await officer.goto('/indicators/' + id);
   await expect(officer.getByTestId('section-c')).toContainText('SYN-001');
   await expect(officer.getByTestId('section-c').locator('dt')).toHaveCount(24);
@@ -196,6 +309,7 @@ test('E2E-01/02 registered capture, graph, review, draft and scheduled change', 
     .filter({ has: officer.locator('option[value="investment_trading_scam"]') })
     .selectOption('investment_trading_scam');
   await officer.getByTestId('verify-remarks-input').fill('Synthetic evidence reviewed');
+  await demoScreen(officer, 'review');
   const saved = officer.waitForResponse(
     (r) => r.url().endsWith('/v1/verifications') && r.request().method() === 'POST',
   );
@@ -233,7 +347,8 @@ test('E2E-01/02 registered capture, graph, review, draft and scheduled change', 
     expect(downloaded.status).toBe(200);
     expect(downloaded.sha256).toBe(document.sha256);
     if (document.format.startsWith('pdf_')) expect(downloaded.prefix).toBe('%PDF-');
-    if (document.format.startsWith('docx_')) expect(downloaded.prefix.startsWith('PK')).toBe(true);
+    if (document.format.startsWith('docx_'))
+      expect(downloaded.prefix.startsWith('PK')).toBe(true);
   }
   console.log('Advancing the approved monitor job');
   let replacement = '';
@@ -270,6 +385,7 @@ test('E2E-01/02 registered capture, graph, review, draft and scheduled change', 
   await expect(officer.getByText(/changed@okaxis/).first()).toBeVisible();
   await officer.reload();
   await expect(officer.getByText(/changed@okaxis/).first()).toBeVisible();
+  await demoScreen(officer, 'monitor');
   await expect
     .poll(async () => {
       const current = (await api(officer, '/v1/indicators/' + id)).body;

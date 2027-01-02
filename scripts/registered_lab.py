@@ -20,9 +20,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 PRODUCTION = os.environ.get("TRACE_PRODUCTION_IMAGES") == "1"
 TAG = "production-candidate" if PRODUCTION else "latest"
+if PRODUCTION and os.getenv("TRACE_REGISTERED_DEMO") == "1":
+    TAG = "b6-local"
 API = (
     "trace-api:b6-candidate"
-    if PRODUCTION and os.getenv("TRACE_B6_IMAGE") == "1"
+    if TAG == "production-candidate" and os.getenv("TRACE_B6_IMAGE") == "1"
     else f"trace-api:{TAG}"
 )
 ENCLAVE = f"trace-worker-enclave:{TAG}"
@@ -46,14 +48,15 @@ def ready(cid, predicate):
     return predicate()
 
 
-def setup(stack, folder):
-    core = Lab(stack)
-    enclave = Lab(stack)
+def setup(stack, folder, *, persistent=None):
+    core = Lab(stack) if persistent is None else persistent.lab(stack)
+    enclave = Lab(stack) if persistent is None else persistent.lab(stack)
     front = docker("network", "create", core.name + "-ui")
     stack.callback(docker, "network", "rm", front)
 
     # Only the browser-facing services publish ephemeral loopback ports.
     def publish(alias, number, image, *args, options=()):
+        host_port = "" if persistent is None else {"keycloak": "4198", "api": "4199"}[alias]
         cid = docker(
             "run",
             "--pull=never",
@@ -61,18 +64,26 @@ def setup(stack, folder):
             "--network",
             front,
             "-p",
-            f"127.0.0.1::{number}",
+            f"127.0.0.1:{host_port}:{number}",
+            "--network-alias",
+            alias,
             *options,
             image,
             *args,
         )
         stack.callback(docker, "rm", "-fv", cid)
+        if persistent is not None:
+            persistent.services[alias] = cid
+            persistent.front = front
         docker("network", "connect", "--alias", alias, core.network, cid)
         return cid, port(cid, number)
 
     realm_dir = folder / "realm"
     realm_dir.mkdir()
-    realm(realm_dir, joined=True)
+    if persistent is None:
+        realm(realm_dir, joined=True)
+    else:
+        persistent.accounts(realm_dir)
     kc, kp = publish(
         "keycloak",
         8080,
@@ -160,7 +171,9 @@ def setup(stack, folder):
         )
     )
     print("Provisioning single-host Ceph Object Lock", flush=True)
-    _, rgw, ca, storage_keys = provision(core, stack)
+    _, rgw, ca, storage_keys = provision(
+        core, stack, durable=folder / "tls" if persistent else None
+    )
     docker("network", "connect", "--alias", "rgw", enclave.network, rgw)
     storage = [*env(*storage_keys), *mount(ca, "/tls/ca.pem")]
     common = [
@@ -290,12 +303,29 @@ for name in ('boto3','botocore','jmespath','s3transfer'):
     os.environ["TRACE_NATS_URL"] = (
         "nats://enclave_worker:" + os.environ["NATS_ENCLAVE_PASSWORD"] + "@nats:4222"
     )
+    command = ["-m", "trace_worker_enclave.worker"]
+    if os.getenv("TRACE_LAB_CA") == "1":
+        if PRODUCTION:
+            raise ValueError("Capture fault fixtures require the disposable source lab")
+        # Inject only a failed DNS lookup for one reserved URL after installing guards.
+        command = [
+            "-c",
+            """
+from trace_worker_enclave import collector, worker
+setup = collector._setup_context_guardrails
+async def guarded(context, blocks):
+    await setup(context, blocks)
+    await context.route("http://scam-range.test:8099/sites/ca02-10",
+                        lambda route: route.abort("namenotresolved"))
+collector._setup_context_guardrails = guarded
+worker.main()
+""",
+        ]
     collector = enclave.start(
         "worker-enclave",
         ENCLAVE,
         "python",
-        "-m",
-        "trace_worker_enclave.worker",
+        *command,
         options=[
             *common,
             *env(
@@ -328,6 +358,11 @@ for name in ('boto3','botocore','jmespath','s3transfer'):
     os.environ["TRACE_NATS_URL"] = (
         "nats://core_worker:" + os.environ["NATS_CORE_PASSWORD"] + "@nats:4222"
     )
+    if os.getenv("TRACE_LAB_CA") == "1":
+        # One serial browser consumer in this lab. Keep waiting work in Temporal.
+        app_limit = ["-e", "TRACE_MAX_CONCURRENT_ACTIVITIES=1"]
+    else:
+        app_limit = []
     worker = core.start(
         "worker-core",
         API,
@@ -336,6 +371,7 @@ for name in ('boto3','botocore','jmespath','s3transfer'):
         "trace_worker_core.workflows.worker",
         options=[
             *app,
+            *app_limit,
             *env(
                 "TRACE_TEMPORAL_ADDR",
                 "TRACE_NATS_URL",
@@ -498,13 +534,23 @@ if __name__ == "__main__":
     with ExitStack() as stack:
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         report = folder / "joined.json"
+        if TAG == "b6-local":
+            os.environ["TRACE_REGISTERED_SHOTS"] = str(folder / "screens")
         if PRODUCTION:
             os.environ["TRACE_LAB_REPORT"] = str(report)
         services = setup(stack, folder)
         browser(services)
         if PRODUCTION:
             evidence = release_record(report, services)
+            if TAG == "b6-local":
+                screens = {p.stem: p.read_bytes() for p in (folder / "screens").glob("*.png")}
     if PRODUCTION:
+        if TAG == "b6-local":
+            from demo_walkthrough import publish
+
+            publish(screens, evidence, ROOT / "docs")
+            print("Offline synthetic demo saved", flush=True)
+            raise SystemExit(0)
         output = ROOT / "docs/registered_release_evidence.json"
         output.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print("Sanitized registered release evidence saved", flush=True)

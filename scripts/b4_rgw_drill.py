@@ -24,7 +24,7 @@ from trace_evidence import WORMStore
 IMAGE = "quay.io/ceph/ceph:v19.2.3"
 
 
-def certificate(folder: Path) -> Path:
+def certificate(folder: Path, *, days=1, extra_dns=()) -> Path:
     key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "trace-b4-rgw")])
     now = datetime.now(UTC)
@@ -35,10 +35,14 @@ def certificate(folder: Path) -> Path:
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(days=1))
+        .not_valid_after(now + timedelta(days=days))
         .add_extension(
             x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address("127.0.0.1")), x509.DNSName("rgw")]
+                [
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                    x509.DNSName("rgw"),
+                    *(x509.DNSName(name) for name in extra_dns),
+                ]
             ),
             critical=False,
         )
@@ -67,10 +71,17 @@ def run():
         return result
 
 
-def provision(lab, stack):
+def provision(lab, stack, *, durable=None):
     """Start a disposable locked bucket and keep it alive until stack exit."""
-    folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-    ca = certificate(folder)
+    folder = durable or Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    folder.mkdir(exist_ok=True)
+    ca = certificate(folder, days=365 if durable else 1)
+    init = ROOT / "scripts/b4-rgw-init.sh"
+    if durable:
+        # Freeze the script so editing the checkout cannot change a running shell's input.
+        snapshot = folder / "init.sh"
+        snapshot.write_bytes(init.read_bytes())
+        init = snapshot
     for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
         os.environ.pop(name, None)
     os.environ.update(
@@ -91,6 +102,11 @@ def provision(lab, stack):
         IMAGE,
         "/lab/init.sh",
         options=(
+            *(
+                ["-v", lab.volume("ceph") + ":/var/lib/ceph", "-e", "TRACE_DISK_OSD=1"]
+                if durable
+                else []
+            ),
             "--init",
             "--entrypoint",
             "bash",
@@ -105,7 +121,7 @@ def provision(lab, stack):
             "-v",
             str(folder) + ":/tls:ro",
             "-v",
-            str(ROOT / "scripts/b4-rgw-init.sh") + ":/lab/init.sh:ro",
+            str(init) + ":/lab/init.sh:ro",
         ),
     )
 
@@ -126,7 +142,7 @@ def provision(lab, stack):
         return True
 
     try:
-        wait(ready, timeout=180)
+        wait(ready, timeout=360 if durable else 180)
     except (RuntimeError, ValueError) as error:
         raise RuntimeError(docker("logs", "--tail", "30", rgw)) from error
     docker(

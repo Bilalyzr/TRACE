@@ -21,7 +21,23 @@ kubectl --context "$RECOVERY_CONTEXT" apply --dry-run=server -f recovery-postgre
 
 Use the [Crunchy operator recovery reference](https://access.crunchydata.com/documentation/postgres-operator/latest/tutorials/backups-disaster-recovery/disaster-recovery) matching the deployed operator version. Confirm that the target is absent and the source repository grant is read-only before applying. Preserve all evidence and audit hash records separately for each deployment.
 
-The Object Lock acceptance probe creates two versions of a new synthetic key. The second has a short explicit compliance retention and is deleted only after it expires. This proves the test principal can delete a version of that same key. The original retained version must still deny deletion and match its original digest. The dedicated acceptance bucket's test policy must permit the expired-control operation. Record a failure if it does not. Never run this probe against operational evidence.
+The Object Lock acceptance probe creates two versions of a new synthetic key. The second has short explicit compliance retention and an active legal hold. After expiry it must deny version deletion until the hold is released. A successful delete after release shows that the test principal can delete a version of that same key. The original retained version must still deny deletion with its hold off and match its original digest. The dedicated acceptance bucket's test policy must permit the expired-control operation. Record a failure if it does not. Never run this probe against operational evidence.
+
+### B2 local multisite exercise
+
+From the repository root, with Docker running Linux containers, the TRACE virtual environment and both cached images (`quay.io/ceph/ceph:v19.2.7` and `trace-b4-rgw-client:local`), run `python -B scripts/b2_lab.py`. Allow several minutes. The lab creates two disposable single-node clusters with separate 8 GiB sparse BlueStore files on Docker volumes. It uses an internal network, temporary credentials and a lab-only TLS certificate. It does not use the demo database, evidence volumes or site credentials. The stack removes its own containers and volumes on exit.
+
+Preload the B2 image with `docker pull quay.io/ceph/ceph:v19.2.7@sha256:3fc0a79f1c671f0e75be24ba77a4ab32227e5ea080e16dfc0840a1dc6c30bf7e`. The drill runs offline with that digest. The B4 single-zone image lacks the multisite Object Lock metadata fix.
+
+1. Provision the bucket with versioning and Object Lock enabled. In the empty lab, set a one-day default COMPLIANCE rule on the source. Wait for native replication of the rule. Abort if it fails to arrive. Never supply a local rule on the standby. Never switch a deployed read-only zone to writable to run this test.
+2. After the role change and restart, confirm the non-master zone is read-only and both endpoints pass worker policy checks before sending synthetic evidence to the primary. Verify the bucket default with a write without explicit retention headers. Exercise the independent hold and expiry controls above.
+3. Record two different payloads under one key. Require both original version IDs, SHA-256 digests, retention deadlines and opposite hold states on the replica. A synchronized shard count alone is insufficient.
+4. Stop the source, restart the standby from disk, and repeat the metadata and byte checks against the standby endpoint. A digest from the other version must be rejected. Treat missing default retention or a shorter deadline as a failed exercise.
+5. Site acceptance separately requires independent failure domains, approved site-specific retention, TLS and least-privilege credentials, an authorized outage exercise and reviewer evidence. This local command must never target a live bucket.
+
+For a non-mutating preflight, use `python -B scripts/verify_rgw_lock.py --policy-only` separately against each dedicated acceptance endpoint. Supply the existing RGW configuration, trusted CA, read-only credentials, `TRACE_EVIDENCE_BACKEND=rgw`, a bucket ending in `-acceptance` and the independently approved `TRACE_RETENTION_DAYS`. The principal needs bucket versioning and Object Lock configuration read permissions. The worker also needs these permissions at startup. Omit the flag only for the authorized write and expiry drill.
+
+Check policy after the replication period commits, after each restart and before considering promotion. A missing rule blocks write acceptance even if existing objects verify. Preserve the per-version results and keep the destination read-only. Have the storage owner reconcile the configuration through supported deployment tooling and repeat the full drill. Do not infer defaults from the primary, cached responses or a successful sync status.
 
 ## Key rotation
 

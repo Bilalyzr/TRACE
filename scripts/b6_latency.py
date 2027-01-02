@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import jwt
@@ -14,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 LOCUST = "locustio/locust@sha256:18d078eb89d3f10124fb79db018c0f58a081a55af7790e2cfc484ab649c4323c"
 
 
-def run_latency(stack, docker, pg, network, image, env):
+def run_latency(stack, docker, pg, network, image, env, *, combined=False):
     if not env["TRACE_DATABASE_URL"].endswith("/trace_b7_test"):
         raise RuntimeError("Disposable benchmark database required")
     ids = docker(
@@ -44,7 +45,7 @@ def run_latency(stack, docker, pg, network, image, env):
             "preferred_username": "synthetic.analyst",
             "iss": issuer,
             "iat": now,
-            "exp": now + 600,
+            "exp": now + (1200 if combined else 600),
             "auth_time": now,
             "realm_access": {"roles": ["analyst"]},
             "unit": "hq",
@@ -111,6 +112,30 @@ for _ in range(90):
 else: raise SystemExit('API readiness timeout')""",
     )
     profile = Path(__file__).resolve().parents[1] / "tests/load/b6_detail.py"
+    if combined:
+        from b6_soak import run
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            load = None
+
+            def start_load():
+                nonlocal load
+                load = executor.submit(measure, common, profile, token, ids, 420)
+                time.sleep(8)
+                if load.done():
+                    load.result()
+                    raise RuntimeError("Load ended before capture")
+                return load
+
+            run(on_ready=start_load)
+            if load is None:
+                raise RuntimeError("Concurrent load did not start")
+            load.result()
+    else:
+        measure(common, profile, token, ids, 60)
+
+
+def measure(common, profile, token, ids, seconds):
     subprocess.run(  # noqa: S603
         [
             shutil.which("docker") or "docker",
@@ -134,11 +159,11 @@ else: raise SystemExit('API readiness timeout')""",
             "--spawn-rate",
             "5",
             "--run-time",
-            "60s",
+            f"{seconds}s",
             "--stop-timeout",
             "10",
         ],
         env={**os.environ, "B6_TOKEN": token, "B6_IDS": ",".join(ids)},
         check=True,
-        timeout=160,
+        timeout=seconds + 100,
     )

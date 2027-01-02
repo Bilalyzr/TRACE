@@ -3,14 +3,14 @@
 set -Eeuo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-: "${DISTRICT_CONTEXT:?}" "${STATE_CONTEXT:?}" "${ARTIFACTS:?}" "${TOOL_DIGESTS:?}" "${TF_CLI_CONFIG_FILE:?}"
+: "${DISTRICT_CONTEXT:?}" "${STATE_CONTEXT:?}" "${ARTIFACTS:?}" "${TOOL_DIGESTS:?}" "${PROVIDER_MIRROR:?}"
 [[ $DISTRICT_CONTEXT != "$STATE_CONTEXT" && -d $ARTIFACTS ]]
 sha256sum --strict -c "$TOOL_DIGESTS"
 for tool in helm tofu ansible ansible-lint opa python3 tar cosign skopeo kubectl jq nats-server; do
   binary=$(command -v "$tool")
   row=$(sha256sum "$binary")
   grep -Fxq "$row" "$TOOL_DIGESTS" || { echo "Unapproved $tool" >&2; exit 1; }
-  echo "$row"
+  printf '%s  %s\n' "${row%% *}" "$tool"
 done > "$ARTIFACTS/tools.sha256"
 tar --version | grep 'GNU tar'
 cosign version
@@ -22,7 +22,7 @@ ansible --version
 ansible-lint --version
 opa version
 kubectl version --client
-bash scripts/validate_deployment.sh
+bash scripts/validate_mirror.sh "$PROVIDER_MIRROR"
 python3 scripts/test_broker_acl.py
 server() { kubectl --context "$1" config view --minify -o jsonpath='{.clusters[0].cluster.server}'; }
 district=$(server "$DISTRICT_CONTEXT")

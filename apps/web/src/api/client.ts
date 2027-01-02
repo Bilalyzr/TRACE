@@ -183,6 +183,7 @@ export const traceApi = {
     _assessmentId: string,
     token?: string,
   ): Promise<{
+    review_history?: import('./types').ReviewEntry[];
     ruleset_version: string;
     flags: ExplainFlag[];
     raw_red_flag_percentage?: number | null;

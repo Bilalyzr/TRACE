@@ -1,5 +1,6 @@
 """Exercise Object Lock only in a designated, disposable acceptance bucket."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -9,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
-from trace_evidence.rgw import LockedBucket
+from trace_evidence.rgw import LockedBucket, compliant_default
 
 from trace_evidence import WORMStore
 
@@ -20,8 +21,8 @@ def verify_lock(bucket: LockedBucket, store: WORMStore) -> dict[str, Any]:
         raise ValueError("Use a dedicated *-acceptance bucket")
     config = bucket.client.get_object_lock_configuration(Bucket=bucket.bucket)
     lock = config["ObjectLockConfiguration"]
-    if lock.get("ObjectLockEnabled") != "Enabled":
-        raise RuntimeError("Object Lock is not enabled")
+    if not compliant_default(lock, bucket.minimum):
+        raise RuntimeError("Object Lock default does not meet the retention minimum")
     if bucket.client.get_bucket_versioning(Bucket=bucket.bucket).get("Status") != "Enabled":
         raise RuntimeError("Bucket versioning is not enabled")
 
@@ -51,7 +52,7 @@ def verify_lock(bucket: LockedBucket, store: WORMStore) -> dict[str, Any]:
         Body=control_data,
         ObjectLockMode="COMPLIANCE",
         ObjectLockRetainUntilDate=control_until,
-        ObjectLockLegalHoldStatus="OFF",
+        ObjectLockLegalHoldStatus="ON",
         ChecksumAlgorithm="SHA256",
     )
     control_id = control.get("VersionId")
@@ -74,6 +75,21 @@ def verify_lock(bucket: LockedBucket, store: WORMStore) -> dict[str, Any]:
     if remaining > 20:
         raise RuntimeError("Control requires an excessive wait")
     time.sleep(max(0, remaining) + 1)
+    # An expired control isolates legal hold from time-based retention.
+    if bucket.client.get_object_legal_hold(**control_target)["LegalHold"]["Status"] != "ON":
+        raise RuntimeError("Expired control lost its legal hold")
+    try:
+        bucket.client.delete_object(**control_target)
+    except bucket.client.exceptions.ClientError as error:
+        if error.response["ResponseMetadata"]["HTTPStatusCode"] != 403:
+            raise
+    else:
+        raise RuntimeError("Held control was deleted after retention expiry")
+    if bucket.read(control_uri, control_sha256) != control_data:
+        raise RuntimeError("Held control no longer readable")
+    bucket.client.put_object_legal_hold(**control_target, LegalHold={"Status": "OFF"})
+    if bucket.client.get_object_legal_hold(**control_target)["LegalHold"]["Status"] != "OFF":
+        raise RuntimeError("Control hold not released")
     bucket.client.delete_object(**control_target)
     try:
         bucket.client.head_object(**control_target)
@@ -102,18 +118,36 @@ def verify_lock(bucket: LockedBucket, store: WORMStore) -> dict[str, Any]:
         "sha256": stored.sha256,
         "retention_until": final["RetainUntilDate"].isoformat(),
         "version_delete_control": True,
+        "expired_held_version_delete_denied": True,
         "retained_version_delete_denied": True,
         "historical_version_read_verified": True,
         "legal_hold_transition_verified": True,
     }
 
 
-def main() -> None:
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--policy-only",
+        action="store_true",
+        help="Read the retention and versioning policy without writing objects",
+    )
+    args = parser.parse_args(argv)
     if not os.environ["TRACE_RGW_BUCKET"].endswith("-acceptance"):
         raise SystemExit("Use a dedicated *-acceptance bucket")
     if os.getenv("TRACE_EVIDENCE_BACKEND") != "rgw":
         raise SystemExit("TRACE_EVIDENCE_BACKEND must be rgw")
-    print(json.dumps(verify_lock(LockedBucket(), WORMStore()), sort_keys=True))
+    bucket = LockedBucket()
+    if args.policy_only:
+        bucket.verify_policy()
+        print(
+            json.dumps(
+                {"versioning": True, "compliance_default": True, "minimum_days": bucket.minimum},
+                sort_keys=True,
+            )
+        )
+        return
+    print(json.dumps(verify_lock(bucket, WORMStore()), sort_keys=True))
 
 
 if __name__ == "__main__":

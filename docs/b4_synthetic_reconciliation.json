@@ -1,0 +1,81 @@
+{
+  "accepted_count": 20,
+  "archived_wal": "000000010000000000000007",
+  "backup_types": [
+    "full",
+    "diff"
+  ],
+  "cadence_seconds": 0.25,
+  "environment": "single-host isolated POSIX repository recovery",
+  "post_target_excluded": true,
+  "read_only_mirror_verified": true,
+  "recovered_count": 20,
+  "restic_full_data_check": true,
+  "restic_snapshot": "bb72f4b39ff20d11b14c8a8ad440d854a990b67f200d3903acab429e6eb50192",
+  "rpo_seconds": 16.194,
+  "rto_seconds": 34.801,
+  "t0_outage": "2027-01-01T05:28:48.617998+00:00",
+  "t1_verified_restoration": "2027-01-01T05:29:23.418782+00:00",
+  "tc_latest_acknowledged_recovered": "2027-01-01T05:28:32.424018+00:00",
+  "validation": {
+    "audit_count": 11,
+    "audit_tamper_detected": true,
+    "audit_valid": true,
+    "audit_writer_mutations_denied": true,
+    "authorized_pii_decryption": true,
+    "document_sha256": [
+      "cbd4a3cc7ea6b0f784d1f59a6c8d85ec41623223fa2559622235420b874ff3b9",
+      "7ed20d26bd1575b5f251a73799ac0b9cb8eacffb6c64879f7d122210e593b86f",
+      "07b53a2dfbedc826f1c97b7c2bf813fca5fc039ee18210a9f75c775e41d23416",
+      "c7f0da241bdc47c13bb165e4a24ae2685b2e240db89b2c9cf9b73b0a91ed2c60",
+      "b25a5d2870177a358138977e086e8bb9d89ec18cabd74cdca009635f8f661443",
+      "2645625bcb4567cd906ca6c0ba73dd6df349b22c38699d6bc5c324120c219ea3"
+    ],
+    "historical_signature_valid": true,
+    "independent_audit": {
+      "after_validation": {
+        "count": 11,
+        "rows_sha256": "aa812c96ad7ef6fe5e975d15e5cee1847748acd738537b50a1c5fe2cf38fbb25",
+        "tip": "0ed4fba1a9c4330105568cb45a34ae0ec62e4a562497865f6d624f63274d4ed3"
+      },
+      "original_prefix_preserved": true,
+      "restored": {
+        "count": 2,
+        "rows_sha256": "a49c6b0db46f98b02ae25794fa6bbfd274562082688def401279783fd0838b8f",
+        "tip": "7e3993c85f0b51fa8dcc52e52f88705223c444db3af90c32a74e9c50586c6475"
+      },
+      "source": {
+        "count": 2,
+        "rows_sha256": "a49c6b0db46f98b02ae25794fa6bbfd274562082688def401279783fd0838b8f",
+        "tip": "7e3993c85f0b51fa8dcc52e52f88705223c444db3af90c32a74e9c50586c6475"
+      }
+    },
+    "roles": {
+      "analyst": {
+        "config": 403,
+        "registry": 200
+      },
+      "auditor": {
+        "config": 200,
+        "registry": 200
+      },
+      "config_admin": {
+        "config": 200,
+        "registry": 403
+      },
+      "legal_reviewer": {
+        "config": 403,
+        "registry": 200
+      },
+      "supervisor": {
+        "config": 403,
+        "registry": 200
+      },
+      "system_admin": {
+        "config": 200,
+        "registry": 403
+      }
+    },
+    "schema_revision": "0012_review_snapshot"
+  }
+}

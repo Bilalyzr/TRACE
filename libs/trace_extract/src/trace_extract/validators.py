@@ -35,7 +35,15 @@ _SYNTHETIC_FIXTURE_HOSTS = frozenset({"trace-fixture.test", "trace-unavailable.t
 _SYNTHETIC_FIXTURE_EMAILS = frozenset({"victim@demo", "reported@demo"})
 _SYNTHETIC_RANGE_URLS = frozenset(
     f"http://scam-range.test:8099/sites/{slug}"
-    for slug in ("06-upi-qr", "14-cluster-a", "14-cluster-b", "14-cluster-c", "unavailable")
+    for slug in (
+        "06-upi-qr",
+        "14-cluster-a",
+        "14-cluster-b",
+        "14-cluster-c",
+        "unavailable",
+        "syn001-job",
+        *(f"ca02-{i:02}" for i in range(1, 11)),
+    )
 )
 
 

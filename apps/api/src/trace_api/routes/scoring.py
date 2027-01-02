@@ -274,6 +274,32 @@ async def explain_assessment(
     if not allowed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="OPA policy denied")
 
+    history = []
+    if await opa.check_allow(
+        action="assessment:verify",
+        user=user,
+        resource={"unit": row.unit, "district": row.district},
+    ):
+        reviews = await session.scalars(
+            select(Verification)
+            .where(Verification.assessment_id == assessment_id)
+            .order_by(Verification.verified_at.desc(), Verification.id.desc())
+        )
+        for review in reviews:
+            snapshot = review.review_snapshot
+            history.append(
+                {
+                    "verification_id": str(review.id),
+                    "capture_id": str(review.capture_id) if review.capture_id else None,
+                    "decision": review.decision,
+                    "reviewer": review.verifier_id,
+                    "verified_at": review.verified_at.isoformat(),
+                    "remarks": review.notes,
+                    "snapshot": {k: v for k, v in snapshot.items() if k != "request_sha256"}
+                    if snapshot
+                    else None,
+                }
+            )
     rat = dict(row.rationale or {})
     capture_id = rat.get("capture_id")
     # Ensure every triggered flag carries a non-empty explanation/description and evidence citation.
@@ -315,6 +341,7 @@ async def explain_assessment(
 
     return {
         "assessment_id": str(row.id),
+        "review_history": history,
         "indicator_id": str(row.indicator_id),
         "fraud_category": row.fraud_category,
         "risk_score": row.risk_score,

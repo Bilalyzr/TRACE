@@ -25,22 +25,23 @@ def scan(node: object) -> set[str]:
     return set()
 
 
-def check_archive(path: Path, name: str) -> None:
+def check_archive(path: Path, name: str, weight_format: str = "safetensors") -> None:
     seen = set()
     weights = False
     with tarfile.open(path, "r|") as archive:
         for member in archive:
             parts = member.name.split("/")
+            require("\\" not in member.name and ":" not in member.name, member.name)
             require(parts[0] == name and not {"", ".", ".."}.intersection(parts), member.name)
             require(member.isdir() or (member.isfile() and len(parts) > 1), member.name)
             require(member.name not in seen, f"Duplicate member {member.name}")
             seen.add(member.name)
-            if member.isfile() and member.size and member.name.endswith((".safetensors", ".bin")):
+            if member.isfile() and member.size and member.name.endswith("." + weight_format):
                 weights = True
     require(weights, f"No model weights in {name}")
 
 
-def check(src: Path, renders: list[str]) -> None:
+def check_models(src: Path) -> None:
     require(
         not src.is_symlink() and not any(p.is_symlink() for p in src.rglob("*")), "Links forbidden"
     )
@@ -48,9 +49,19 @@ def check(src: Path, renders: list[str]) -> None:
     pins = {m["id"]: m["weights_sha256"] for m in manifest}
     require(len(pins) == len(manifest), "Duplicate model IDs")
     for m in manifest:
-        for field in ("license", "tokenizer", "weight_format", "reviewer", "name"):
+        for field in (
+            "license",
+            "tokenizer",
+            "weight_format",
+            "reviewer",
+            "name",
+            "version",
+            "quantization",
+            "runtime",
+        ):
             require(
-                str(m.get(field) or "").strip() not in ("", "pending", "unknown"),
+                str(m.get(field) or "").strip().lower()
+                not in ("", "pending", "unknown", "pending-hardware-profile"),
                 f"{m['id']}: missing {field}",
             )
         require(
@@ -71,11 +82,17 @@ def check(src: Path, renders: list[str]) -> None:
             require(
                 hashlib.file_digest(stream, "sha256").hexdigest() == digest, f"Bad model {name}"
             )
-        check_archive(path, name)
+        fmt = next(m["weight_format"] for m in manifest if m["id"] == name)
+        require(fmt in ("safetensors", "bin"), f"Unsupported weight format for {name}")
+        check_archive(path, name, fmt)
     require(
         {p.name for p in (src / "weights").iterdir()} == {f"{n}.tar" for n in pins},
         "Unexpected weights",
     )
+
+
+def check(src: Path, renders: list[str]) -> None:
+    check_models(src)
     for pattern in [
         "wheels/boto3-*.whl",
         "assets/clamav/*.c?d",
@@ -123,4 +140,7 @@ def check(src: Path, renders: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]), sys.argv[2:])
+    if sys.argv[1:2] == ["--models-only"]:
+        check_models(Path(sys.argv[2]))
+    else:
+        check(Path(sys.argv[1]), sys.argv[2:])

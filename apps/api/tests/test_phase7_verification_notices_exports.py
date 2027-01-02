@@ -2004,6 +2004,19 @@ async def test_phase15_rv01_controls_and_bilingual_libreoffice_drafts(
                     or 0
                 )
             assert hist_count == 4
+            replay = await client.get(
+                f"/v1/assessments/{ass_id}/explain",
+                headers={"Authorization": f"Bearer {sup_tok}"},
+            )
+            assert replay.status_code == 200
+            history = replay.json()["review_history"]
+            assert len(history) == len({row["verification_id"] for row in history}) == 4
+            assert all(row["snapshot"] and row["verified_at"] for row in history)
+            assert history[0]["decision"] == "confirmed"
+            latest = history[0]["snapshot"]
+            assert latest["confirmed_flags"] == ["P01"]
+            assert latest["rejected_flags"] == ["P02"]
+            assert latest["supporting_evidence_ids"] == [shot_sha]
 
             # Bilingual notice draft (EN + TA + BSA 2023)
             ta_facts = "தமிழ்நாடு சைபர் குற்றப் பிரிவு — உறுதிசெய்யப்பட்ட மோசடி."

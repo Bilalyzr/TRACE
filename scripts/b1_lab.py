@@ -18,6 +18,8 @@ DOCKER = shutil.which("docker") or "docker"
 PROBE = """
 import os, socket, sys
 from trace_connectors import discover_connectors
+if not __debug__:
+    raise RuntimeError("Runtime probes require assertions")
 assert os.getuid() == 1000
 assert os.statvfs('/').f_flag & os.ST_RDONLY
 assert {name for _,name in socket.if_nameindex()} == {'lo'}
@@ -67,7 +69,10 @@ def save(image, volume, name):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--synthetic", action="store_true", help="Permit a partial runc lab result")
+    parser.add_argument("--demo-images", action="store_true", help="Probe local B6 images only")
     args = parser.parse_args()
+    if args.demo_images and not args.synthetic:
+        parser.error("--demo-images requires --synthetic")
     runtimes = docker("info", "--format", "{{range $k,$v := .Runtimes}}{{$k}} {{end}}").split()
     if "runsc" not in runtimes and not args.synthetic:
         raise SystemExit("BLOCKED: runsc is required for enclave acceptance")
@@ -77,7 +82,7 @@ def main():
         clean.callback(docker, "volume", "rm", work)
         for name in ("api", "worker-enclave"):
             runtime = "runsc" if name == "worker-enclave" and "runsc" in runtimes else "runc"
-            tag = f"trace-{name}:production-candidate"
+            tag = f"trace-{name}:" + ("b6-local" if args.demo_images else "production-candidate")
             info = json.loads(docker("image", "inspect", tag))[0]
             if (info["Os"], info["Architecture"]) != ("linux", "amd64"):
                 raise SystemExit("This fixture requires linux/amd64 images")

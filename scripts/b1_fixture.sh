@@ -48,6 +48,11 @@ offline)
   [[ $(ls /sys/class/net) == lo ]]
   export COSIGN_PUBLIC_KEY=/work/release.pub TARGET_ARCH=amd64
   bash /checks/verify_offline_bundle.sh release.tar verified
+  TARGET_ARCH=arm64 reject bash /checks/verify_offline_bundle.sh release.tar wrong-platform
+  reject bash /checks/verify_offline_bundle.sh release.tar verified
+  (cd verified/bundle && sha256sum --quiet --strict -c CHECKSUMS)
+  [[ ! -e wrong-platform ]]
+  echo "Wrong platform and existing destination rejected. Verified contents preserved."
   COSIGN_PUBLIC_KEY=/work/image.pub reject bash /checks/verify_offline_bundle.sh release.tar wrong
   printf X >> release.tar
   reject bash /checks/verify_offline_bundle.sh release.tar changed

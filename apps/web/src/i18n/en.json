@@ -202,6 +202,8 @@
     "redirectChain": "Redirect Chain & HAR Inspector",
     "paymentRiskTable": "FRD-B(h) Payment Risk Table",
     "paymentModes": "Payment Modes",
+    "paymentExplanations": "AI flag explanations",
+    "paymentVerification": "Human verification",
     "paymentGatewayStatus": "Payment Gateway Status",
     "gateways": "Gateways",
     "gatewayDomain": "Gateway / Checkout Domain",

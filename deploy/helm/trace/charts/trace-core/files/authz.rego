@@ -168,8 +168,20 @@ has_role_permission if {
 # Standard non-approval actions
 allow if {
 	input.action != "notice:approve"
+	input.action != "notice:override"
 	has_role_permission
 	same_scope
+}
+
+# Whitelist override requires supervisor permission, scope, recent auth, and four-eyes
+allow if {
+	input.action == "notice:override"
+	has_role_permission
+	same_scope
+	input.user.recent_auth == true
+	input.user.id != ""
+	object.get(input.resource, "verified_by", "") != ""
+	input.user.id != input.resource.verified_by
 }
 
 # Notice approval requires:

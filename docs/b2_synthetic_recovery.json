@@ -1,0 +1,29 @@
+{
+  "scope": "Synthetic Ceph Squid 19.2.7 multisite on one Docker Desktop host",
+  "base_revision": "66de49f",
+  "status": "passed",
+  "exit_code": 0,
+  "both_policies_after_transition": true,
+  "bucket_default_verified": true,
+  "ceph_image": "quay.io/ceph/ceph:v19.2.7@sha256:3fc0a79f1c671f0e75be24ba77a4ab32227e5ea080e16dfc0840a1dc6c30bf7e",
+  "cross_version_digest_rejected": true,
+  "expired_held_version_delete_denied": true,
+  "historical_version_read_verified": true,
+  "legal_hold_transition_verified": true,
+  "original_version_ids_preserved": true,
+  "recovered_versions": 2,
+  "replica_digests": [
+    "fd133056bece3d184f987e6b942c280da89f6e5cadb60e1ca03f02c829eac504",
+    "11059395b9e93ea8e49524ea0ef53c1d6dab302a90b31708104a6a096a966b1f"
+  ],
+  "replication_observed_seconds": 103.6,
+  "retained_version_delete_denied": true,
+  "retention_until": "2027-01-03T13:22:23+00:00",
+  "sha256": "b9bc194e8d9bb7c2adc53f57c805c5bbcdddd7dc300d9e74b338793952b299a4",
+  "source_offline": true,
+  "standby_default_after": true,
+  "standby_default_before": true,
+  "standby_read_only": true,
+  "standby_restarted": true,
+  "version_delete_control": true
+}

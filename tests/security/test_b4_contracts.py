@@ -108,7 +108,10 @@ def lock_fixture(monkeypatch):
     bucket.minimum = 1
     bucket.client.exceptions.ClientError = ClientError
     bucket.client.get_object_lock_configuration.return_value = {
-        "ObjectLockConfiguration": {"ObjectLockEnabled": "Enabled"}
+        "ObjectLockConfiguration": {
+            "ObjectLockEnabled": "Enabled",
+            "Rule": {"DefaultRetention": {"Mode": "COMPLIANCE", "Days": 1}},
+        }
     }
     bucket.client.get_bucket_versioning.return_value = {"Status": "Enabled"}
     original, control = b"a" * 64, b"b" * 64
@@ -121,7 +124,16 @@ def lock_fixture(monkeypatch):
     store.write_bytes.return_value = stored
     store.read_verified.return_value = original
     bucket.version_target.return_value = {"Bucket": bucket.bucket, "Key": "key", "VersionId": "old"}
-    bucket.client.get_object_legal_hold.return_value = {"LegalHold": {"Status": "ON"}}
+
+    def get_hold(**kwargs):
+        flag = "ON"
+        if kwargs["VersionId"] == "new" and bucket.client.put_object_legal_hold.called:
+            update = bucket.client.put_object_legal_hold.call_args.kwargs
+            assert update["VersionId"] == "new"
+            flag = update["LegalHold"]["Status"]
+        return {"LegalHold": {"Status": flag}}
+
+    bucket.client.get_object_legal_hold.side_effect = get_hold
     bucket.client.put_object.return_value = {"VersionId": "new"}
     bucket.read.return_value = control
     expiry = datetime.now(UTC) + timedelta(days=1)
@@ -151,7 +163,7 @@ def test_iam_denial_cannot_be_mistaken_for_retention(monkeypatch):
     bucket.client.delete_object.side_effect = deny
     with pytest.raises(ClientError):
         verify_rgw_lock.verify_lock(bucket, store)
-    assert bucket.client.delete_object.call_count == 1
+    assert bucket.client.delete_object.call_count == 2
     assert bucket.client.delete_object.call_args.kwargs["VersionId"] == "new"
     store.set_legal_hold.assert_not_called()
 
@@ -167,11 +179,42 @@ def test_lock_probe_rejects_operational_bucket_before_any_calls(monkeypatch):
 
 def test_same_key_expired_control_succeeds_before_locked_delete_is_denied(monkeypatch):
     bucket, store, deny = lock_fixture(monkeypatch)
-    bucket.client.delete_object.side_effect = [{}, deny]
+    bucket.client.delete_object.side_effect = [deny, {}, deny]
     result = verify_rgw_lock.verify_lock(bucket, store)
     assert result["historical_version_read_verified"]
     assert result["version_delete_control"]
+    assert result["expired_held_version_delete_denied"]
     assert [call.kwargs["VersionId"] for call in bucket.client.delete_object.call_args_list] == [
+        "new",
         "new",
         "old",
     ]
+
+
+def test_hold_must_protect_expired_version(monkeypatch):
+    bucket, store, _ = lock_fixture(monkeypatch)
+    bucket.client.delete_object.return_value = {}
+    with pytest.raises(RuntimeError, match="Held control was deleted"):
+        verify_rgw_lock.verify_lock(bucket, store)
+    bucket.client.put_object_legal_hold.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_replica_policy_probe_never_writes(monkeypatch, missing, capsys):
+    monkeypatch.setenv("TRACE_RGW_BUCKET", "test-acceptance")
+    monkeypatch.setenv("TRACE_EVIDENCE_BACKEND", "rgw")
+    bucket = MagicMock(minimum=3)
+    monkeypatch.setattr(verify_rgw_lock, "LockedBucket", lambda: bucket)
+    store = MagicMock()
+    monkeypatch.setattr(verify_rgw_lock, "WORMStore", store)
+    if missing:
+        bucket.verify_policy.side_effect = RuntimeError("missing default")
+        with pytest.raises(RuntimeError, match="missing default"):
+            verify_rgw_lock.main(["--policy-only"])
+        assert not capsys.readouterr().out
+    else:
+        verify_rgw_lock.main(["--policy-only"])
+        assert '"minimum_days": 3' in capsys.readouterr().out
+    store.assert_not_called()
+    bucket.verify_policy.assert_called_once_with()
+    assert not bucket.client.mock_calls

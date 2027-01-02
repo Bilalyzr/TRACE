@@ -22,6 +22,10 @@ class ModelManifestEntry:
     weights_sha256: str
     task_assignment: tuple[str, ...]
     purpose: str
+    revision: str = ""
+    reviewer: str = ""
+    tokenizer: str = ""
+    weight_format: str = ""
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,10 @@ def load_model_manifest(path: str | Path | None = None) -> list[ModelManifestEnt
                         license=str(m.get("license", "unknown")),
                         weights_sha256=str(m.get("weights_sha256") or m.get("sha256", "")),
                         task_assignment=tuple(str(t) for t in m.get("task_assignment", [])),
+                        revision=str(m.get("revision") or ""),
+                        reviewer=str(m.get("reviewer") or ""),
+                        tokenizer=str(m.get("tokenizer") or ""),
+                        weight_format=str(m.get("weight_format") or ""),
                         purpose=str(m.get("purpose", "")),
                     )
                 )

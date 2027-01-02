@@ -25,7 +25,7 @@ from trace_worker_core.payment.vpa_ifsc import (
 )
 
 _GIFT_CARD_RE = re.compile(
-    r"(gift\s*card|e-?voucher|voucher\s*pin|claim\s*code|google\s*play\s*(?:card|code)|"
+    r"(gift\s*card|e-?voucher|voucher\s*pin|pay\s+(?:by|with|via)\s+vouchers?\b|claim\s*code|google\s*play\s*(?:card|code)|"
     r"amazon\s*pay\s*(?:gift|voucher)|itunes\s*card|steam\s*wallet)",
     re.IGNORECASE,
 )
@@ -40,7 +40,7 @@ _GIFT_CARD_DEMAND_RE = re.compile(
     re.IGNORECASE,
 )
 _BANK_TRANSFER_RE = re.compile(
-    r"(imps|neft|rtgs|bank\s*transfer|account\s*number|ifsc|a/c|கணக்கு)",
+    r"(\b(?:imps|neft|rtgs)\b|bank\s*(?:account\s+)?transfer|account\s*number|ifsc|a/c|கணக்கு)",
     re.IGNORECASE,
 )
 _NETBANKING_RE = re.compile(r"(net\s*banking|internet\s*banking)", re.IGNORECASE)
@@ -130,9 +130,15 @@ def _detect_modes(
         _add("net_banking")
     if gateways.gateways or gateways.checkout_urls or gateways.merchant_ids:
         _add("gateway")
-    if _WALLET_RE.search(corpus):
+    if _WALLET_RE.search(corpus) or re.search(
+        r"\b(?:digital wallet|mobile wallet|pay (?:by|via|with) wallet)\b", corpus, re.I
+    ):
         _add("wallets")
-    if crypto_addresses or re.search(r"\b(usdt|bitcoin|btc|trc20|erc20|crypto)\b", corpus, re.I):
+    if crypto_addresses or re.search(
+        r"\b(usdt|bitcoin|btc|trc20|erc20|crypto|cryptocurrency|virtual digital assets?)\b",
+        corpus,
+        re.I,
+    ):
         _add("crypto")
     if _GIFT_CARD_RE.search(corpus) and (
         not _GIFT_CARD_PROMO_ONLY_RE.search(corpus) or _GIFT_CARD_DEMAND_RE.search(corpus)
@@ -332,8 +338,10 @@ def analyze_payment(
     gateway_unauthorised = bool(confirmed_unauthorised_gateway and gateway_source)
     if gateway_unauthorised:
         gateway_unauthorised_status = "Yes"
-    elif gw_res.unidentified_gateway_activity or (
-        gw_res.gateways and (gateway_domain_mismatch or payment_page_off_domain)
+    elif (
+        confirmed_unauthorised_gateway
+        or gw_res.unidentified_gateway_activity
+        or (gw_res.gateways and (gateway_domain_mismatch or payment_page_off_domain))
     ):
         gateway_unauthorised_status = "Requires Verification"
     else:

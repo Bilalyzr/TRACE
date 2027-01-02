@@ -52,7 +52,9 @@ models:
     quantization: fp16
     runtime: tei
     license: MIT
-    weights_sha256: "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca7"
+    reviewer: pending
+    revision: null
+    weights_sha256: null
     task_assignment:
       - semantic_embedding
     purpose: "Multilingual (English/Tamil/Hindi) 1024-dim embeddings for pgvector"
@@ -63,7 +65,9 @@ models:
     quantization: fp32
     runtime: gliner-cpu
     license: Apache-2.0
-    weights_sha256: "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    reviewer: pending
+    revision: null
+    weights_sha256: null
     task_assignment:
       - zero_shot_ner
     purpose: "Zero-shot NER capturing unpatterned websites, apps, and impersonated brands"

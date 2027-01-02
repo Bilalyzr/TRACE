@@ -57,7 +57,7 @@ function CaptureDetails({
   });
 
   const check = useMutation({ mutationFn: () => traceApi.verifyEvidenceCapture(capture, token) });
-  const integrityFailed = check.data?.valid === false;
+  const blocked = check.data?.valid === false || index.isError || check.isError;
 
   const selected =
     index.data?.artifacts.find(
@@ -77,7 +77,7 @@ function CaptureDetails({
 
   const preview = useQuery({
     queryKey: ['capture-preview', user?.id, capture, selected?.id],
-    enabled: !!selected && !integrityFailed,
+    enabled: !!selected && !blocked,
     queryFn: async () =>
       checkedBlob(
         await request('/v1/evidence/' + capture + '/artefacts/' + selected!.sha256, token),
@@ -99,7 +99,7 @@ function CaptureDetails({
 
   const textPreview = useQuery({
     queryKey: ['capture-text-preview', user?.id, capture, textArtifact?.id],
-    enabled: !!textArtifact && !integrityFailed,
+    enabled: !!textArtifact && !blocked,
     queryFn: async () => {
       const blob = await checkedBlob(
         await request('/v1/evidence/' + capture + '/artefacts/' + textArtifact!.sha256, token),
@@ -112,16 +112,6 @@ function CaptureDetails({
     staleTime: 0,
   });
 
-  useEffect(() => {
-    if (!preview.data || integrityFailed) {
-      setImage(undefined);
-      return;
-    }
-    const url = URL.createObjectURL(preview.data);
-    setImage({ url, blob: preview.data });
-    return () => URL.revokeObjectURL(url);
-  }, [preview.data, integrityFailed]);
-
   const download = useMutation({
     mutationFn: async (a: Artifact) => {
       const blob = await checkedBlob(
@@ -132,6 +122,19 @@ function CaptureDetails({
       save(blob, a.sha256 + (a.media_type === 'image/png' ? '.png' : '.bin'));
     },
   });
+
+  // Never keep a cached preview visible after a failed access or integrity check.
+  const integrityFailed = blocked || preview.isError || textPreview.isError || download.isError;
+  useEffect(() => {
+    if (!preview.data || integrityFailed) {
+      setImage(undefined);
+      setZoomed(false);
+      return;
+    }
+    const url = URL.createObjectURL(preview.data);
+    setImage({ url, blob: preview.data });
+    return () => URL.revokeObjectURL(url);
+  }, [preview.data, integrityFailed]);
 
   return (
     <div className="space-y-3">
@@ -165,7 +168,7 @@ function CaptureDetails({
         </div>
       </div>
 
-      {check.data && (
+      {check.data && (!check.data.valid || !integrityFailed) && (
         <div
           role="status"
           data-testid="capture-verified"
@@ -193,7 +196,7 @@ function CaptureDetails({
         </div>
       )}
 
-      {zoomed && image && (
+      {zoomed && !integrityFailed && image && image.blob === preview.data && (
         <Modal title={selected?.kind ?? profile} close={() => setZoomed(false)}>
           <img
             src={image.url}
@@ -318,6 +321,7 @@ function CaptureDetails({
                           <Button
                             variant="outline"
                             size="sm"
+                            data-testid={'artifact-download-' + a.sha256}
                             disabled={download.isPending || integrityFailed}
                             onClick={() => download.mutate(a)}
                           >

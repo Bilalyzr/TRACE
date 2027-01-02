@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Sequence
@@ -447,6 +448,23 @@ async def _apply_verification(
     )
     if state and state != "review":
         raise HTTPException(409, "Operation is no longer awaiting review")
+    # Older records have no workflow row to lock. Serialize their decisions too.
+    await session.refresh(assessment, with_for_update=True)
+    request = payload.model_dump(mode="json")
+    for field in ("confirmed_flags", "rejected_flags", "supporting_evidence_ids"):
+        request[field] = sorted(set(request[field] or []))
+    fingerprint = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    duplicate = await session.scalar(
+        select(Verification.id)
+        .where(
+            Verification.assessment_id == assessment.id,
+            Verification.verifier_id == user.user_id,
+            Verification.review_snapshot["request_sha256"].astext == fingerprint,
+        )
+        .limit(1)
+    )
+    if duplicate:
+        raise HTTPException(409, "This review has already been recorded")
     before = {
         "verification_status": assessment.verification_status,
         "verified_by": assessment.verified_by,
@@ -461,6 +479,15 @@ async def _apply_verification(
         )
     rat = dict(assessment.rationale or {})
     snap = dict(rat.get("input_snapshot") or {})
+    payment = snap.get("payment") or {}
+    source = payment.get("gateway_unauthorised_source")
+    has_source = isinstance(source, str) and bool(source.strip())
+    if "P08" in request["confirmed_flags"] and not has_source:
+        raise HTTPException(422, "P08 requires a documented gateway authorization source")
+    prior_flags = (rat.get("overall") or {}).get("flags") or []
+    legacy_p08 = not has_source and any(
+        f.get("id") == "P08" and f.get("triggered") for f in prior_flags
+    )
     new_category = payload.final_category or assessment.fraud_category
     if payload.final_category:
         from trace_agents import load_fraud_categories
@@ -562,11 +589,11 @@ async def _apply_verification(
 
     recomputed = engine.score(snap) if snap else None
     updated_score = assessment.risk_score
-    flags_edited = payload.confirmed_flags is not None or payload.rejected_flags is not None
+    flags_edited = bool(conf_list or rej_list)
     same_ruleset = (
         not assessment.ruleset_version or assessment.ruleset_version == engine.ruleset.version
     )
-    if recomputed is not None and (flags_edited or same_ruleset):
+    if recomputed is not None and (flags_edited or (same_ruleset and not legacy_p08)):
         overall_dict = recomputed.overall.model_dump(mode="json")
         if flags_edited:
             conf_set = set(payload.confirmed_flags or [])
@@ -577,6 +604,8 @@ async def _apply_verification(
                 elif fl["id"] in conf_set:
                     fl["applicable"] = True
                     fl["triggered"] = True
+                elif fl["id"] == "P08" and legacy_p08:
+                    fl.update(next(f for f in prior_flags if f.get("id") == "P08"))
             app_flags = [f for f in overall_dict["flags"] if f["applicable"]]
             trig_flags = [f for f in app_flags if f["triggered"]]
             app_w = sum(f["weight"] for f in app_flags)
@@ -601,6 +630,7 @@ async def _apply_verification(
             pay_pct = round((pay_trig_w / pay_app_w) * 100.0, 2) if pay_app_w > 0 else 0.0
             rat["payment"] = {
                 **dict(rat.get("payment") or {}),
+                "flags": pay_flags_all,
                 "applicable_count": len(pay_app),
                 "triggered_count": len(pay_trig),
                 "weighted_score": pay_trig_w,
@@ -677,6 +707,18 @@ async def _apply_verification(
         verifier_id=user.user_id,
         decision=payload.decision.value,
         notes=payload.remarks,
+        review_snapshot={
+            "request_sha256": fingerprint,
+            "ruleset_version": assessment.ruleset_version,
+            "before": before,
+            "final_category": new_category,
+            "risk_score": updated_score,
+            "prior_triggered_flags": [f["id"] for f in prior_flags if f.get("triggered")],
+            "confirmed_flags": request["confirmed_flags"],
+            "rejected_flags": request["rejected_flags"],
+            "supporting_evidence_ids": request["supporting_evidence_ids"],
+            "legacy_p08": legacy_p08,
+        },
     )
     session.add(ver)
 

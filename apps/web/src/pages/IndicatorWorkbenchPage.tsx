@@ -6,6 +6,7 @@ import { jsonFile } from '@/lib/download';
 import { demo } from '@/lib/mode';
 import { noteSchema } from '@/lib/validation';
 import { useEffect, useMemo, useState } from 'react';
+import { ReviewHistory, needsSource } from '@/components/ReviewHistory';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Lock, ShieldAlert, X } from 'lucide-react';
@@ -61,7 +62,7 @@ export function IndicatorWorkbenchPage() {
   );
 
   const { data: explain } = useQuery({
-    queryKey: ['explain', rec?.assessment_id ?? indicatorId],
+    queryKey: ['explain', rec?.assessment_id ?? indicatorId, user?.id],
     queryFn: () => traceApi.getExplainFlags(rec?.assessment_id ?? indicatorId, user?.accessToken),
     enabled: Boolean(rec?.assessment_id),
   });
@@ -83,6 +84,12 @@ export function IndicatorWorkbenchPage() {
   }, [rec, categories]);
 
   const canVerify = hasPermission(user, 'assessment:verify');
+  const isTamil = i18n.language.startsWith('ta');
+  useEffect(() => {
+    setConfirmedFlags([]);
+    setRejectedFlags([]);
+    setSupportingEvidenceIds([]);
+  }, [rec?.assessment_id]);
 
   const verifyMutation = useMutation({
     mutationFn: () =>
@@ -102,7 +109,10 @@ export function IndicatorWorkbenchPage() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['indicator', indicatorId] });
-      for (const k of ['pending-notices', 'indicator', 'preflight', 'indicators'])
+      setConfirmedFlags([]);
+      setRejectedFlags([]);
+      setSupportingEvidenceIds([]);
+      for (const k of ['explain', 'pending-notices', 'indicator', 'preflight', 'indicators'])
         void queryClient.invalidateQueries({ queryKey: [k] });
       setSavedBanner(t('workbench.verifiedSaved'));
     },
@@ -160,8 +170,8 @@ export function IndicatorWorkbenchPage() {
       'workbench.paymentRiskPct',
       rec.payment_risk_percentage != null ? `${rec.payment_risk_percentage}%` : t('desk.insufficientEvidence'),
     ],
-    ['AI Flag Explanations', paymentExplanations.length ? paymentExplanations : '—'],
-    ['desk.status', t('desk.' + rec.human_verification_status)],
+    ['workbench.paymentExplanations', paymentExplanations.length ? paymentExplanations : '—'],
+    ['workbench.paymentVerification', t('desk.' + rec.human_verification_status)],
     ['UPI / VPA / Crypto', rec.suspicious_payment_indicators],
   ];
 
@@ -572,7 +582,7 @@ export function IndicatorWorkbenchPage() {
                           aria-label={
                             t(choice === 'confirm' ? 'graph.approve' : 'graph.reject') + ' ' + f.id
                           }
-                          disabled={!canVerify}
+                          disabled={!canVerify || (choice === 'confirm' && needsSource(f.id, rec.gateway_unauthorised_source))}
                           aria-pressed={(choice === 'confirm' ? confirmedFlags : rejectedFlags).includes(
                             f.id,
                           )}
@@ -584,6 +594,9 @@ export function IndicatorWorkbenchPage() {
                     </div>
                   </div>
                   <p className="text-xs text-[var(--slate)]">{f.description}</p>
+                  {needsSource(f.id, rec.gateway_unauthorised_source) && (
+                    <p className="text-xs">{isTamil ? 'உறுதிப்படுத்த ஆதாரம் தேவை' : 'A source is required to confirm P08.'}</p>
+                  )}
                   {f.evidence_id && (
                     <button
                       type="button"
@@ -654,6 +667,7 @@ export function IndicatorWorkbenchPage() {
                   <span className="font-forensic font-medium">{rec.website_red_flags.join(', ')}</span>
                 </div>
               )}
+              {canVerify && <ReviewHistory entries={explain?.review_history} tamil={isTamil} />}
               {rec.reviewer_remarks && (
                 <div>
                   <span className="text-[var(--slate)]">{t('workbench.savedRemarks')}:</span>{' '}

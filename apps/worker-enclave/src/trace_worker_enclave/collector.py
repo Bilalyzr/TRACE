@@ -260,7 +260,7 @@ def classify_failure_detail(
         if "expired" in err:
             return FailureCode.F03_DNS_NXDOMAIN, "domain_expired"
         if "err_name_not_resolved" in err or "nxdomain" in err:
-            return FailureCode.F03_DNS_NXDOMAIN, "dns_nxdomain"
+            return FailureCode.F03_DNS_NXDOMAIN, "dns_failure"
         if "timeout" in err or "timed out" in err:
             return FailureCode.F04_TIMEOUT, "timeout"
         if "too many redirects" in err or "redirect" in err:

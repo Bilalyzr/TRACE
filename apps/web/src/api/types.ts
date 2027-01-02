@@ -301,3 +301,17 @@ export interface BatchSummary {
   detected_columns: Record<string, string>;
   rejections: Array<{ row_number: number; field: string; reason: string }>;
 }
+export interface ReviewEntry {
+  verification_id: string;
+  reviewer: string;
+  verified_at: string;
+  decision: string;
+  remarks: string | null;
+  snapshot: {
+    final_category: string | null;
+    confirmed_flags: string[];
+    rejected_flags: string[];
+    prior_triggered_flags: string[];
+    supporting_evidence_ids: string[];
+  } | null;
+}

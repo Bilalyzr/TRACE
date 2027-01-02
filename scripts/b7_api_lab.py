@@ -45,11 +45,22 @@ def docker_logs(container: str) -> str:
 
 
 def main():
-    benchmark = "--benchmark" in sys.argv or "--latency" in sys.argv
+    combined = "--b6-combined" in sys.argv
+    benchmark = combined or "--benchmark" in sys.argv or "--latency" in sys.argv
     dashboard = "--dashboard" in sys.argv
     monitoring = "--monitoring" in sys.argv
     run_notices = "--notices" in sys.argv or monitoring or dashboard or benchmark
-    release_notices = "--release-notices" in sys.argv or "--out01" in sys.argv or run_notices
+    intake = "--intake" in sys.argv
+    capture = "--capture-intel" in sys.argv
+    payment = "--payment-risk" in sys.argv
+    release_notices = (
+        payment
+        or capture
+        or intake
+        or "--release-notices" in sys.argv
+        or "--out01" in sys.argv
+        or run_notices
+    )
     with ExitStack() as stack:
         network = docker("network", "create", "b7-" + secrets.token_hex(6))
         stack.callback(docker, "network", "rm", network)
@@ -178,13 +189,24 @@ def main():
                 raise RuntimeError("Temporal startup failed")
             asyncio.run(workflow_run(url, int(broker), int(tport), migrated=True))
             return
+        if "--intake-live" in sys.argv:
+            os.environ.update(TRACE_INTAKE_LAB="1", TRACE_SYNTHETIC_RANGE="1")
+        if "--evidence-live" in sys.argv:
+            os.environ.update(TRACE_CA03_LAB="1", TRACE_EVIDENCE_BACKEND="local")
         if "--dashboard-live" in sys.argv:
             os.environ["TRACE_DASHBOARD_LAB"] = "1"
         if "--graph-live" in sys.argv:
             os.environ["TRACE_GRAPH_LAB"] = "1"
         if any(
             flag in sys.argv
-            for flag in ("--live", "--joined-live", "--graph-live", "--dashboard-live")
+            for flag in (
+                "--live",
+                "--joined-live",
+                "--graph-live",
+                "--dashboard-live",
+                "--evidence-live",
+                "--intake-live",
+            )
         ):
             from b7_live import run
 
@@ -211,7 +233,7 @@ def main():
         ]
         image = "trace-b4-release:local" if release_notices else "trace-api:latest"
         if benchmark:
-            image = "trace-api:b6-candidate"
+            image = "trace-api:b6-local" if combined else "trace-api:b6-candidate"
         if dashboard:
             image = resolve_lab_image()
             volume = docker("volume", "create", "cf01-" + secrets.token_hex(6))
@@ -490,6 +512,11 @@ def main():
                         + ":/workspace/apps/worker-core/tests:ro",
                     ]
                 ),
+                *(
+                    ["-v", str(ROOT / "eval/fixtures") + ":/workspace/eval/fixtures:ro"]
+                    if intake or capture or payment
+                    else []
+                ),
                 "--entrypoint",
                 "pytest",
                 image,
@@ -499,7 +526,25 @@ def main():
                 "-q",
                 "--tb=short",
                 *(
-                    ["-s", "/workspace/apps/api/tests/test_phase2_benchmark.py"]
+                    [
+                        "/workspace/apps/api/tests/test_phase13_capture_enrichment_payment.py::test_phase13_live_en01_ti01_c08_source_age_connectors_and_11_fields",
+                        "/workspace/apps/api/tests/test_phase13b_pending_items.py::test_live_rs01_explain_replay_and_ai_vs_human_separation",
+                        "/workspace/apps/api/tests/test_phase5_scoring_api.py::test_pa02_p01_weight_three_scores_60_percent",
+                        "/workspace/apps/api/tests/test_phase5_scoring_api.py::test_rs01_rule_weight_change_changes_score",
+                        "/workspace/apps/api/tests/test_phase17_joined_e2e_api.py",
+                    ]
+                    if payment
+                    else [
+                        "/workspace/apps/api/tests/test_phase13_capture_enrichment_payment.py",
+                        "/workspace/apps/api/tests/test_phase13b_pending_items.py"
+                        "::test_live_gr02_historical_intel_explicit_and_scope",
+                        "-k",
+                        "not test_ws_c_all_16",
+                    ]
+                    if capture
+                    else ["/workspace/apps/api/tests/test_phase12_intake_attribution_registry.py"]
+                    if intake
+                    else ["-s", "/workspace/apps/api/tests/test_phase2_benchmark.py"]
                     if benchmark
                     else [
                         "/workspace/apps/api/tests/test_phase7_verification_notices_exports.py",
@@ -547,10 +592,18 @@ def main():
             env=env,
             check=True,
         )
-        if "--latency" in sys.argv:
+        if combined or "--latency" in sys.argv:
             from b6_latency import run_latency
 
-            run_latency(stack, docker, pg, network, image, {key: env[key] for key in keys})
+            run_latency(
+                stack,
+                docker,
+                pg,
+                network,
+                image,
+                {key: env[key] for key in keys},
+                combined=combined,
+            )
 
 
 if __name__ == "__main__":

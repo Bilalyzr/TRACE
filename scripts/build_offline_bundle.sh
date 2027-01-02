@@ -23,7 +23,11 @@ git diff --quiet HEAD -- deploy scripts docs models/manifest.yaml policies confi
 git rev-parse HEAD > "$b/REVISION"
 helm template trace deploy/helm/trace > "$tmp/state.yaml"
 helm template trace deploy/helm/trace -f deploy/helm/trace/district.yaml > "$tmp/district.yaml"
-python3 scripts/check_release_inputs.py "$src" "$tmp/state.yaml" "$tmp/district.yaml"
+helm template trace deploy/helm/trace -f deploy/helm/trace/district.yaml --set global.gpu=true > "$tmp/district-gpu.yaml"
+for profile in state district district-gpu; do
+  python3 scripts/check_render.py "$tmp/$profile.yaml" "$profile"
+done
+python3 scripts/check_release_inputs.py "$src" "$tmp/state.yaml" "$tmp/district.yaml" "$tmp/district-gpu.yaml"
 (cd "$src" && sha256sum --strict -c SHA256SUMS)
 cp -R "$src"/{wheels,assets,weights,images.lock,SHA256SUMS} "$b/"
 (cd "$b" && sha256sum --strict -c SHA256SUMS)

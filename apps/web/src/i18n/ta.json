@@ -201,6 +201,8 @@
     "redirectChain": "திருப்பிவிடுதல் சங்கிலி & HAR",
     "paymentRiskTable": "FRD-B(h) கட்டண அபாய அட்டவணை",
     "paymentModes": "கட்டண முறைகள்",
+    "paymentExplanations": "செயற்கை நுண்ணறிவு குறிகளின் விளக்கங்கள்",
+    "paymentVerification": "மனித சரிபார்ப்பு",
     "paymentGatewayStatus": "கட்டண நுழைவாயில் நிலை",
     "gateways": "கட்டண நுழைவாயில்கள்",
     "gatewayDomain": "கட்டண / செக்அவுட் டொமைன்",

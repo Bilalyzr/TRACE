@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -457,16 +458,38 @@ class CoreWorkflowActivities:
             )
 
         if self.classification_llm is None:
-            if "C03" in cnt.red_flags:
-                _primary = "investment_trading_scam"
-            elif "guaranteed_job_or_loan" in str(cnt.scoring_context):
+            # C03 covers multiple offer types. Use the matched claim for attribution.
+            claims = cnt.scoring_context.get("matched_claims") or []
+            if any(re.search(r"\bguaranteed\s+job\b", str(c), re.I) for c in claims):
                 _primary = "job_recruitment_scam"
+            elif any(re.search(r"\bguaranteed\s+loan\b", str(c), re.I) for c in claims):
+                _primary = "instant_loan_app_scam"
+            elif "C03" in cnt.red_flags:
+                _primary = "investment_trading_scam"
             elif cnt.scoring_context.get("fake_govt_or_institutional_identity"):
                 _primary = "govt_scheme_impersonation"
             elif cnt.scoring_context.get("credential_harvesting"):
                 _primary = "kyc_banking_phishing"
-            else:
+            elif cnt.red_flags or pay.red_flags or ti.matched:
                 _primary = "other_cyber_fraud"
+            else:
+                trusted = bool(reg and reg.is_whitelisted)
+                return ClassificationSummary(
+                    primary_category="benign_legitimate" if trusted else "suspicious_undetermined",
+                    secondary_categories=[],
+                    confidence=0.0,
+                    rationale=(
+                        "Registry whitelist and no conflicting signals. Pending human review."
+                        if trusted
+                        else "Insufficient category evidence. Pending human review."
+                    ),
+                    evidence_ids=list(ev_ids),
+                    recommendation_only=True,
+                    website_type="unknown",
+                    fraud_type="benign_legitimate" if trusted else "suspicious_undetermined",
+                    mode="deterministic_fallback",
+                    model_version="deterministic-fallback-v1",
+                )
             return ClassificationSummary(
                 primary_category=_primary,
                 secondary_categories=[],

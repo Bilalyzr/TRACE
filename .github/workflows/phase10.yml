@@ -27,7 +27,7 @@ jobs:
             echo "FAIL $code" > "$report/status"
             exit "$code"
           fi
-          cp "$ARTIFACTS/tools.sha256" "$report/"
+          cp "$ARTIFACTS/tools.sha256" "$ARTIFACTS/provider.json" "$report/"
           (cd "$ARTIFACTS" && sha256sum state.yaml district.yaml native.log) > "$report/results.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

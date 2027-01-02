@@ -272,6 +272,49 @@ async def test_p14_classifier_no_fake_ids_full_context_and_mode_separation() -> 
     assert bad_res.confidence == 0.0
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text_value", "whitelisted", "expected"),
+    [
+        ("Guaranteed job after paying a registration fee", False, "job_recruitment_scam"),
+        ("Guaranteed loan with no checks", False, "instant_loan_app_scam"),
+        ("Library opening hours", True, "benign_legitimate"),
+        ("Library opening hours", False, "suspicious_undetermined"),
+        ("Guaranteed job after paying a registration fee", True, "job_recruitment_scam"),
+    ],
+)
+async def test_rs02_fallback_recommendation(
+    text_value: str, whitelisted: bool, expected: str
+) -> None:
+    activities = CoreWorkflowActivities(classification_llm=None)
+    inp = IndicatorWorkflowInput(str(uuid4()), "https://fixture.invalid/")
+    cap = CaptureOutcome(
+        True,
+        inp.url_or_value,
+        200,
+        visible_text=text_value,
+        dom_html=f"<p>{text_value}</p>",
+        evidence_ids=[str(uuid4())],
+    )
+    cnt = await activities.analyze_content_kit_activity(inp, cap)
+    result = await activities.run_classification(
+        inp,
+        cap,
+        PaymentOutcome(),
+        cnt,
+        ThreatIntelOutcome(),
+        reg=RegistryResolution(
+            inp.indicator_id,
+            inp.url_or_value,
+            "whitelisted_benign" if whitelisted else "new",
+            whitelisted,
+        ),
+    )
+    assert result.primary_category == result.fraud_type == expected
+    assert result.recommendation_only and result.evidence_ids == cap.evidence_ids
+    assert result.mode == "deterministic_fallback"
+
+
 def test_p14_graph_page_refs_source_provenance_and_redacted_registrant() -> None:
     """14.2: DOM page references expanded; all edges carry source; privacy placeholders dropped."""
     html = """
